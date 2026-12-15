@@ -6,7 +6,6 @@ import com.anki.loomi.sync.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import android.app.Application
-import android.location.Location
 import java.io.File
 import java.time.*
 import java.time.temporal.ChronoUnit
@@ -23,6 +22,7 @@ data class Draft(val question: String = "", val answer: String = "", val capsule
     val meetingDate: String = "", val meetingNote: String = "")
 data class State(val partner: Presence? = null, val distance: String = "", val days: Long? = null,
     val meetingDays: Long? = null, val myCity: String = "", val partnerAvatar: File? = null,
+    val myPresence: Presence? = null, val locationShared: Boolean = false, val weatherShared: Boolean = false,
     val questions: List<Question> = emptyList(), val capsules: List<Entry> = emptyList(),
     val places: List<Entry> = emptyList(), val wishes: List<Entry> = emptyList(), val draft: Draft = Draft())
 sealed interface Intent {
@@ -49,8 +49,13 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
     init {
         reload()
         perform {
-            api.events.filter { (it.type == "presence.status" && it.user_id != sync.member.value.uid) || it.type == "couple.meta" }
+            api.events.filter { it.type == "presence.status" || it.type == "couple.meta" }
                 .collect { reload() }
+        }
+        perform {
+            prefs.privacy.collect { p ->
+                reduce { copy(locationShared = p.location, weatherShared = p.weather) }
+            }
         }
         perform { while (isActive) { delay(60000); reload() } }
     }
@@ -69,8 +74,9 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
                     ChronoUnit.DAYS.between(LocalDate.now(), LocalDate.parse(it))
                 }
             } catch (_: DateTimeException) { null }
-            val myCity = prefs.privacy.first().city
-            reduce { copy(days = days, meetingDays = meetingDays, myCity = myCity, partner = cached, capsules = sealed, wishes = list) }
+            val privacy = prefs.privacy.first()
+            reduce { copy(days = days, meetingDays = meetingDays, partner = cached, capsules = sealed, wishes = list,
+                locationShared = privacy.location, weatherShared = privacy.weather) }
             if (member.partnerAvatar.isNotBlank()) {
                 safely {
                     val file = api.cachedMedia(member.partnerAvatar, avatarCacheDir)
@@ -78,16 +84,12 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
                 }
             }
             val partner = api.partner()
+            val mine = try { api.myPresence() }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) { LoomiLogger.warn(e); null }
             if (partner != null) archive.savePresence(member.key, partner)
-            val distance = withContext(io) {
-                val local = if (prefs.privacy.first().location) reporter.location() else null
-                if (local != null && partner?.latitude != null && partner.longitude != null) {
-                    val result = FloatArray(1)
-                    Location.distanceBetween(local.latitude, local.longitude, partner.latitude!!, partner.longitude!!, result)
-                    "相距约 " + "%.1f".format(result[0] / 1000) + " km"
-                } else "距离未共享"
-            }
-            reduce { copy(partner = partner, distance = distance) }
+            val distance = distanceLabel(mine, partner)
+            reduce { copy(partner = partner, myPresence = mine, myCity = mine?.city.orEmpty(), distance = distance) }
             val questions = unlock(api.daily(), member.uid)
             val capsules = api.capsules().sortedBy { it.unlockAt }
             val places = api.footprints()

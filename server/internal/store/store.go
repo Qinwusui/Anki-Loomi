@@ -48,22 +48,22 @@ type Settings interface {
 	Save(context.Context, config.Settings) error
 }
 type Pair struct {
-	ID               string `json:"id"`
-	A                string `json:"user_a_id"`
-	B                string `json:"user_b_id"`
-	Status           string `json:"status"`
-	InviteCode       string `json:"invite_code"`
-	LoveStartDate    string `json:"love_start_date"`
-	NextMeetingDate  string `json:"next_meeting_date"`
-	NextMeetingNote  string `json:"next_meeting_note"`
+	ID                string `json:"id"`
+	A                 string `json:"user_a_id"`
+	B                 string `json:"user_b_id"`
+	Status            string `json:"status"`
+	InviteCode        string `json:"invite_code"`
+	LoveStartDate     string `json:"love_start_date"`
+	NextMeetingDate   string `json:"next_meeting_date"`
+	NextMeetingNote   string `json:"next_meeting_note"`
 	SpaceCoverMediaID string `json:"space_cover_media_id"`
-	SpaceBio         string `json:"space_bio"`
-	PartnerID        string `json:"partner_id"`
-	PartnerNickname  string `json:"partner_nickname"`
-	PartnerAvatarURL string `json:"partner_avatar_url"`
-	PartnerOnline    bool   `json:"partner_online"`
-	CoolingUntil     int64  `json:"cooling_until"`
-	CreatedAt        int64  `json:"created_at"`
+	SpaceBio          string `json:"space_bio"`
+	PartnerID         string `json:"partner_id"`
+	PartnerNickname   string `json:"partner_nickname"`
+	PartnerAvatarURL  string `json:"partner_avatar_url"`
+	PartnerOnline     bool   `json:"partner_online"`
+	CoolingUntil      int64  `json:"cooling_until"`
+	CreatedAt         int64  `json:"created_at"`
 }
 
 // Couples resolves membership inside the transaction that performs the operation.
@@ -81,11 +81,14 @@ type Group struct {
 	Finance Finance
 }
 type Message struct {
-	ClientMsgID string `json:"client_msg_id"`
-	MsgType     string `json:"msg_type"`
-	ContentMD   string `json:"content_md"`
-	MediaID     string `json:"media_id"`
-	QuoteMsgID  string `json:"quote_msg_id"`
+	ClientMsgID              string `json:"client_msg_id"`
+	MsgType                  string `json:"msg_type"`
+	ContentMD                string `json:"content_md"`
+	MediaID                  string `json:"media_id"`
+	QuoteMsgID               string `json:"quote_msg_id"`
+	QuoteQuestionID          string `json:"quote_question_id"`
+	QuoteQuestionTitle       string `json:"quote_question_title"`
+	QuoteQuestionAnswersJSON string `json:"quote_question_answers_json"`
 }
 
 type Media struct {
@@ -144,6 +147,7 @@ type Reaction struct {
 type Presence struct {
 	Latitude          *float64 `json:"latitude"`
 	Longitude         *float64 `json:"longitude"`
+	LocationAccuracy  float64  `json:"location_accuracy"`
 	City              string   `json:"city"`
 	FuzzyDistanceOnly bool     `json:"fuzzy_distance_only"`
 	BatteryPct        int      `json:"battery_pct"`
@@ -185,6 +189,7 @@ type Social interface {
 	ReplyGuestbook(context.Context, string, string) (Rows, error)
 	DeleteGuestbook(context.Context, string) error
 	Presence(context.Context, *Presence) (Row, error)
+	OwnPresence(context.Context) (Row, error)
 	Entries(context.Context, string, *Entry) (Rows, error)
 	UpdateWish(context.Context, string, bool) (Rows, error)
 	DeleteWish(context.Context, string) (Rows, error)

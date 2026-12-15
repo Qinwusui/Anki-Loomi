@@ -4,6 +4,7 @@ package main
 import (
 	"com.anki.loomi/server/internal/cache"
 	"com.anki.loomi/server/internal/config"
+	"com.anki.loomi/server/internal/geocode"
 	"com.anki.loomi/server/internal/httpapi"
 	"com.anki.loomi/server/internal/mailer"
 	"com.anki.loomi/server/internal/store/sqlite"
@@ -54,7 +55,7 @@ func run(ctx context.Context) error {
 	cfg.Password = ""
 	hub := ws.New(db, db)
 	cacheStore := new(cache.Cache)
-	api := httpapi.API{Config: cfg, Auth: db, Pairs: db, Settings: db, Hub: hub, Cache: cacheStore, Mail: mailer.Sender{Settings: db}}
+	api := httpapi.API{Config: cfg, Auth: db, Pairs: db, Settings: db, Hub: hub, Cache: cacheStore, Mail: mailer.Sender{Settings: db}, Geo: geocode.New()}
 	srv := http.Server{Addr: ":" + cfg.Port, Handler: api.Router(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 90 * time.Second, WriteTimeout: 100 * time.Second, IdleTimeout: 90 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
 	workers, cancel := context.WithCancel(ctx)
 	defer cancel()

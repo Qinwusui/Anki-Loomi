@@ -71,11 +71,21 @@ class Reporter(private val context: Context, private val prefs: PreferencesStore
                     else -> "位置待确认"
                 }
             } else ""
-            api.presence(PresenceInput(point?.latitude, point?.longitude, if (p.location) p.city else "",
-                !p.location, if (p.battery) battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-                    .coerceIn(0, 100) else 0, p.battery && battery.isCharging,
-                p.dnd && dnd > NotificationManager.INTERRUPTION_FILTER_ALL, weather.weatherSummary,
-                weather.tempC, label, p.night))
+            api.presence(PresenceInput(
+                latitude = point?.latitude,
+                longitude = point?.longitude,
+                locationAccuracy = if (p.location) point?.accuracy?.toDouble() ?: 0.0 else 0.0,
+                city = "",
+                fuzzyDistanceOnly = !p.location,
+                batteryPct = if (p.battery) battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                    .coerceIn(0, 100) else 0,
+                isCharging = p.battery && battery.isCharging,
+                dndEnabled = p.dnd && dnd > NotificationManager.INTERRUPTION_FILTER_ALL,
+                weatherSummary = weather.weatherSummary,
+                tempC = weather.tempC,
+                geofenceLabel = label,
+                goodnightAt = p.night,
+            ))
         }
     }
 }

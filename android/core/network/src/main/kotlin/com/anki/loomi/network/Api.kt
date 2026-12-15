@@ -127,7 +127,10 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun unbind(cancel: Boolean): Couple = call(if (cancel) "couple/unbind/cancel" else "couple/unbind", "{}")
     suspend fun ice(): IceConfig = call("webrtc/ice-servers")
     suspend fun weather(lat: Double, lon: Double): Weather = call("weather?latitude=$lat&longitude=$lon")
+    suspend fun sources(): Sources = call("meta/sources")
     suspend fun presence(value: PresenceInput): Presence = call("presence", codec.encodeToString(value), HttpMethod.Put)
+    suspend fun myPresence(): Presence? = try { call<Presence>("presence/me") }
+        catch (e: RequestFailure) { if (e.status == 404) null else throw e }
     suspend fun partner(): Presence? = try { call<Presence>("presence/partner") }
         catch (e: RequestFailure) { if (e.status == 404) null else throw e }
     suspend fun nudge(): Accepted = call("ldr/nudge", "{}")

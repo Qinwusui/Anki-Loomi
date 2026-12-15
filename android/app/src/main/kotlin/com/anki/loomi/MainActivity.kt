@@ -219,10 +219,20 @@ class MainActivity : ComponentActivity() {
                                 session == null -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { AuthRoute() }
                                 member.uid != session?.user?.id -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { Connecting(api::logout) }
                                 !member.paired -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { AuthRoute() }
-                                else -> Dashboard(onInChatChanged = { inChat = it }) { tab, back, dial, consumed ->
+                                else -> Dashboard(onInChatChanged = { inChat = it }) { tab, back, dial, consumed, links ->
                                     when (tab) {
-                                        Tab.Home -> HomeRoute()
-                                        Tab.Chat -> ChatRoute(dial, consumed, back)
+                                        Tab.Home -> HomeRoute(
+                                            dailyTargetId = links.dailyTargetId,
+                                            dailyTargetTick = links.dailyTargetTick,
+                                            onDailyTargetConsumed = links.consumeDailyTarget,
+                                            onQuoteToChat = links.openChatQuote,
+                                        )
+                                        Tab.Chat -> ChatRoute(
+                                            dial, consumed, back,
+                                            pendingQuestionQuote = links.pendingChatQuote,
+                                            onPendingQuestionQuoteConsumed = links.consumeChatQuote,
+                                            onOpenDailyQuestion = links.openDailyQuestion,
+                                        )
                                         Tab.Plaza -> PlazaRoute()
                                         Tab.Finance -> FinanceRoute()
                                         Tab.Anniversary -> AnniversaryRoute()
@@ -269,11 +279,22 @@ internal fun destinations(active: Tab, settings: Boolean): List<Tab> = buildList
     if (settings) add(Tab.Settings)
 }
 
+/** 跨 Tab 的每日一问引用握手：首页发出引用请求，聊天页消费并回填输入区。 */
+internal data class CrossTabLinks(
+    val pendingChatQuote: QuotedQuestion? = null,
+    val dailyTargetId: String? = null,
+    val dailyTargetTick: Int = 0,
+    val consumeChatQuote: () -> Unit = {},
+    val consumeDailyTarget: () -> Unit = {},
+    val openChatQuote: (QuotedQuestion) -> Unit = {},
+    val openDailyQuestion: (String) -> Unit = {},
+)
+
 /** 使用 Nav3 的预测返回。切换到设置时保留原条目及其 ViewModel。 */
 @Composable
 internal fun Dashboard(
     onInChatChanged: (Boolean) -> Unit = {},
-    content: @Composable (Tab, () -> Unit, Boolean, () -> Unit) -> Unit,
+    content: @Composable (Tab, () -> Unit, Boolean, () -> Unit, CrossTabLinks) -> Unit,
 ) {
     val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
     val tablet = width >= 720.dp
@@ -281,6 +302,9 @@ internal fun Dashboard(
     var previousTab by rememberSaveable { mutableStateOf(Tab.Home) }
     var settings by rememberSaveable { mutableStateOf(false) }
     var dial by rememberSaveable { mutableStateOf(false) }
+    var pendingChatQuote by remember { mutableStateOf<QuotedQuestion?>(null) }
+    var dailyTargetId by remember { mutableStateOf<String?>(null) }
+    var dailyTargetTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(current, settings) { onInChatChanged(current == Tab.Chat && !settings) }
     val stack = destinations(current, settings)
     val floating = !tablet && !settings && current != Tab.Chat && !WindowInsets.isImeVisible
@@ -308,6 +332,24 @@ internal fun Dashboard(
         else if (current == Tab.Chat) select(previousTab)
         else select(Tab.Home)
     }
+    fun openChatQuote(question: QuotedQuestion) {
+        pendingChatQuote = question
+        select(Tab.Chat)
+    }
+    fun openDailyQuestion(id: String) {
+        dailyTargetId = id
+        dailyTargetTick += 1
+        select(Tab.Home)
+    }
+    val links = CrossTabLinks(
+        pendingChatQuote = pendingChatQuote,
+        dailyTargetId = dailyTargetId,
+        dailyTargetTick = dailyTargetTick,
+        consumeChatQuote = { pendingChatQuote = null },
+        consumeDailyTarget = { dailyTargetId = null },
+        openChatQuote = ::openChatQuote,
+        openDailyQuestion = ::openDailyQuestion,
+    )
 
     CompositionLocalProvider(LocalTablet provides tablet, LocalOpenSettings provides { select(Tab.Settings) }) {
         Row(Modifier.fillMaxSize()) {
@@ -330,7 +372,7 @@ internal fun Dashboard(
                             CompositionLocalProvider(LocalNavInset provides inset) {
                                 MicaBackdrop(Modifier.fillMaxSize()) {
                                     Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-                                        content(tab, ::back, dial) { dial = false }
+                                        content(tab, ::back, dial, { dial = false }, links)
                                     }
                                 }
                             }
@@ -387,5 +429,5 @@ private fun Destination(tab: Tab, active: Boolean, modifier: Modifier, click: ()
 
 @Preview @Composable
 private fun CapsulePreview() {
-    FluentGlassTheme { Dashboard { _, _, _, _ -> FluentTopBar("此刻", "异地空间站") } }
+    FluentGlassTheme { Dashboard { _, _, _, _, _ -> FluentTopBar("此刻", "异地空间站") } }
 }

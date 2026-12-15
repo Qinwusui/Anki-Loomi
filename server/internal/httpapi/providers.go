@@ -103,3 +103,18 @@ func (a *API) weather(c *gin.Context) (any, error) {
 	}
 	return result, nil
 }
+
+// sources reports the active external providers so clients can show the right attribution.
+func (a *API) sources(c *gin.Context) (any, error) {
+	s, e := a.Settings.Load(c.Request.Context())
+	if e != nil {
+		return nil, e
+	}
+	weatherSource := "open-meteo"
+	citySource := "openstreetmap"
+	if s.Weather == "qweather" {
+		weatherSource = "qweather"
+		citySource = "qweather"
+	}
+	return gin.H{"city_source": citySource, "weather_source": weatherSource}, nil
+}

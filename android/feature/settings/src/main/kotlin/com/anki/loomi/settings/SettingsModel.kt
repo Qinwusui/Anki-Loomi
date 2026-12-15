@@ -12,7 +12,8 @@ import java.io.File
 
 data class State(val theme: ThemeConfig = ThemeConfig(), val privacy: Privacy = Privacy(),
     val devices: List<Device> = emptyList(), val sid: String = "", val confirm: Boolean = false,
-    val nickname: String = "", val email: String = "", val avatarUrl: String = "", val avatarFile: File? = null)
+    val nickname: String = "", val email: String = "", val avatarUrl: String = "", val avatarFile: File? = null,
+    val myCity: String = "", val sources: Sources? = null)
 
 sealed interface Intent {
     data class Style(val config: ThemeConfig) : Intent
@@ -51,12 +52,19 @@ class SettingsViewModel(private val api: Api, private val sync: Sync, private va
                     reduce { copy(avatarFile = file) }
                 }
             }
+            if (privacy.location) safely { loadMyCity() }
+            safely {
+                val sources = api.sources()
+                reduce { copy(sources = sources) }
+            }
             for (value in styles) prefs.changeTheme(value)
         }
         perform {
             for (value in sharing) {
                 prefs.changePrivacy(value)
                 if (sync.member.value.writable) safely { reporter.report() }
+                if (!value.location) reduce { copy(myCity = "") }
+                else safely { loadMyCity() }
             }
         }
         accept(Intent.Reload)
@@ -96,7 +104,14 @@ class SettingsViewModel(private val api: Api, private val sync: Sync, private va
                     emit("头像已更新")
                 } finally { tmp.delete() }
             }
-            Intent.Reload -> perform { val list = api.devices(); reduce { copy(devices = list) } }
+            Intent.Reload -> perform {
+                val list = api.devices()
+                reduce { copy(devices = list) }
+                safely {
+                    val sources = api.sources()
+                    reduce { copy(sources = sources) }
+                }
+            }
             Intent.Fence -> perform {
                 val point = reporter.location() ?: throw RequestFailure(400, "暂时没有近期定位")
                 accept(Intent.Share(state.value.privacy.copy(latitude = point.latitude, longitude = point.longitude, fence = true)))
@@ -110,5 +125,13 @@ class SettingsViewModel(private val api: Api, private val sync: Sync, private va
             Intent.Cancel -> perform { api.unbind(true); sync.refresh() }
             Intent.Dismiss -> reduce { copy(confirm = false) }
         }
+    }
+
+    /** 城市由服务端按坐标反查；每次定位上报后刷新只读展示，失败则显示城市未知。 */
+    private suspend fun loadMyCity() {
+        val presence = try { api.myPresence() }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { LoomiLogger.warn(e); null }
+        reduce { copy(myCity = presence?.city.orEmpty()) }
     }
 }

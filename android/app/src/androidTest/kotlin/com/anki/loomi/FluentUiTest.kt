@@ -26,7 +26,7 @@ class FluentUiTest {
         ui.setContent {
             FluentGlassTheme {
                 CompositionLocalProvider(LocalMember provides member) {
-                    Dashboard { tab, back, _, _ ->
+                    Dashboard { tab, back, _, _, _ ->
                         if (tab == Tab.Settings) SettingsScreen(Settings(), back) {}
                         else HomeScreen(Home()) {}
                     }

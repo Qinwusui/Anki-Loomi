@@ -175,7 +175,7 @@ func (s *scope) Reactions(ctx context.Context, pid string, r *store.Reaction) (s
 
 // Presence strips precise coordinates before storage and event publication in privacy mode.
 func (s *scope) Presence(ctx context.Context, p *store.Presence) (store.Row, error) {
-	const q = "SELECT user_id,couple_id,latitude,longitude,city,fuzzy_distance_only,battery_pct,is_charging,dnd_enabled,weather_summary,temp_c,geofence_label,goodnight_at,updated_at FROM partner_presence WHERE couple_id=?"
+	const q = "SELECT user_id,couple_id,latitude,longitude,location_accuracy,city,fuzzy_distance_only,battery_pct,is_charging,dnd_enabled,weather_summary,temp_c,geofence_label,goodnight_at,updated_at FROM partner_presence WHERE couple_id=?"
 	if p == nil {
 		return one(list(ctx, s.t, q+" AND user_id<>?", s.cid, s.uid))
 	}
@@ -190,11 +190,25 @@ func (s *scope) Presence(ctx context.Context, p *store.Presence) (store.Row, err
 		p.Longitude = nil
 		p.GeofenceLabel = ""
 	}
-	e := exec(ctx, s.t, "INSERT OR REPLACE INTO partner_presence VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", s.uid, s.cid, p.Latitude, p.Longitude, p.City, p.FuzzyDistanceOnly, p.BatteryPct, p.IsCharging, p.DndEnabled, p.WeatherSummary, p.TempC, p.GeofenceLabel, p.GoodnightAt, s.now)
+	if p.LocationAccuracy < 0 || p.LocationAccuracy > 1_000_000 {
+		return nil, store.Bad
+	}
+	accuracy := p.LocationAccuracy
+	if p.Latitude == nil || p.Longitude == nil {
+		accuracy = 0
+	}
+	e := exec(ctx, s.t, "INSERT OR REPLACE INTO partner_presence(user_id,couple_id,latitude,longitude,location_accuracy,city,fuzzy_distance_only,battery_pct,is_charging,dnd_enabled,weather_summary,temp_c,geofence_label,goodnight_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		s.uid, s.cid, p.Latitude, p.Longitude, accuracy, p.City, p.FuzzyDistanceOnly, p.BatteryPct, p.IsCharging, p.DndEnabled, p.WeatherSummary, p.TempC, p.GeofenceLabel, p.GoodnightAt, s.now)
 	if e != nil {
 		return nil, e
 	}
 	return one(list(ctx, s.t, q+" AND user_id=?", s.cid, s.uid))
+}
+
+// OwnPresence returns the caller's stored presence for UI refresh without exposing the partner row.
+func (s *scope) OwnPresence(ctx context.Context) (store.Row, error) {
+	const q = "SELECT user_id,couple_id,latitude,longitude,location_accuracy,city,fuzzy_distance_only,battery_pct,is_charging,dnd_enabled,weather_summary,temp_c,geofence_label,goodnight_at,updated_at FROM partner_presence WHERE couple_id=? AND user_id=?"
+	return one(list(ctx, s.t, q, s.cid, s.uid))
 }
 
 // Entries uses a closed set of projections. Locked content never leaves SQLite.

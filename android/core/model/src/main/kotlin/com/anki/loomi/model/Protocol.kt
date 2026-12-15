@@ -152,6 +152,9 @@ data class Outgoing(
     @SerialName("content_md") val contentMd: String = "",
     @SerialName("media_id") val mediaId: String = "",
     @SerialName("quote_msg_id") val quoteMsgId: String = "",
+    @SerialName("quote_question_id") val quoteQuestionId: String = "",
+    @SerialName("quote_question_title") val quoteQuestionTitle: String = "",
+    @SerialName("quote_question_answers_json") val quoteQuestionAnswersJson: String = "",
 )
 
 /** Message 的不可变协议快照，时间戳采用 Unix 秒。 */
@@ -166,9 +169,27 @@ data class Message(
     @SerialName("content_md") val contentMd: String = "",
     @SerialName("media_id") val mediaId: String? = null,
     @SerialName("quote_msg_id") val quoteMsgId: String? = null,
+    @SerialName("quote_question_id") val quoteQuestionId: String? = null,
+    @SerialName("quote_question_title") val quoteQuestionTitle: String? = null,
+    @SerialName("quote_question_answers_json") val quoteQuestionAnswersJson: String? = null,
     @SerialName("recalled_at") val recalledAt: Long? = null,
     @SerialName("read_at") val readAt: Long? = null,
     @SerialName("created_at") val createdAt: Long = 0L,
+)
+
+/** 每日一问答案快照，作者 ID 用于按当前查看者区分「我」与「TA」。 */
+@Immutable @Serializable
+data class QuotedAnswer(
+    @SerialName("author_id") val authorId: String = "",
+    val content: String = "",
+)
+
+/** 每日一问引用：服务端在发送时校验双方已作答并冻结问题与答案。 */
+@Immutable @Serializable
+data class QuotedQuestion(
+    val id: String = "",
+    val title: String = "",
+    val answers: List<QuotedAnswer> = emptyList(),
 )
 
 /** ReadReceipt 的不可变协议快照，时间戳采用 Unix 秒。 */
@@ -307,6 +328,7 @@ data class Reaction(
 data class PresenceInput(
     val latitude: Double? = null,
     val longitude: Double? = null,
+    @SerialName("location_accuracy") val locationAccuracy: Double = 0.0,
     val city: String = "",
     @SerialName("fuzzy_distance_only") val fuzzyDistanceOnly: Boolean = false,
     @SerialName("battery_pct") val batteryPct: Int = 0,
@@ -325,6 +347,7 @@ data class Presence(
     @SerialName("couple_id") val coupleId: String = "",
     val latitude: Double? = null,
     val longitude: Double? = null,
+    @SerialName("location_accuracy") val locationAccuracy: Double = 0.0,
     val city: String = "",
     @SerialName("fuzzy_distance_only") @Serializable(with = FlexIntSerializer::class) val fuzzyDistanceOnly: Int = 0,
     @SerialName("battery_pct") val batteryPct: Int = 0,
@@ -448,6 +471,13 @@ data class Transaction(
 data class Weather(
     @SerialName("temp_c") val tempC: Double = 0.0,
     @SerialName("weather_summary") val weatherSummary: String = "",
+)
+
+/** 服务端当前启用的天气与城市反查来源，用于设置页署名。 */
+@Immutable @Serializable
+data class Sources(
+    @SerialName("city_source") val citySource: String = "",
+    @SerialName("weather_source") val weatherSource: String = "",
 )
 
 /** IceServer 的不可变协议快照，时间戳采用 Unix 秒。 */

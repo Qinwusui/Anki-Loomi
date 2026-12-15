@@ -58,15 +58,7 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
         uri?.let { send(Intent.Avatar(it)) }
     }
     fun share(value: Privacy) = send(Intent.Share(value))
-    var city by rememberSaveable { mutableStateOf<String?>(null) }
     var nickEdit by remember(s.nickname) { mutableStateOf(s.nickname) }
-    if (p.location && city != null) FluentSheet("共享城市", { city = null }) {
-        FluentInput("城市", city.orEmpty(), Modifier.testTag("city")) { city = it }
-        FluentButton("保存", ButtonStyle.Primary, modifier = Modifier.testTag("city.save")) {
-            share(p.copy(city = city.orEmpty()))
-            city = null
-        }
-    }
     FluentPage("settings", top = {
         FluentTopBar("设置", "账号、配对与安全", leading = {
             IconPill(Icons.AutoMirrored.Rounded.ArrowBack, "返回", "settings.back", onClick = back)
@@ -105,8 +97,13 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
                     else share(p.copy(location = false, weather = false, fence = false))
                 }
                 if (p.location) {
-                    Action("城市 · " + p.city.ifBlank { "设置" }, "city.open") { city = p.city }
+                    Muted("城市 · " + s.myCity.ifBlank { "城市未知" } + "（自动定位）", Modifier.testTag("city.auto"))
                     Toggle("天气 · 位置将用于查询天气", "weather", p.weather) { share(p.copy(weather = it)) }
+                    s.sources?.let { source ->
+                        val citySource = if (source.citySource == "qweather") "和风天气" else "© OpenStreetMap contributors"
+                        val weatherSource = if (source.weatherSource == "qweather") "和风天气" else "Open-Meteo"
+                        Muted("城市数据：$citySource · 天气数据：$weatherSource", Modifier.testTag("data.attribution"))
+                    }
                     Action("以当前位置设为安全区", "fence.set") { send(Intent.Fence) }
                     if (p.latitude != null) {
                         Toggle("安全区状态", "fence", p.fence) { share(p.copy(fence = it)) }

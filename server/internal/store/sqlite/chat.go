@@ -4,11 +4,12 @@ import (
 	"com.anki.loomi/server/internal/store"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"github.com/google/uuid"
 )
 
-const messages = "SELECT id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,media_id,quote_msg_id,recalled_at,read_at,created_at FROM messages WHERE couple_id=?"
+const messages = "SELECT id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,media_id,quote_msg_id,recalled_at,read_at,created_at,quote_question_id,quote_question_title,quote_question_answers_json FROM messages WHERE couple_id=?"
 
 // History returns a bounded page. Clients continue from the last sequence.
 func (s *scope) History(ctx context.Context, after int64) (store.Rows, error) {
@@ -48,7 +49,7 @@ func (s *scope) Send(ctx context.Context, m store.Message) (store.Row, bool, err
 			return nil, false, store.Bad
 		}
 	case "quote":
-		if m.QuoteMsgID == "" {
+		if m.QuoteMsgID == "" && m.QuoteQuestionID == "" {
 			return nil, false, store.Bad
 		}
 	default:
@@ -59,25 +60,81 @@ func (s *scope) Send(ctx context.Context, m store.Message) (store.Row, bool, err
 			return nil, false, e
 		}
 	}
+	if m.QuoteMsgID != "" && m.QuoteQuestionID != "" {
+		return nil, false, store.Bad
+	}
 	if m.QuoteMsgID != "" {
 		var x int
 		if e = s.t.QueryRowContext(ctx, "SELECT 1 FROM messages WHERE couple_id=? AND id=?", s.cid, m.QuoteMsgID).Scan(&x); e != nil {
 			return nil, false, e
 		}
 	}
+	var questionTitle, questionAnswers string
+	if m.QuoteQuestionID != "" {
+		questionTitle, questionAnswers, e = s.quoteQuestionSnapshot(ctx, m.QuoteQuestionID)
+		if e != nil {
+			return nil, false, e
+		}
+	}
 	mid := id()
-	e = exec(ctx, s.t, `INSERT INTO messages SELECT ?,?,?,?,coalesce(max(seq),0)+1,?,?,nullif(?,''),nullif(?,''),NULL,NULL,? FROM messages WHERE couple_id=?`, mid, s.cid, s.uid, m.ClientMsgID, m.MsgType, m.ContentMD, m.MediaID, m.QuoteMsgID, s.now, s.cid)
+	e = exec(ctx, s.t, `INSERT INTO messages(id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,media_id,quote_msg_id,recalled_at,read_at,created_at,quote_question_id,quote_question_title,quote_question_answers_json)
+ SELECT ?,?,?,?,coalesce(max(seq),0)+1,?,?,nullif(?,''),nullif(?,''),NULL,NULL,?,nullif(?,''),nullif(?,''),nullif(?,'') FROM messages WHERE couple_id=?`,
+		mid, s.cid, s.uid, m.ClientMsgID, m.MsgType, m.ContentMD, m.MediaID, m.QuoteMsgID, s.now,
+		m.QuoteQuestionID, questionTitle, questionAnswers, s.cid)
 	if e != nil {
 		return nil, false, e
 	}
 	row, e := one(list(ctx, s.t, messages+" AND id=?", s.cid, mid))
 	return row, true, e
 }
+
+type quotedAnswer struct {
+	AuthorID string `json:"author_id"`
+	Content  string `json:"content"`
+}
+
+// quoteQuestionSnapshot freezes the question and both answers after the couple unlocks them.
+// The server owns the snapshot so clients cannot forge another couple's question content.
+func (s *scope) quoteQuestionSnapshot(ctx context.Context, questionID string) (string, string, error) {
+	var title string
+	if e := s.t.QueryRowContext(ctx, "SELECT title FROM daily_questions WHERE couple_id=? AND id=?", s.cid, questionID).Scan(&title); e != nil {
+		if errors.Is(e, sql.ErrNoRows) {
+			return "", "", store.Bad
+		}
+		return "", "", e
+	}
+	rows, e := list(ctx, s.t,
+		"SELECT author_id,content FROM daily_answers WHERE couple_id=? AND question_id=? ORDER BY created_at,author_id",
+		s.cid, questionID)
+	if e != nil {
+		return "", "", e
+	}
+	answers := make([]quotedAnswer, 0, len(rows))
+	seen := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		author, _ := row["author_id"].(string)
+		content, _ := row["content"].(string)
+		if author == "" || seen[author] {
+			continue
+		}
+		seen[author] = true
+		answers = append(answers, quotedAnswer{AuthorID: author, Content: content})
+	}
+	if len(answers) < 2 {
+		return "", "", store.Bad
+	}
+	encoded, e := json.Marshal(answers)
+	if e != nil {
+		return "", "", e
+	}
+	return title, string(encoded), nil
+}
+
 func (s *scope) Recall(ctx context.Context, mid string) error {
 	if !s.write {
 		return store.Forbidden
 	}
-	return change(ctx, s.t, "UPDATE messages SET recalled_at=?,content_md='',media_id=NULL,quote_msg_id=NULL WHERE couple_id=? AND sender_id=? AND id=? AND recalled_at IS NULL", s.now, s.cid, s.uid, mid)
+	return change(ctx, s.t, "UPDATE messages SET recalled_at=?,content_md='',media_id=NULL,quote_msg_id=NULL,quote_question_id=NULL,quote_question_title=NULL,quote_question_answers_json=NULL WHERE couple_id=? AND sender_id=? AND id=? AND recalled_at IS NULL", s.now, s.cid, s.uid, mid)
 }
 func (s *scope) Read(ctx context.Context, seq int64) error {
 	if !s.write {
@@ -151,7 +208,8 @@ func (s *scope) NudgeMessage(ctx context.Context) (store.Row, error) {
 		return nil, e
 	}
 	mid := id()
-	if e = exec(ctx, s.t, `INSERT INTO messages SELECT ?,?,?,?,coalesce(max(seq),0)+1,'text','[[loomi:nudge]]',NULL,NULL,NULL,NULL,? FROM messages WHERE couple_id=?`,
+	if e = exec(ctx, s.t, `INSERT INTO messages(id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,media_id,quote_msg_id,recalled_at,read_at,created_at,quote_question_id,quote_question_title,quote_question_answers_json)
+ SELECT ?,?,?,?,coalesce(max(seq),0)+1,'text','[[loomi:nudge]]',NULL,NULL,NULL,NULL,?,NULL,NULL,NULL FROM messages WHERE couple_id=?`,
 		mid, s.cid, s.uid, cid.String(), s.now, s.cid); e != nil {
 		return nil, e
 	}

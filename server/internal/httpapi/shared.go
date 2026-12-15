@@ -37,6 +37,7 @@ func (a *API) shared(v *gin.RouterGroup) {
 	v.DELETE("/finance/transactions/:id", route(a.data))
 	v.PUT("/presence", route(a.data))
 	v.GET("/presence/partner", route(a.data))
+	v.GET("/presence/me", route(a.data))
 	v.GET("/finance/summary", route(a.data))
 	v.GET("/chat/reactions", route(a.data))
 	for _, path := range []string{"chat/messages/:id/recall", "chat/messages/:id/reactions", "chat/read", "focus/start", "focus/stop", "ldr/nudge"} {
@@ -175,13 +176,29 @@ func (a *API) data(c *gin.Context) (any, error) {
 		}
 		event = "chat.ack"
 		op = func(ctx context.Context, g store.Group) (any, error) { return in, g.Chat.Read(ctx, in.Seq) }
-	case "presence", "presence/partner":
-		x, e := body[store.Presence](c, write)
+	case "presence":
+		x, e := body[store.Presence](c, true)
 		if e != nil {
 			return nil, e
 		}
+		x.City = ""
+		if x.Latitude != nil && x.Longitude != nil && *x.Latitude >= -90 && *x.Latitude <= 90 &&
+			*x.Longitude >= -180 && *x.Longitude <= 180 && a.Geo != nil {
+			settings, loadErr := a.Settings.Load(ctx)
+			if loadErr != nil {
+				return nil, loadErr
+			}
+			// City is always resolved from coordinates; stale or forged client values never persist.
+			if city, locateErr := a.Geo.City(ctx, settings, *x.Latitude, *x.Longitude); locateErr == nil {
+				x.City = city
+			}
+		}
 		event = "presence.status"
 		op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.Presence(ctx, x) }
+	case "presence/partner":
+		op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.Presence(ctx, nil) }
+	case "presence/me":
+		op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.OwnPresence(ctx) }
 	case "ldr/nudge":
 		var nudgeRow store.Row
 		var nudgePair store.Pair
@@ -262,7 +279,9 @@ func (a *API) data(c *gin.Context) (any, error) {
 			return nil, e
 		}
 		event = "plaza.event"
-		op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.ReplyGuestbook(ctx, param, x.ReplyContent) }
+		op = func(ctx context.Context, g store.Group) (any, error) {
+			return g.Social.ReplyGuestbook(ctx, param, x.ReplyContent)
+		}
 	case "plaza/guestbook/:id":
 		event = "plaza.event"
 		op = func(ctx context.Context, g store.Group) (any, error) {
@@ -327,7 +346,9 @@ func (a *API) data(c *gin.Context) (any, error) {
 			if e != nil {
 				return nil, e
 			}
-			op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.UpdateAnniversary(ctx, param, x) }
+			op = func(ctx context.Context, g store.Group) (any, error) {
+				return g.Social.UpdateAnniversary(ctx, param, x)
+			}
 		}
 	case "ldr/footprints/:id":
 		op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.DeleteFootprint(ctx, param) }

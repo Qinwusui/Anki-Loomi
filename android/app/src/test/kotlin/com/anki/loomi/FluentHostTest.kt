@@ -85,7 +85,7 @@ class FluentHostTest {
 
     @Test fun settingsReturnsToSelectedTabAndFormsStartClosed() {
         paired {
-            Dashboard { tab, back, _, _ ->
+            Dashboard { tab, back, _, _, _ ->
                 when (tab) {
                     Tab.Home -> FluentTopBar("此刻", "异地空间站")
                     Tab.Chat -> ChatScreen(Chat(), "", false, {}, back) {}
@@ -119,7 +119,7 @@ class FluentHostTest {
         val chat = Chat(items = com.anki.loomi.chat.buildChatItems(listOf(Message(id = "photo", msgType = "image", mediaId = "img")), emptyList(), "mine"))
         paired {
             CompositionLocalProvider(LocalTextToolbar provides toolbar, LocalAutofillManager provides autofill) {
-                Dashboard { tab, back, _, _ ->
+                Dashboard { tab, back, _, _, _ ->
                     when (tab) {
                         Tab.Chat -> ChatScreen(chat, "", false, {}, back) {}
                         Tab.Plaza -> PlazaScreen(Plaza()) {}
@@ -158,7 +158,7 @@ class FluentHostTest {
         var underlay by mutableStateOf(Color.Black)
         paired {
             Box(Modifier.fillMaxSize().background(underlay)) {
-                Dashboard { tab, _, _, _ ->
+                Dashboard { tab, _, _, _, _ ->
                     if (tab == Tab.Settings) {
                         GlassSurface(Modifier.fillMaxWidth().height(120.dp)) {}
                     } else FluentTopBar("此刻", "")
@@ -232,6 +232,66 @@ class FluentHostTest {
         node("daily.open").assertDoesNotExist()
     }
 
+    @Test fun unlockedDailyQuestionQuotesToChat() {
+        var quoted: QuotedQuestion? = null
+        val question = com.anki.loomi.home.Question(
+            "q1", "今天最想对对方说什么？", true,
+            listOf(Entry("a1", authorId = "mine", content = "一直想你"), Entry("a1", authorId = "partner", content = "想你了")),
+        )
+        paired {
+            HomeScreen(Home(questions = listOf(question)), onQuoteToChat = { quoted = it }) {}
+        }
+        ui.onNode(hasTestTag("home.list") or hasTestTag("home.master"))
+            .performScrollToNode(hasTestTag("daily.quote.q1"))
+        node("daily.quote.q1").performClick()
+        ui.runOnIdle {
+            assertEquals("q1", quoted?.id)
+            assertEquals(2, quoted?.answers?.size)
+        }
+    }
+
+    @Test fun chatHeaderShowsBothSidesAndQuickNudgeButton() {
+        val mine = Presence(latitude = 31.0, longitude = 121.0, city = "上海", weatherSummary = "晴", tempC = 12.2)
+        val partner = Presence(latitude = 31.0, longitude = 121.0, city = "杭州", weatherSummary = "小雨", tempC = 15.4)
+        var last: ChatIntent? = null
+        paired {
+            ChatScreen(Chat(myPresence = mine, partnerPresence = partner)) { last = it }
+        }
+        node("chat.locationStrip").assertExists()
+        ui.onNodeWithText("我 · 上海 晴 12°").assertExists()
+        ui.onNodeWithText("TA · 杭州 小雨 15°").assertExists()
+        ui.onNodeWithText("相距约 0 米").assertExists()
+        node("nudge.chat").performClick()
+        ui.runOnIdle { assertEquals(ChatIntent.Nudge, last) }
+    }
+
+    @Test fun questionQuoteCardJumpsBackAndComposerCanCancel() {
+        val question = QuotedQuestion(
+            "q1", "今天最想对对方说什么？",
+            listOf(QuotedAnswer("mine", "一直想你"), QuotedAnswer("partner", "想你了")),
+        )
+        val rows = listOf(Message(
+            id = "m1", senderId = "partner", clientMsgId = "c1", seq = 1, msgType = "quote",
+            contentMd = "我也想你", createdAt = 1797336000L,
+            quoteQuestionId = "q1", quoteQuestionTitle = question.title,
+            quoteQuestionAnswersJson = encodeQuotedAnswers(question.answers),
+        ))
+        val state = Chat(
+            items = com.anki.loomi.chat.buildChatItems(rows, emptyList(), "mine"),
+            quoteQuestion = question,
+        )
+        var clicked = ""
+        var last: ChatIntent? = null
+        paired {
+            ChatScreen(state, onOpenDailyQuestion = { clicked = it }) { last = it }
+        }
+        node("msg.quoteQuestion.q1").assertExists().performClick()
+        ui.runOnIdle { assertEquals("q1", clicked) }
+        node("composer.quoteQuestion").assertExists()
+        node("quote.question.cancel").performClick()
+        ui.runOnIdle { assertEquals(ChatIntent.QuoteQuestion(null), last) }
+    }
+
     @Test
     @Config(qualifiers = "w1024dp-h768dp-land")
     fun tabletRailAndDetail() {
@@ -240,7 +300,7 @@ class FluentHostTest {
             Account(id = "b", name = "旅行", currency = "CNY", poolType = "shared", balanceCents = 850000)
         ))
         paired {
-            Dashboard { tab, back, _, _ ->
+            Dashboard { tab, back, _, _, _ ->
                 if (tab == Tab.Settings) SettingsScreen(Settings(), back) {}
                 else if (tab == Tab.Finance) FinanceScreen(data) {} else FluentTopBar("此刻", "异地空间站")
             }

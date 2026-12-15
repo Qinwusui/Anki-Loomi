@@ -46,6 +46,7 @@ data class BubbleItem(
     val quoteMsgId: String?,
     val quotePreview: String?,
     val quoteMediaId: String? = null,
+    val quoteQuestion: QuotedQuestion? = null,
     val recalled: Boolean,
     val timeText: String,
     val dateLabel: String,
@@ -98,6 +99,10 @@ data class DraftInlineImage(
 data class State(
     val items: List<ChatListItem> = emptyList(),
     val quote: BubbleItem? = null,
+    val quoteQuestion: QuotedQuestion? = null,
+    val focusComposerTick: Int = 0,
+    val myPresence: Presence? = null,
+    val partnerPresence: Presence? = null,
     val partnerFocus: String? = null,
     val partnerFocusEndsAt: Long = 0L,
     val mine: Boolean = false,
@@ -132,6 +137,8 @@ sealed interface Intent {
     data class Type(val text: String) : Intent
     data class Send(val sticker: String = "") : Intent
     data class Quote(val row: BubbleItem?) : Intent
+    data class QuoteQuestion(val question: QuotedQuestion?) : Intent
+    data object Nudge : Intent
     data class Retry(val clientMsgId: String) : Intent
     data class Recall(val messageId: String) : Intent
     data class Attach(val uri: Uri, val voice: Boolean = false, val forcedKind: String? = null) : Intent
@@ -320,6 +327,9 @@ fun buildChatItems(
         val zdt = Instant.ofEpochSecond(p.queuedAtSec).atZone(zone)
         val qMsg = o.quoteMsgId.takeIf { it.isNotBlank() }?.let { byId[it] }
         val (qPreview, qMediaId) = if (o.quoteMsgId.isNotBlank()) summarizeQuote(qMsg) else (null to null)
+        val qQuestion = if (o.quoteQuestionId.isNotBlank()) quotedQuestion(
+            o.quoteQuestionId, o.quoteQuestionTitle, o.quoteQuestionAnswersJson,
+        ) else null
         val sticker = o.msgType == "sticker" && o.mediaId.isBlank() && o.quoteMsgId.isBlank() && o.contentMd.length <= 4
         rawNodes.add(
             BubbleItem(
@@ -334,6 +344,7 @@ fun buildChatItems(
                 quoteMsgId = o.quoteMsgId.takeIf { it.isNotBlank() },
                 quotePreview = qPreview,
                 quoteMediaId = qMediaId,
+                quoteQuestion = qQuestion,
                 recalled = false,
                 timeText = zdt.toLocalTime().format(timeFmt),
                 dateLabel = formatDateLabel(zdt.toLocalDate(), today),
@@ -378,6 +389,7 @@ fun buildChatItems(
         val zdt = Instant.ofEpochSecond(m.createdAt).atZone(zone)
         val qMsg = m.quoteMsgId?.let { byId[it] }
         val (qPreview, qMediaId) = if (m.quoteMsgId != null) summarizeQuote(qMsg) else (null to null)
+        val qQuestion = quotedQuestion(m.quoteQuestionId, m.quoteQuestionTitle, m.quoteQuestionAnswersJson)
         val sticker = m.recalledAt == null && m.mediaId == null && m.quoteMsgId == null &&
             m.msgType == "sticker" && m.contentMd.length <= 4
         val status = if (m.readAt != null) MsgStatus.Read else MsgStatus.Sent
@@ -394,6 +406,7 @@ fun buildChatItems(
                 quoteMsgId = m.quoteMsgId,
                 quotePreview = qPreview,
                 quoteMediaId = qMediaId,
+                quoteQuestion = qQuestion,
                 recalled = m.recalledAt != null,
                 timeText = zdt.toLocalTime().format(timeFmt),
                 dateLabel = formatDateLabel(zdt.toLocalDate(), today),
@@ -477,8 +490,6 @@ class ChatViewModel(
             fun formatPresence(p: Presence?): String {
                 if (p == null) return ""
                 val parts = buildList {
-                    if (p.city.isNotBlank()) add(p.city)
-                    if (p.weatherSummary.isNotBlank()) add("${p.weatherSummary} ${p.tempC.toInt()}°C")
                     if (p.batteryPct > 0) add("电量 ${p.batteryPct}%")
                     if (p.dndEnabled == 1) add("勿扰已开")
                 }
@@ -486,8 +497,36 @@ class ChatViewModel(
             }
             safely {
                 val p = api.partner()
-                reduce { copy(partnerStatusText = formatPresence(p)) }
+                reduce { copy(partnerPresence = p, partnerStatusText = formatPresence(p)) }
                 sync.refresh()
+            }
+            safely {
+                val mine = api.myPresence()
+                reduce { copy(myPresence = mine) }
+            }
+            launch {
+                api.events.filter {
+                    it.user_id == member.uid && it.couple_id == member.pair.id && it.type == "presence.status"
+                }.collect { ev ->
+                    val mine = runCatching { codec.decodeFromJsonElement<Presence>(ev.data) }.getOrNull()
+                    if (mine != null) reduce { copy(myPresence = mine) }
+                }
+            }
+            launch {
+                while (isActive) {
+                    delay(60000)
+                    safely {
+                        val partner = api.partner()
+                        val mine = api.myPresence()
+                        reduce {
+                            copy(
+                                myPresence = mine,
+                                partnerPresence = partner,
+                                partnerStatusText = formatPresence(partner),
+                            )
+                        }
+                    }
+                }
             }
             launch {
                 api.events.filter { it.user_id != member.uid && it.couple_id == member.pair.id }.collect { ev ->
@@ -495,7 +534,7 @@ class ChatViewModel(
                     when (ev.type) {
                         "presence.status" -> {
                             val p = codec.decodeFromJsonElement<Presence>(ev.data)
-                            reduce { copy(partnerStatusText = formatPresence(p)) }
+                            reduce { copy(partnerPresence = p, partnerStatusText = formatPresence(p)) }
                         }
                         "chat.typing" -> {
                             val t = runCatching { codec.decodeFromJsonElement<Typing>(ev.data) }.getOrNull()
@@ -847,7 +886,17 @@ class ChatViewModel(
                 scheduleDraftPersist(nextText, nextBlocks)
                 notifyTyping(nextText)
             }
-            is Intent.Quote -> reduce { copy(quote = intent.row) }
+            is Intent.Quote -> reduce {
+                copy(quote = intent.row, quoteQuestion = if (intent.row != null) null else quoteQuestion)
+            }
+            is Intent.QuoteQuestion -> reduce {
+                if (intent.question != null) copy(
+                    quote = null,
+                    quoteQuestion = intent.question,
+                    focusComposerTick = focusComposerTick + 1,
+                ) else copy(quoteQuestion = null)
+            }
+            Intent.Nudge -> perform { api.nudge(); emit("想念已送出") }
             is Intent.Link -> reduce { copy(url = intent.text) }
             Intent.Noise -> reduce { copy(noise = !noise) }
             Intent.Tools -> reduce { copy(tools = !tools) }
@@ -895,11 +944,18 @@ class ChatViewModel(
                 val text = if (isSticker) intent.sticker else expandDraftBlocks(_draft.value, s.draftImages)
                 val kind = when {
                     isSticker -> "sticker"
-                    s.quote != null -> "quote"
+                    s.quote != null || s.quoteQuestion != null -> "quote"
                     else -> "markdown"
                 }
                 val key = messageKey()
-                val value = Outgoing(key, kind, text, quoteMsgId = s.quote?.messageId.orEmpty())
+                val question = if (isSticker) null else s.quoteQuestion.takeIf { s.quote == null }
+                val value = Outgoing(
+                    key, kind, text,
+                    quoteMsgId = s.quote?.messageId.orEmpty(),
+                    quoteQuestionId = question?.id.orEmpty(),
+                    quoteQuestionTitle = question?.title.orEmpty(),
+                    quoteQuestionAnswersJson = question?.answers?.let(::encodeQuotedAnswers).orEmpty(),
+                )
                 require(value.contentMd.isNotBlank() && codec.encodeToString(value).toByteArray().size <= 65536)
                 if (!isSticker) {
                     _draft.value = ""
@@ -910,6 +966,7 @@ class ChatViewModel(
                 reduce {
                     copy(
                         quote = null,
+                        quoteQuestion = null,
                         urgent = false,
                         unreadCount = 0,
                         pendingScrollToKey = key,

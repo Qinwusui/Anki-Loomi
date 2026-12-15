@@ -5,6 +5,7 @@ import (
 	"com.anki.loomi/server/internal/cache"
 	"com.anki.loomi/server/internal/config"
 	"com.anki.loomi/server/internal/crypto"
+	"com.anki.loomi/server/internal/geocode"
 	"com.anki.loomi/server/internal/mailer"
 	"com.anki.loomi/server/internal/store"
 	"com.anki.loomi/server/internal/webadmin"
@@ -33,6 +34,7 @@ type API struct {
 	Hub        *ws.Hub
 	Cache      *cache.Cache
 	Mail       Mail
+	Geo        geocode.Locator
 	settingsMu sync.Mutex
 }
 type handler func(*gin.Context) (any, error)
@@ -153,6 +155,7 @@ func (a *API) Router() *gin.Engine {
 	admin.PUT("/settings", route(a.settings))
 	v.GET("/webrtc/ice-servers", route(a.ice))
 	v.GET("/weather", route(a.weather))
+	v.GET("/meta/sources", route(a.sources))
 	a.shared(v)
 	return r
 }

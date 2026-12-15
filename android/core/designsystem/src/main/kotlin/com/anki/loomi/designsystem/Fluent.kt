@@ -50,20 +50,22 @@ val LocalNavInset: ProvidableCompositionLocal<Dp> = compositionLocalOf { 0.dp }
 /** 单栏依次展示两组，宽屏各自滚动。 */
 @Composable
 fun FluentPage(tag: String, top: @Composable () -> Unit,
-    master: LazyListScope.() -> Unit, detail: LazyListScope.() -> Unit): Unit {
+    master: LazyListScope.() -> Unit, detail: LazyListScope.() -> Unit,
+    listState: LazyListState = rememberLazyListState(),
+    detailState: LazyListState = rememberLazyListState()): Unit {
     val padding = PaddingValues(start = 19.dp, end = 19.dp, top = 14.dp, bottom = 19.dp + LocalNavInset.current)
     val gap = Arrangement.spacedBy(14.dp)
     Column(Modifier.fillMaxSize().testTag(tag)) {
         Box(Modifier.padding(start = 19.dp, end = 19.dp, top = 14.dp)) { top() }
         if (LocalTablet.current) {
             Row(Modifier.fillMaxSize()) {
-                LazyColumn(Modifier.weight(1.12f).testTag("$tag.master"),
+                LazyColumn(Modifier.weight(1.12f).testTag("$tag.master"), state = listState,
                     contentPadding = PaddingValues(19.dp, 14.dp, 7.dp, 19.dp), verticalArrangement = gap, content = master)
-                LazyColumn(Modifier.weight(.88f).testTag("$tag.detail"),
+                LazyColumn(Modifier.weight(.88f).testTag("$tag.detail"), state = detailState,
                     contentPadding = PaddingValues(7.dp, 14.dp, 19.dp, 19.dp), verticalArrangement = gap, content = detail)
             }
         } else {
-            LazyColumn(Modifier.fillMaxSize().testTag("$tag.list"), contentPadding = padding, verticalArrangement = gap) {
+            LazyColumn(Modifier.fillMaxSize().testTag("$tag.list"), state = listState, contentPadding = padding, verticalArrangement = gap) {
                 master()
                 detail()
             }
@@ -343,7 +345,7 @@ private fun ControlsPreview() {
             PillBadge("双方已解锁", Tone.Success)
             FluentSegmentedControl(listOf("登录", "注册", "找回"), 0) {}
             FluentInput("邮箱", "") {}
-            FluentButton("想你了", ButtonStyle.Love, icon = Icons.Rounded.Favorite) {}
+            FluentButton("想你", ButtonStyle.Love, icon = Icons.Rounded.Favorite) {}
         }
     }
 }

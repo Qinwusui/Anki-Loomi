@@ -55,6 +55,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntOffset
@@ -82,12 +83,24 @@ val LocalStartCompanion: ProvidableCompositionLocal<(SessionMode, Boolean, Boole
 
 /** 仅路由层依赖 ViewModel。 */
 @Composable
-fun ChatRoute(requestCall: Boolean = false, consumed: () -> Unit = {}, onBack: () -> Unit = {}): Unit {
+fun ChatRoute(
+    requestCall: Boolean = false,
+    consumed: () -> Unit = {},
+    onBack: () -> Unit = {},
+    pendingQuestionQuote: QuotedQuestion? = null,
+    onPendingQuestionQuoteConsumed: () -> Unit = {},
+    onOpenDailyQuestion: (String) -> Unit = {},
+): Unit {
     val vm = koinViewModel<ChatViewModel>()
     val state by vm.state.collectAsStateWithLifecycle()
     val draft by vm.draft.collectAsStateWithLifecycle()
     Notices(vm.effects)
-    ChatScreen(state, draft, requestCall, consumed, onBack, vm::accept)
+    LaunchedEffect(pendingQuestionQuote) {
+        val question = pendingQuestionQuote ?: return@LaunchedEffect
+        vm.accept(Intent.QuoteQuestion(question))
+        onPendingQuestionQuoteConsumed()
+    }
+    ChatScreen(state, draft, requestCall, consumed, onBack, onOpenDailyQuestion, vm::accept)
 }
 
 private enum class Sheet { Dial, Focus }
@@ -104,6 +117,7 @@ fun ChatScreen(
     requestCall: Boolean = false,
     consumed: () -> Unit = {},
     onBack: () -> Unit = {},
+    onOpenDailyQuestion: (String) -> Unit = {},
     send: (Intent) -> Unit,
 ): Unit {
     val member = LocalMember.current
@@ -300,6 +314,7 @@ fun ChatScreen(
                     }
                 }
 
+                ChatLocationStrip(s.myPresence, s.partnerPresence)
                 if (s.searching) {
                     FluentInput("搜索聊天记录…", s.query, Modifier.testTag("chat.searchInput")) {
                         send(Intent.Search(true, it))
@@ -345,6 +360,7 @@ fun ChatScreen(
                                     keyboard?.hide()
                                     emojiOpen = false
                                 },
+                                onOpenDailyQuestion = onOpenDailyQuestion,
                             )
                             ScrollToBottomFab(
                                 visible = !s.isAtBottom || s.unreadCount > 0,
@@ -356,10 +372,12 @@ fun ChatScreen(
                         if (member.writable) ChatComposer(
                             draft = draft,
                             quote = s.quote,
+                            quoteQuestion = s.quoteQuestion,
                             draftImages = s.draftImages,
                             media = s.media,
                             urgent = s.urgent,
                             emojiOpen = emojiOpen,
+                            focusTick = s.focusComposerTick,
                             voiceCtrl = voiceCtrl,
                             onRequestRecordPerm = { recordPerm.launch(Manifest.permission.RECORD_AUDIO) },
                             onToggleEmoji = { emojiOpen = !emojiOpen },
@@ -367,8 +385,10 @@ fun ChatScreen(
                             onExpandEditor = { emojiOpen = false; fullEditorOpen = true },
                             onType = { send(Intent.Type(it)) },
                             onSend = { send(Intent.Send()) },
+                            onNudge = { send(Intent.Nudge) },
                             onSticker = { send(Intent.Send(it)) },
                             onCancelQuote = { send(Intent.Quote(null)) },
+                            onCancelQuestionQuote = { send(Intent.QuoteQuestion(null)) },
                             onRemoveInlineImage = { send(Intent.RemoveInlineImage(it)) },
                             onRetryInlineImage = { send(Intent.RetryInlineImage(it)) },
                             onCameraPhoto = { cameraPerm.launch(Manifest.permission.CAMERA) },
@@ -422,6 +442,7 @@ fun ChatScreen(
         FullScreenComposerDialog(
             draft = draft,
             quote = s.quote,
+            quoteQuestion = s.quoteQuestion,
             draftImages = s.draftImages,
             media = s.media,
             urgent = s.urgent,
@@ -431,6 +452,7 @@ fun ChatScreen(
             onRemoveInlineImage = { send(Intent.RemoveInlineImage(it)) },
             onRetryInlineImage = { send(Intent.RetryInlineImage(it)) },
             onCancelQuote = { send(Intent.Quote(null)) },
+            onCancelQuestionQuote = { send(Intent.QuoteQuestion(null)) },
             onClearDraft = { send(Intent.ClearDraft) },
             onPreviewPhoto = { previewPhoto = it },
             onSend = {
@@ -607,8 +629,26 @@ private fun MessageTimeline(
     onClearPendingScroll: () -> Unit,
     onPreviewPhoto: (File) -> Unit,
     onPreviewVideo: (File) -> Unit,
+    onOpenDailyQuestion: (String) -> Unit,
     onDismissIme: () -> Unit,
 ) {
+    // 只把用户手势触发的滚动视为收起输入法的信号；自动回底/锚定不得抢焦点或隐藏键盘。
+    val programmaticScrolls = remember { intArrayOf(0) }
+    suspend fun autoScroll(block: suspend () -> Unit) {
+        programmaticScrolls[0]++
+        try {
+            block()
+        } finally {
+            programmaticScrolls[0]--
+        }
+    }
+    suspend fun scrollToLatest() {
+        autoScroll {
+            if (listState.firstVisibleItemIndex > 8) listState.scrollToItem(0)
+            else listState.animateScrollToItem(0)
+        }
+    }
+
     // 1. 监听是否处于列表底部（reverseLayout = true 时 index == 0 即最新底部）
     val atBottomNow by remember {
         derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= 12 }
@@ -631,26 +671,25 @@ private fun MessageTimeline(
         val oldKey = prevTopKey
         val newTopKey = first?.stableKey
         if (pendingScrollToKey != null && newTopKey == pendingScrollToKey) {
-            if (listState.firstVisibleItemIndex > 8) listState.scrollToItem(0)
-            else listState.animateScrollToItem(0)
+            scrollToLatest()
             onClearPendingScroll()
             prevTopKey = newTopKey
             return@LaunchedEffect
         }
         if (first is BubbleItem && first.mine && first.status == MsgStatus.Sending && oldKey != newTopKey) {
-            if (listState.firstVisibleItemIndex > 8) listState.scrollToItem(0)
-            else listState.animateScrollToItem(0)
+            scrollToLatest()
             prevTopKey = newTopKey
             return@LaunchedEffect
         }
         if (oldKey != null && newTopKey != null && oldKey != newTopKey) {
             if (isAtBottom) {
-                if (listState.firstVisibleItemIndex > 8) listState.scrollToItem(0)
-                else listState.animateScrollToItem(0)
+                scrollToLatest()
             } else {
                 val delta = items.indexOfFirst { it.stableKey == oldKey }
                 if (delta > 0) {
-                    listState.scrollToItem(listState.firstVisibleItemIndex + delta, listState.firstVisibleItemScrollOffset)
+                    autoScroll {
+                        listState.scrollToItem(listState.firstVisibleItemIndex + delta, listState.firstVisibleItemScrollOffset)
+                    }
                 }
             }
         }
@@ -660,7 +699,7 @@ private fun MessageTimeline(
     // 4. 用户主动发送或点击回底气泡时平滑滚到底部
     LaunchedEffect(scrollToBottomTick) {
         if (scrollToBottomTick > 0 && items.isNotEmpty()) {
-            listState.animateScrollToItem(0)
+            autoScroll { listState.animateScrollToItem(0) }
         }
     }
 
@@ -670,7 +709,7 @@ private fun MessageTimeline(
         val key = jumpToMsgKey ?: return@LaunchedEffect
         val idx = items.indexOfFirst { it.stableKey == key }
         if (idx >= 0) {
-            listState.animateScrollToItem(idx)
+            autoScroll { listState.animateScrollToItem(idx) }
             highlightedKey = key
             delay(1300)
             highlightedKey = null
@@ -680,11 +719,11 @@ private fun MessageTimeline(
 
     // 6. 滚动时收起输入法并显示悬浮日期胶囊
     LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) onDismissIme()
+        if (listState.isScrollInProgress && programmaticScrolls[0] == 0) onDismissIme()
     }
     var showDatePill by remember { mutableStateOf(false) }
     LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) {
+        if (listState.isScrollInProgress && programmaticScrolls[0] == 0) {
             showDatePill = true
         } else if (showDatePill) {
             delay(1100)
@@ -737,6 +776,7 @@ private fun MessageTimeline(
                         onPreviewPhoto = onPreviewPhoto,
                         onPreviewVideo = onPreviewVideo,
                         onOpenReactPicker = onOpenReactPicker,
+                        onOpenDailyQuestion = onOpenDailyQuestion,
                     )
                 }
             }
@@ -825,10 +865,12 @@ private fun ScrollToBottomFab(
 private fun ChatComposer(
     draft: String,
     quote: BubbleItem?,
+    quoteQuestion: QuotedQuestion?,
     draftImages: List<DraftInlineImage>,
     media: Map<String, File>,
     urgent: Boolean,
     emojiOpen: Boolean,
+    focusTick: Int,
     voiceCtrl: BottomVoiceController,
     onRequestRecordPerm: () -> Unit,
     onToggleEmoji: () -> Unit,
@@ -836,8 +878,10 @@ private fun ChatComposer(
     onExpandEditor: () -> Unit,
     onType: (String) -> Unit,
     onSend: () -> Unit,
+    onNudge: () -> Unit,
     onSticker: (String) -> Unit,
     onCancelQuote: () -> Unit,
+    onCancelQuestionQuote: () -> Unit,
     onRemoveInlineImage: (String) -> Unit,
     onRetryInlineImage: (String) -> Unit,
     onCameraPhoto: () -> Unit,
@@ -850,13 +894,37 @@ private fun ChatComposer(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val p = LocalFluentPalette.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val member = LocalMember.current
     val focusRequester = remember { FocusRequester() }
     var inputFocused by remember { mutableStateOf(false) }
     var inputOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(focusTick) {
+        if (focusTick > 0) {
+            onCloseEmoji()
+            focusRequester.requestFocus()
+            keyboard?.show()
+        }
+    }
 
     GlassSurface(Modifier.fillMaxWidth().testTag("composer")) {
         Column(Modifier.padding(10.dp), Arrangement.spacedBy(8.dp)) {
-            quote?.let { q ->
+            quoteQuestion?.let { q ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DailyQuestionQuoteCard(
+                        q = q,
+                        myUid = member.uid,
+                        ink = p.textPrimary,
+                        modifier = Modifier.weight(1f).testTag("composer.quoteQuestion"),
+                    )
+                    IconPill(Icons.Rounded.Close, "取消引用", "quote.question.cancel", onClick = onCancelQuestionQuote)
+                }
+            }
+            if (quoteQuestion == null) quote?.let { q ->
                 val (qSummary, qThumbId) = remember(q) { summarizeBubbleQuote(q) }
                 val qFile = qThumbId?.let { media[it] }
                 Row(
@@ -969,6 +1037,7 @@ private fun ChatComposer(
                 )
             }
             Actions {
+                IconPill(Icons.Rounded.Favorite, "想你", "nudge.chat", onClick = onNudge)
                 IconPill(Icons.Rounded.SentimentSatisfiedAlt, "表情与贴纸", "emoji.open", emojiOpen, onToggleEmoji)
                 IconPill(Icons.Rounded.PhotoCamera, "拍照", "cam.photo", onClick = onCameraPhoto)
                 IconPill(Icons.Rounded.Videocam, "拍视频", "cam.video", onClick = onCameraVideo)
@@ -1057,6 +1126,7 @@ private fun ChatBubbleRow(
     onJumpToQuote: (String) -> Unit,
     onPreviewPhoto: (File) -> Unit,
     onPreviewVideo: (File) -> Unit,
+    onOpenDailyQuestion: (String) -> Unit,
 ) {
     val p = LocalFluentPalette.current
     val config = LocalTheme.current
@@ -1151,7 +1221,16 @@ private fun ChatBubbleRow(
                         if (item.recalled) {
                             Text("消息已撤回", color = ink.copy(.75f), fontSize = 13.sp)
                         } else {
-                            item.quotePreview?.let { qText ->
+                            item.quoteQuestion?.let { q ->
+                                DailyQuestionQuoteCard(
+                                    q = q,
+                                    myUid = myUid,
+                                    ink = ink,
+                                    modifier = Modifier.testTag("msg.quoteQuestion." + q.id),
+                                    onClick = q.id.takeIf { it.isNotBlank() }?.let { id -> { onOpenDailyQuestion(id) } },
+                                )
+                            }
+                            if (item.quoteQuestion == null) item.quotePreview?.let { qText ->
                                 Row(
                                     Modifier.clip(RoundedCornerShape(6.dp))
                                         .clickable(enabled = !item.quoteMsgId.isNullOrBlank()) {
@@ -1307,6 +1386,7 @@ private data class PendingMedia(
 private fun FullScreenComposerDialog(
     draft: String,
     quote: BubbleItem?,
+    quoteQuestion: QuotedQuestion?,
     draftImages: List<DraftInlineImage>,
     media: Map<String, File>,
     urgent: Boolean,
@@ -1316,11 +1396,13 @@ private fun FullScreenComposerDialog(
     onRemoveInlineImage: (String) -> Unit,
     onRetryInlineImage: (String) -> Unit,
     onCancelQuote: () -> Unit,
+    onCancelQuestionQuote: () -> Unit,
     onClearDraft: () -> Unit,
     onPreviewPhoto: (File) -> Unit,
     onSend: () -> Unit,
 ) {
     val p = LocalFluentPalette.current
+    val member = LocalMember.current
     var modeIdx by rememberSaveable { mutableStateOf(0) } // 0=编辑, 1=预览
     var showEmojis by rememberSaveable { mutableStateOf(false) }
     val previewLoader: (String) -> File? = { key ->
@@ -1358,7 +1440,22 @@ private fun FullScreenComposerDialog(
                     tags = listOf("fullscreen.edit", "fullscreen.preview"),
                 ) { modeIdx = it }
 
-                quote?.let { q ->
+                quoteQuestion?.let { q ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DailyQuestionQuoteCard(
+                            q = q,
+                            myUid = member.uid,
+                            ink = p.textPrimary,
+                            modifier = Modifier.weight(1f).testTag("fullscreen.quoteQuestion"),
+                        )
+                        IconPill(Icons.Rounded.Close, "取消引用", "fullscreen.quote.question.cancel", onClick = onCancelQuestionQuote)
+                    }
+                }
+                if (quoteQuestion == null) quote?.let { q ->
                     val (qSummary, qThumbId) = remember(q) { summarizeBubbleQuote(q) }
                     val qFile = qThumbId?.let { media[it] }
                     Row(
@@ -1853,6 +1950,92 @@ private fun MessageGlassActionItem(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+/** 聊天页头部双端状态条：离我最近的城市与天气、双方的粗略/精细距离。 */
+@Composable
+private fun ChatLocationStrip(my: Presence?, partner: Presence?) {
+    val p = LocalFluentPalette.current
+    val shape = RoundedCornerShape(13.dp)
+    Row(
+        Modifier.fillMaxWidth().testTag("chat.locationStrip")
+            .clip(shape).background(p.acrylicSurface.copy(.55f))
+            .border(1.dp, p.borderHighlight.copy(.35f), shape)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            locationSideLabel("我", my),
+            Modifier.weight(1f),
+            color = p.textSecondary,
+            fontSize = 10.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            distanceLabel(my, partner),
+            color = p.primary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+        Text(
+            locationSideLabel("TA", partner),
+            Modifier.weight(1f),
+            color = p.textSecondary,
+            fontSize = 10.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
+        )
+    }
+}
+
+private fun locationSideLabel(prefix: String, presence: Presence?): String {
+    if (presence == null || presence.latitude == null || presence.longitude == null) return "$prefix · 未共享"
+    return "$prefix · ${cityLabel(presence)} ${weatherLabel(presence)}"
+}
+
+/** 每日一问引用卡：标题完整展示，双方答案各最多两行；气泡中点击可跳回原问题。 */
+@Composable
+private fun DailyQuestionQuoteCard(
+    q: QuotedQuestion,
+    myUid: String,
+    ink: Color,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+) {
+    val partnerName = LocalPartnerName.current.ifBlank { "TA" }
+    val clickModifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+    Column(
+        modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(ink.copy(alpha = .10f))
+            .then(clickModifier)
+            .drawWithContent {
+                drawContent()
+                drawLine(ink.copy(alpha = .62f), Offset.Zero, Offset(0f, size.height), 2.dp.toPx())
+            }
+            .padding(start = 8.dp, top = 4.dp, bottom = 4.dp, end = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text("每日一问", color = ink.copy(alpha = .64f), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        Text(q.title, color = ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        q.answers.forEach { answer ->
+            val author = if (answer.authorId == myUid) "我" else partnerName
+            Text(
+                "$author：${answer.content}",
+                color = ink.copy(alpha = .82f),
+                fontSize = 11.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (onClick != null) {
+            Text("查看原问题 ›", color = ink.copy(alpha = .58f), fontSize = 9.5.sp)
+        }
     }
 }
 

@@ -1,15 +1,20 @@
 package com.anki.loomi.home
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -31,7 +36,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.*
 import org.koin.compose.viewmodel.koinViewModel
+import kotlinx.coroutines.delay
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 
 private fun display(seconds: Long): String =
@@ -39,11 +46,23 @@ private fun display(seconds: Long): String =
 
 /** 仅路由层依赖 ViewModel。 */
 @Composable
-fun HomeRoute(): Unit {
+fun HomeRoute(
+    dailyTargetId: String? = null,
+    dailyTargetTick: Int = 0,
+    onDailyTargetConsumed: () -> Unit = {},
+    onQuoteToChat: (QuotedQuestion) -> Unit = {},
+): Unit {
     val vm = koinViewModel<HomeViewModel>()
     val state by vm.state.collectAsStateWithLifecycle()
     Notices(vm.effects)
-    HomeScreen(state, vm::accept)
+    HomeScreen(
+        s = state,
+        dailyTargetId = dailyTargetId,
+        dailyTargetTick = dailyTargetTick,
+        onDailyTargetConsumed = onDailyTargetConsumed,
+        onQuoteToChat = onQuoteToChat,
+        send = vm::accept,
+    )
 }
 
 private enum class Panel(val title: String) {
@@ -53,12 +72,41 @@ private enum class Panel(val title: String) {
 
 /** 手机顺序与原型一致，宽屏把地图与见面计划放在第二栏。 */
 @Composable
-fun HomeScreen(s: State, send: (Intent) -> Unit): Unit {
+fun HomeScreen(
+    s: State,
+    dailyTargetId: String? = null,
+    dailyTargetTick: Int = 0,
+    onDailyTargetConsumed: () -> Unit = {},
+    onQuoteToChat: (QuotedQuestion) -> Unit = {},
+    send: (Intent) -> Unit,
+): Unit {
     val member = LocalMember.current
     val write = member.writable
     var panel by rememberSaveable { mutableStateOf<Panel?>(null) }
     var questionId by rememberSaveable { mutableStateOf("") }
     var dailyExpanded by rememberSaveable { mutableStateOf(false) }
+    var highlightedQuestionId by remember { mutableStateOf<String?>(null) }
+    var meetingPickerOpen by remember { mutableStateOf(false) }
+    var capsulePickerOpen by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val bringIntoView = remember { BringIntoViewRequester() }
+    LaunchedEffect(dailyTargetTick, dailyTargetId) {
+        val target = dailyTargetId ?: return@LaunchedEffect
+        dailyExpanded = true
+        panel = null
+        highlightedQuestionId = target
+        withFrameNanos {}
+        listState.animateScrollToItem(2)
+        withFrameNanos {}
+        withFrameNanos {}
+        bringIntoView.bringIntoView()
+        onDailyTargetConsumed()
+    }
+    LaunchedEffect(highlightedQuestionId) {
+        val target = highlightedQuestionId ?: return@LaunchedEffect
+        delay(1600)
+        if (highlightedQuestionId == target) highlightedQuestionId = null
+    }
     val fence = s.partner?.geofenceLabel.orEmpty().ifBlank { "安全区状态未共享" }
     FluentPage("home", top = {
         FluentTopBar("此刻 · 异地空间站", s.partner?.updatedAt?.takeIf { it > 0 }?.let {
@@ -66,7 +114,7 @@ fun HomeScreen(s: State, send: (Intent) -> Unit): Unit {
         } ?: "等待对方分享近况") {
             IconPill(Icons.Rounded.Refresh, "刷新", "home.refresh") { send(Intent.Refresh) }
         }
-    }, master = {
+    }, listState = listState, master = {
         item { Partner(s, write, send) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -76,7 +124,9 @@ fun HomeScreen(s: State, send: (Intent) -> Unit): Unit {
                     Muted("始于 " + member.pair.loveStartDate.ifBlank { "待确认" })
                 }
                 GlassCard("", "home.meeting", Modifier.weight(1f).clickable(enabled = write) {
-                    send(Intent.Edit(s.draft.copy(meetingDate = member.pair.nextMeetingDate, meetingNote = member.pair.nextMeetingNote)))
+                    val initial = initialMeetingDate(member.pair.nextMeetingDate, LocalDate.now())
+                    send(Intent.Edit(s.draft.copy(meetingDate = initial.toString(), meetingNote = member.pair.nextMeetingNote)))
+                    meetingPickerOpen = false
                     panel = Panel.Meeting
                 }) {
                     Muted("距离下次见面")
@@ -111,17 +161,41 @@ fun HomeScreen(s: State, send: (Intent) -> Unit): Unit {
                     }
                 }
                 if (orderedQuestions.isEmpty()) Muted("写下今天想问对方的事，两人回答后解锁。")
+                val palette = LocalFluentPalette.current
                 visibleQuestions.forEach { q ->
                     val locked = q.answers.isEmpty()
-                    PillBadge(if (!locked) "双方已解锁" else if (q.mine) "等待对方" else "待回答",
-                        if (locked) Tone.Warning else Tone.Success, icon = if (locked) Icons.Rounded.Lock else Icons.Rounded.LockOpen)
-                    Text("“${q.title}”")
-                    q.answers.forEach { Muted((if (it.authorId == member.uid) "我：" else "${member.partnerName}：") + it.content.orEmpty()) }
-                    if (locked && !q.mine) Muted("🔒 你回答后即可查看 ${member.partnerName} 的答案")
-                    if (write && !q.mine) Action("回答", "answer.open." + q.id) {
-                        if (questionId != q.id) send(Intent.Edit(s.draft.copy(answer = "")))
-                        questionId = q.id
-                        panel = Panel.Answer
+                    val targetHighlight by animateColorAsState(
+                        if (q.id == highlightedQuestionId) palette.primary.copy(alpha = .12f) else Color.Transparent,
+                        label = "dailyTarget",
+                    )
+                    Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .background(targetHighlight)
+                            .then(if (q.id == highlightedQuestionId) Modifier.bringIntoViewRequester(bringIntoView) else Modifier)
+                            .testTag("daily.question." + q.id).padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PillBadge(if (!locked) "双方已解锁" else if (q.mine) "等待对方" else "待回答",
+                                if (locked) Tone.Warning else Tone.Success, icon = if (locked) Icons.Rounded.Lock else Icons.Rounded.LockOpen)
+                            if (!locked && write) {
+                                IconPill(Icons.AutoMirrored.Rounded.Reply, "引用到聊天", "daily.quote." + q.id) {
+                                    onQuoteToChat(QuotedQuestion(
+                                        id = q.id,
+                                        title = q.title,
+                                        answers = q.answers.map { QuotedAnswer(it.authorId.orEmpty(), it.content.orEmpty()) },
+                                    ))
+                                }
+                            }
+                        }
+                        Text("“${q.title}”")
+                        q.answers.forEach { Muted((if (it.authorId == member.uid) "我：" else "${member.partnerName}：") + it.content.orEmpty()) }
+                        if (locked && !q.mine) Muted("🔒 你回答后即可查看 ${member.partnerName} 的答案")
+                        if (write && !q.mine) Action("回答", "answer.open." + q.id) {
+                            if (questionId != q.id) send(Intent.Edit(s.draft.copy(answer = "")))
+                            questionId = q.id
+                            panel = Panel.Answer
+                        }
                     }
                 }
                 if (orderedQuestions.size > 1) {
@@ -163,7 +237,11 @@ fun HomeScreen(s: State, send: (Intent) -> Unit): Unit {
         }
         item {
             Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                GlassCard("时光胶囊", "capsules", Modifier.weight(1f).fillMaxHeight().clickable { panel = Panel.Capsule }) {
+                GlassCard("时光胶囊", "capsules", Modifier.weight(1f).fillMaxHeight().clickable {
+                    send(Intent.Edit(s.draft.copy(date = initialCapsuleDate(s.draft.date, LocalDate.now()).toString())))
+                    capsulePickerOpen = false
+                    panel = Panel.Capsule
+                }) {
                     Icon(Icons.Rounded.HourglassTop, null, tint = LocalFluentPalette.current.loveAccent)
                     Muted("${s.capsules.count { it.content == null }} 封封存中")
                 }
@@ -229,7 +307,24 @@ fun HomeScreen(s: State, send: (Intent) -> Unit): Unit {
                     s.capsules.forEach { Text(it.content ?: "将在 ${display(it.unlockAt)} 开启") }
                     if (write) {
                         FluentInput("给未来的你", d.capsule, Modifier.testTag("capsule"), lines = 4) { edit(d.copy(capsule = it)) }
-                        FluentInput("解锁日 · YYYY-MM-DD", d.date, Modifier.testTag("unlock")) { edit(d.copy(date = it)) }
+                        HomeDateField(
+                            label = "解锁日",
+                            date = parseDateOrNull(d.date),
+                            modifier = Modifier.testTag("unlock"),
+                        ) { capsulePickerOpen = true }
+                        if (capsulePickerOpen) {
+                            val today = LocalDate.now()
+                            HomeDatePicker(
+                                minDate = today.plusDays(1),
+                                initialDate = initialCapsuleDate(d.date, today),
+                                tag = "unlock.picker",
+                                onCancel = { capsulePickerOpen = false },
+                                onConfirm = { date ->
+                                    edit(d.copy(date = date.toString()))
+                                    capsulePickerOpen = false
+                                },
+                            )
+                        }
                         Action("封存", "seal", d.capsule.isNotBlank() && d.date.isNotBlank()) { save(Intent.Seal) }
                     }
                 }
@@ -239,7 +334,24 @@ fun HomeScreen(s: State, send: (Intent) -> Unit): Unit {
                     Action("隐私权限", "safety.settings") { panel = null; settings() }
                 }
                 Panel.Meeting -> if (write) {
-                    FluentInput("见面日期 · YYYY-MM-DD", d.meetingDate, Modifier.testTag("meeting.date")) { edit(d.copy(meetingDate = it)) }
+                    val today = LocalDate.now()
+                    HomeDateField(
+                        label = "见面日期",
+                        date = parseDateOrNull(d.meetingDate),
+                        modifier = Modifier.testTag("meeting.date"),
+                    ) { meetingPickerOpen = true }
+                    if (meetingPickerOpen) {
+                        HomeDatePicker(
+                            minDate = today,
+                            initialDate = initialMeetingDate(d.meetingDate, today),
+                            tag = "meeting.picker",
+                            onCancel = { meetingPickerOpen = false },
+                            onConfirm = { date ->
+                                edit(d.copy(meetingDate = date.toString()))
+                                meetingPickerOpen = false
+                            },
+                        )
+                    }
                     FluentInput("计划备注（如：虹桥接机）", d.meetingNote, Modifier.testTag("meeting.note")) { edit(d.copy(meetingNote = it)) }
                     FluentButton("保存约定", ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("meeting.save"),
                         enabled = d.meetingDate.isNotBlank()) {
@@ -255,11 +367,78 @@ fun HomeScreen(s: State, send: (Intent) -> Unit): Unit {
     }
 }
 
+/** 只读日期字段：点击后在当前毛玻璃抽屉内展开日历，不允许键盘手输。 */
+@Composable
+private fun HomeDateField(
+    label: String,
+    date: LocalDate?,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val p = LocalFluentPalette.current
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        modifier.fillMaxWidth().clip(shape).background(p.cardSurface.copy(.78f))
+            .border(1.dp, p.borderHighlight.copy(.45f), shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(label, color = p.textSecondary, fontSize = 12.sp)
+        Text(
+            date?.let(::displayDate) ?: "选择日期",
+            Modifier.weight(1f),
+            color = if (date != null) p.textPrimary else p.textSecondary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Icon(Icons.Rounded.CalendarMonth, "选择日期", tint = p.primary, modifier = Modifier.size(18.dp))
+    }
+}
+
+/** 适配当前主题的 Material3 日历选择器，日期范围由 FromDateSelectableDates 约束。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HomeDatePicker(
+    minDate: LocalDate,
+    initialDate: LocalDate,
+    tag: String,
+    onCancel: () -> Unit,
+    onConfirm: (LocalDate) -> Unit,
+) {
+    val state = rememberDatePickerState(
+        initialSelectedDateMillis = dateToPickerMillis(initialDate),
+        selectableDates = remember(minDate) { FromDateSelectableDates(minDate) },
+    )
+    val bringIntoView = remember { BringIntoViewRequester() }
+    LaunchedEffect(tag) {
+        withFrameNanos {}
+        bringIntoView.bringIntoView()
+    }
+    Column(
+        Modifier.fillMaxWidth().bringIntoViewRequester(bringIntoView).testTag(tag),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        DatePicker(state = state, showModeToggle = false, modifier = Modifier.fillMaxWidth())
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
+            FluentButton("取消", ButtonStyle.Ghost, Modifier.testTag("$tag.cancel"), onClick = onCancel)
+            FluentButton("确定", ButtonStyle.Primary, Modifier.testTag("$tag.confirm"),
+                enabled = state.selectedDateMillis != null) {
+                state.selectedDateMillis?.let { onConfirm(pickerMillisToDate(it)) }
+            }
+        }
+    }
+}
+
 /** 动画只响应主动点击，重组不会重复发送想念。 */
 @Composable
 private fun Partner(s: State, write: Boolean, send: (Intent) -> Unit) {
     val p = s.partner
     val member = LocalMember.current
+    val openSettings = LocalOpenSettings.current
     val pulse = remember { Animatable(1f) }
     val scope = rememberCoroutineScope()
     HeroGlassCard("partner") {
@@ -269,16 +448,25 @@ private fun Partner(s: State, write: Boolean, send: (Intent) -> Unit) {
                 else GradientAvatar(member.partnerName, 44.dp)
             }
             Column(Modifier.weight(1f)) {
-                Heading("${member.partnerName} · " + p?.city.orEmpty().ifBlank { "城市未共享" })
-                Muted(if (p == null || p.weatherSummary.isBlank()) "天气未共享" else "${p.weatherSummary}  ${p.tempC} ℃")
+                Heading("${member.partnerName} · ${cityLabel(p)}")
+                Muted(weatherLabel(p))
             }
-            if (write) FluentButton("想你了", ButtonStyle.Love, Modifier.testTag("nudge")
+            if (write) FluentButton("想你", ButtonStyle.Love, Modifier.testTag("nudge")
                 .graphicsLayer { scaleX = pulse.value; scaleY = pulse.value }, Icons.Rounded.Favorite) {
                 send(Intent.Nudge)
                 scope.launch {
                     pulse.snapTo(1.08f)
                     pulse.animateTo(1f, spring(dampingRatio = .34f))
                 }
+            }
+        }
+        val myCity = if (s.locationShared) cityLabel(s.myPresence) else "未共享"
+        val myWeather = if (s.weatherShared) weatherLabel(s.myPresence) else "天气未共享"
+        Muted("我 · $myCity · $myWeather", Modifier.testTag("home.me"))
+        if (!s.locationShared) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Muted("开启位置共享后自动显示双方城市、天气和距离", Modifier.weight(1f))
+                Action("去设置", "home.location.settings") { openSettings() }
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

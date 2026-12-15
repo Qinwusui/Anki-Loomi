@@ -141,3 +141,12 @@ func TestOwnKickResetAndCodeReuse(t *testing.T) {
 	s.request("GET", "/devices", token(a), nil, 401)
 	s.request("POST", "/auth/login", "", obj{"email": email, "password": s.pw, "device_id": "phone"}, 401)
 }
+func TestRegistrationDisabled(t *testing.T) {
+	s := setup(t)
+	s.login("a")
+	s.api.Config.RegistrationDisabled = true
+	s.request("POST", "/auth/send-code", "", obj{"email": "new@example.org", "purpose": "register"}, 403)
+	s.request("POST", "/auth/register", "", obj{"email": "new@example.org", "password": s.pw, "code": "123456"}, 403)
+	s.api.Cache = new(cache.Cache)
+	s.request("POST", "/auth/send-code", "", obj{"email": "a@example.org", "purpose": "reset"}, 200)
+}

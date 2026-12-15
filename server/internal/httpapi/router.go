@@ -50,7 +50,7 @@ func route(fn handler) gin.HandlerFunc {
 	}
 }
 func fail(c *gin.Context, e error) {
-	for target, status := range map[error]int{store.Bad: 400, store.Unauthorized: 401, store.Forbidden: 403, store.Missing: 404, store.Conflict: 409, store.Cooling: 409, mailer.Unconfigured: 503, unavailable: 503, limited: 429} {
+	for target, status := range map[error]int{store.Bad: 400, store.Unauthorized: 401, store.Forbidden: 403, registrationClosed: 403, store.Missing: 404, store.Conflict: 409, store.Cooling: 409, mailer.Unconfigured: 503, unavailable: 503, limited: 429} {
 		if errors.Is(e, target) {
 			c.AbortWithStatusJSON(status, gin.H{"error": target.Error()})
 			return

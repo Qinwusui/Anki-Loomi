@@ -16,6 +16,7 @@ type Config struct {
 	Port, DataDir, Domain, Email, Password string
 	Master, JWT                            []byte
 	Defaults                               Settings
+	RegistrationDisabled                   bool
 }
 
 // Settings is encrypted as one authenticated record. Empty secrets on update preserve existing ones.
@@ -76,7 +77,8 @@ func Load() (Config, error) {
 	} else if k, e := base64.StdEncoding.DecodeString(raw); e == nil && len(k) == 32 {
 		key = k
 	}
-	c := Config{Port: value("LOOMI_PORT", "8080"), DataDir: value("LOOMI_DATA_DIR", "data"), Domain: os.Getenv("LOOMI_DOMAIN"), Email: strings.ToLower(strings.TrimSpace(os.Getenv("ADMIN_EMAIL"))), Password: os.Getenv("ADMIN_PASSWORD"), Master: key, JWT: []byte(os.Getenv("JWT_SECRET")), Defaults: Settings{SMTPPort: 587, TURNHost: os.Getenv("TURN_HOST"), TURNPort: port("TURN_PORT", "3478"), TLS: port("TURN_TLS_PORT", "5349"), Secret: os.Getenv("TURN_SHARED_SECRET"), Weather: "open-meteo"}}
+	allowReg := strings.TrimSpace(os.Getenv("ALLOW_REGISTER"))
+	c := Config{Port: value("LOOMI_PORT", "8080"), DataDir: value("LOOMI_DATA_DIR", "data"), Domain: os.Getenv("LOOMI_DOMAIN"), Email: strings.ToLower(strings.TrimSpace(os.Getenv("ADMIN_EMAIL"))), Password: os.Getenv("ADMIN_PASSWORD"), Master: key, JWT: []byte(os.Getenv("JWT_SECRET")), Defaults: Settings{SMTPPort: 587, TURNHost: os.Getenv("TURN_HOST"), TURNPort: port("TURN_PORT", "3478"), TLS: port("TURN_TLS_PORT", "5349"), Secret: os.Getenv("TURN_SHARED_SECRET"), Weather: "open-meteo"}, RegistrationDisabled: strings.EqualFold(allowReg, "false") || allowReg == "0"}
 	if len(key) != 32 || len(c.JWT) < 32 || !validPort(port("LOOMI_PORT", "8080")) || !c.Defaults.Valid() || strings.ContainsAny(c.Domain, " /:?#@\r\n") {
 		return Config{}, errors.New("invalid master key, JWT secret, port or host")
 	}

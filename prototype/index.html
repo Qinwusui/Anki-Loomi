@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>恋屿 / Loomi · Fluent Acrylic/Mica 样式原型工作台</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-theme="light" data-viewport="phone" data-android-tier="modern" data-screen="chat">
+  <div class="studio-shell">
+    <!-- 顶部工作台控制栏 -->
+    <header class="studio-header">
+      <div class="studio-brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none">
+            <path d="M12 20.5s-7.5-4.7-9.4-9.2C1.2 8 3.2 4.5 6.8 4.5c2 0 3.7 1.1 5.2 2.8 1.5-1.7 3.2-2.8 5.2-2.8 3.6 0 5.6 3.5 4.2 6.8-1.9 4.5-9.4 9.2-9.4 9.2z" fill="currentColor"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">恋屿 / Loomi · Fluent Acrylic/Mica 原型工作台</div>
+          <div class="brand-sub">com.anki.loomi · 实时调参 · 导出 JSON 驱动 Compose Theme</div>
+        </div>
+      </div>
+
+      <div class="studio-toolbar">
+        <div class="segmented-group" role="group" aria-label="视口切换">
+          <button type="button" class="seg-btn active" data-viewport-btn="phone">📱 手机 390×844</button>
+          <button type="button" class="seg-btn" data-viewport-btn="tablet">📲 平板双栏 1024×768</button>
+          <button type="button" class="seg-btn" data-viewport-btn="web">🖥️ Web 后台 1200×760</button>
+        </div>
+
+        <div class="segmented-group" role="group" aria-label="主题切换">
+          <button type="button" class="seg-btn active" data-theme-btn="light">☀️ 浅色亚克力</button>
+          <button type="button" class="seg-btn" data-theme-btn="dark">🌙 深色星夜 Mica</button>
+        </div>
+
+        <div class="segmented-group" role="group" aria-label="Android 毛玻璃层级">
+          <button type="button" class="seg-btn active" data-tier-btn="modern" title="Android 12–17 原生 RenderEffect 实时模糊">Android 12–17 实时模糊</button>
+          <button type="button" class="seg-btn" data-tier-btn="legacy" title="Android 8–11 半透明磨砂 + 噪点 + 高光描边降级">Android 8–11 磨砂降级</button>
+        </div>
+      </div>
+
+      <div class="studio-actions">
+        <button type="button" class="action-btn primary" id="btnCopyJson">📋 复制样式 JSON</button>
+        <button type="button" class="action-btn" id="btnImportJson">📥 导入 JSON</button>
+        <button type="button" class="action-btn" id="btnDownloadJson">💾 下载 JSON</button>
+        <button type="button" class="action-btn" id="btnResetDefaults">↺ 重置默认</button>
+      </div>
+    </header>
+
+    <!-- 主三栏工作区 -->
+    <main class="studio-workspace">
+      <!-- 左侧页面与场景导航 -->
+      <aside class="nav-sidebar">
+        <div class="panel-heading">页面与场景</div>
+        <nav class="screen-list" id="screenNavList" aria-label="原型页面列表">
+          <button type="button" class="screen-item active" data-screen="home">
+            <span class="screen-dot"></span>
+            <span><strong>此刻 · 异地空间站</strong><small>状态 / 距离天气 / 想你 / 胶囊 / 足迹</small></span>
+          </button>
+          <button type="button" class="screen-item" data-screen="chat">
+            <span class="screen-dot"></span>
+            <span><strong>聊天 · 消息与专注</strong><small>Markdown / 专注拦截 / 同屏陪伴</small></span>
+          </button>
+          <button type="button" class="screen-item" data-screen="call">
+            <span class="screen-dot"></span>
+            <span><strong>1v1 WebRTC 通话</strong><small>视频 / 语音 / 专注紧急呼叫</small></span>
+          </button>
+          <button type="button" class="screen-item" data-screen="plaza">
+            <span class="screen-dot"></span>
+            <span><strong>甜蜜广场</strong><small>私密 Markdown 动态 / 树形表态</small></span>
+          </button>
+          <button type="button" class="screen-item" data-screen="finance">
+            <span class="screen-dot"></span>
+            <span><strong>花销与资产</strong><small>三池透明 / 多账户 / 分摊结算</small></span>
+          </button>
+          <button type="button" class="screen-item" data-screen="anniversary">
+            <span class="screen-dot"></span>
+            <span><strong>纪念日</strong><small>公历 & 农历 / 提前 7·3·1 天提醒</small></span>
+          </button>
+          <button type="button" class="screen-item" data-screen="account">
+            <span class="screen-dot"></span>
+            <span><strong>账号、配对与设备</strong><small>双 Token / 24h 冷静期 / 隐私开关</small></span>
+          </button>
+          <button type="button" class="screen-item" data-screen="widget">
+            <span class="screen-dot"></span>
+            <span><strong>桌面小组件 (Glance)</strong><small>4×2 与 2×2 毛玻璃桌面卡片</small></span>
+          </button>
+          <button type="button" class="screen-item" data-screen="webadmin">
+            <span class="screen-dot"></span>
+            <span><strong>Web 管理后台</strong><small>SMTP / TURN / 地图源 / 强踢设备</small></span>
+          </button>
+        </nav>
+
+        <div class="sidebar-tip">
+          <strong>使用指引</strong>
+          <p>1. 切换上方手机/平板/浅色/深色/Android 8–11 降级效果。<br/>2. 在右侧调节色板、模糊度、透明度、圆角与字号。<br/>3. 点击「📋 复制样式 JSON」发回对话，即可启动 <code>codex-executor</code> 编码。</p>
+        </div>
+      </aside>
+
+      <!-- 中间高保真设备画布 -->
+      <section class="canvas-stage">
+        <div class="stage-meta-bar">
+          <span class="meta-pill" id="stageViewportBadge">📱 手机预览 · 390×844</span>
+          <span class="meta-pill" id="stageTierBadge">✨ Android 12–17 RenderEffect 实时模糊</span>
+          <span class="meta-pill" id="stagePresetBadge">🎨 单主题色：樱花柔雾粉（跟随系统浅/深色）</span>
+        </div>
+
+        <div class="device-frame" id="deviceFrame">
+          <!-- 手机状态栏 -->
+          <div class="device-statusbar" id="deviceStatusBar">
+            <span class="status-time">21:14</span>
+            <div class="status-notch"></div>
+            <div class="status-icons">
+              <span>5G</span>
+              <span>Wi-Fi</span>
+              <span>92%</span>
+            </div>
+          </div>
+
+          <!-- 应用外壳：平板显示左侧 NavigationRail，手机显示底部悬浮毛玻璃胶囊 -->
+          <div class="app-shell" id="appShell">
+            <!-- 平板左侧 NavigationRail -->
+            <aside class="tablet-rail glass-surface" id="tabletRail" aria-label="平板导航栏">
+              <div class="rail-avatar" title="我的账号与设置" data-jump-screen="account">陈</div>
+              <button type="button" class="rail-btn active" data-tab="home" title="此刻">✦<span>此刻</span></button>
+              <button type="button" class="rail-btn" data-tab="chat" title="聊天">💬<span>聊天</span></button>
+              <button type="button" class="rail-btn" data-tab="plaza" title="广场">🌸<span>广场</span></button>
+              <button type="button" class="rail-btn" data-tab="finance" title="账本">💰<span>账本</span></button>
+              <button type="button" class="rail-btn" data-tab="anniversary" title="纪念">🗓️<span>纪念</span></button>
+              <div class="rail-spacer"></div>
+              <button type="button" class="rail-btn" data-jump-screen="call" title="通话">📹<span>通话</span></button>
+              <button type="button" class="rail-btn" data-jump-screen="account" title="设置">⚙️<span>设置</span></button>
+            </aside>
+
+            <!-- 屏幕主内容容器（由 app.js 动态渲染与交互绑定） -->
+            <div class="app-viewport" id="appViewport"></div>
+
+            <!-- 手机底部悬浮毛玻璃胶囊导航栏 -->
+            <nav class="floating-nav glass-surface" id="floatingNav" aria-label="主导航">
+              <button type="button" class="nav-tab active" data-tab="home">
+                <span class="nav-ico">✦</span><span class="nav-lbl">此刻</span>
+              </button>
+              <button type="button" class="nav-tab" data-tab="chat">
+                <span class="nav-ico">💬</span><span class="nav-lbl">聊天</span>
+              </button>
+              <button type="button" class="nav-tab" data-tab="plaza">
+                <span class="nav-ico">🌸</span><span class="nav-lbl">广场</span>
+              </button>
+              <button type="button" class="nav-tab" data-tab="finance">
+                <span class="nav-ico">💰</span><span class="nav-lbl">账本</span>
+              </button>
+              <button type="button" class="nav-tab" data-tab="anniversary">
+                <span class="nav-ico">🗓️</span><span class="nav-lbl">纪念</span>
+              </button>
+            </nav>
+          </div>
+        </div>
+      </section>
+
+      <!-- 右侧实时样式调节器 -->
+      <aside class="inspector-panel">
+        <div class="panel-heading">实时样式调节器 (Design Tokens)</div>
+
+        <div class="inspector-section">
+          <div class="section-label">单主题色锁定</div>
+          <div class="preset-chip active" style="cursor:default;">
+            <span class="swatch" style="background:linear-gradient(135deg,#D9468F,#8B5CF6)"></span>
+            <span>樱花柔雾粉 · 跟随系统浅/深色（已移除应用内主题切换）</span>
+          </div>
+        </div>
+
+        <div class="inspector-section">
+          <div class="section-label">
+            <span>语义色板</span>
+            <span class="mode-badge" id="editingModeBadge">当前编辑：浅色模式</span>
+          </div>
+          <div class="color-grid" id="colorControls"></div>
+        </div>
+
+        <div class="inspector-section">
+          <div class="section-label">微软毛玻璃材质 (Acrylic / Mica)</div>
+          <div class="slider-list" id="glassControls"></div>
+        </div>
+
+        <div class="inspector-section">
+          <div class="section-label">圆角几何 (Shapes)</div>
+          <div class="slider-list" id="shapeControls"></div>
+        </div>
+
+        <div class="inspector-section">
+          <div class="section-label">间距与排版 (Spacing & Typography)</div>
+          <div class="slider-list" id="layoutControls"></div>
+        </div>
+
+        <div class="inspector-section">
+          <details class="json-details">
+            <summary>实时 design-tokens.json 预览</summary>
+            <pre class="json-preview" id="jsonPreview"></pre>
+          </details>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- 原生 Dialog：导入 JSON -->
+  <dialog class="studio-dialog" id="importDialog">
+    <form method="dialog" class="dialog-box">
+      <div class="dialog-title">导入 design-tokens.json</div>
+      <p class="dialog-desc">粘贴之前复制或修改的 JSON 配置，点击应用后将立即刷新原型画布。</p>
+      <textarea id="importTextarea" rows="12" spellcheck="false" placeholder='{"meta": {"schemaVersion": "1.0.0"}, ...}'></textarea>
+      <div class="dialog-error" id="importError" hidden></div>
+      <div class="dialog-actions">
+        <button type="button" class="action-btn" id="btnCancelImport">取消</button>
+        <button type="button" class="action-btn primary" id="btnConfirmImport">应用 JSON</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 原生 Dialog：专注模式紧急穿透二次确认 -->
+  <dialog class="studio-dialog" id="urgentDialog">
+    <div class="dialog-box">
+      <div class="dialog-title">⚡ 确认发起紧急穿透提醒？</div>
+      <p class="dialog-desc" id="urgentDialogDesc">对方当前开启了专注模式，正常消息会静默入库。仅在紧急情况时使用穿透提醒，将触发对方响铃与震动。</p>
+      <div class="dialog-actions">
+        <button type="button" class="action-btn" id="btnCancelUrgent">暂不打扰</button>
+        <button type="button" class="action-btn danger" id="btnConfirmUrgent">确认紧急提醒</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Toast 提示 -->
+  <div class="studio-toast" id="studioToast" role="status" aria-live="polite"></div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

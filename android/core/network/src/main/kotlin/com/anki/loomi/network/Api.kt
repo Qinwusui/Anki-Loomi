@@ -1,0 +1,266 @@
+package com.anki.loomi.network
+
+import android.os.Build
+import com.anki.loomi.model.*
+import io.ktor.client.*
+import io.ktor.client.engine.okhttp.*
+import io.ktor.client.plugins.*
+import io.ktor.client.plugins.websocket.*
+import io.ktor.client.request.*
+import io.ktor.client.request.forms.*
+import io.ktor.client.statement.*
+import io.ktor.http.*
+import io.ktor.utils.io.jvm.javaio.*
+import kotlinx.io.asSource
+import kotlinx.io.buffered
+import io.ktor.websocket.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.*
+import java.io.File
+import kotlin.time.Duration.Companion.seconds
+
+const val BASE: String = "https://n2nserver.liusui.xyz:10443"
+const val SOCKET: String = "wss://n2nserver.liusui.xyz:10443/ws"
+
+/** data 的结构由 type 决定，只允许在事件适配层解包。 */
+@Serializable
+data class Envelope(val type: String, val user_id: String = "", val couple_id: String = "",
+    val data: JsonElement = JsonNull)
+
+internal fun engine(): HttpClient = HttpClient(OkHttp) {
+    followRedirects = false
+    engine { config { retryOnConnectionFailure(false) } }
+    install(HttpTimeout) { connectTimeoutMillis = 15000; requestTimeoutMillis = 30000 }
+    install(WebSockets) { pingInterval = 20.seconds }
+}
+
+/** 统一认证和错误处理，严格限制携带 Bearer 的目标地址。 */
+class Api(private val vault: Vault, private val io: CoroutineDispatcher,
+    private val client: HttpClient = engine(), private val base: String = BASE) {
+    private val rotation = Rotation(vault) { rawAuth<Session>("refresh", it) }
+    private val mutableEvents = MutableSharedFlow<Envelope>(extraBufferCapacity = 64)
+    val events: SharedFlow<Envelope> = mutableEvents.asSharedFlow()
+    private val connection = MutableStateFlow<DefaultClientWebSocketSession?>(null)
+    val online: Flow<Boolean> = connection.map { it != null }.distinctUntilChanged()
+    val sessions: Flow<Session?> = vault.session.flowOn(io)
+
+    private suspend inline fun <reified T> decode(response: HttpResponse): T {
+        if (!response.status.isSuccess()) {
+            val reason = when (response.status.value) {
+                400 -> "请检查输入内容"
+                401 -> "账号、密码或会话无效"
+                403 -> "当前没有访问权限"
+                404 -> "暂时没有记录"
+                409 -> "状态已变更，请刷新"
+                429 -> "操作过快，请稍后再试"
+                503 -> "服务暂未配置或不可用"
+                else -> "请求失败（${response.status.value}）"
+            }
+            throw RequestFailure(response.status.value, reason)
+        }
+        return codec.decodeFromString(response.bodyAsText())
+    }
+
+    private suspend inline fun <reified T> rawAuth(action: String, value: Credentials): T =
+        decode(client.post("$base/api/v1/auth/$action") {
+            contentType(ContentType.Application.Json)
+            setBody(codec.encodeToString(value))
+        })
+
+    suspend fun sendCode(email: String, purpose: String): Accepted =
+        rawAuth("send-code", Credentials(email = email, purpose = purpose))
+    suspend fun register(value: Credentials): Accepted = rawAuth("register", value)
+    suspend fun reset(value: Credentials): Accepted = rawAuth("reset-password", value)
+
+    suspend fun login(email: String, password: String) {
+        val credentials = Credentials(email, password, deviceId = vault.deviceId(),
+            deviceName = Build.MODEL, deviceOs = "Android " + Build.VERSION.RELEASE)
+        rotation.install(rawAuth("login", credentials))
+    }
+    suspend fun logout() {
+        val id = sessions.first()?.sessionId ?: return
+        try { kick(id) } finally { withContext(NonCancellable) { rotation.kick(id) } }
+    }
+
+    private suspend fun authorized(request: suspend (String) -> HttpResponse): HttpResponse {
+        val session = rotation.token()
+        val response = request(session.accessToken)
+        if (response.status.value != 401) return response
+        return request(rotation.token(session).accessToken)
+    }
+
+    private suspend inline fun <reified T> call(path: String, body: String? = null,
+        verb: HttpMethod = if (body == null) HttpMethod.Get else HttpMethod.Post): T =
+        withContext(io) {
+            decode<T>(authorized { token ->
+                client.request("$base/api/v1/$path") {
+                    method = verb
+                    bearerAuth(token)
+                    if (body != null) {
+                        contentType(ContentType.Application.Json)
+                        setBody(body)
+                    }
+                }
+            })
+        }
+
+    suspend fun devices(admin: Boolean = false): List<Device> = call(if (admin) "admin/devices" else "devices")
+    suspend fun kick(id: String, admin: Boolean = false): Accepted =
+        call((if (admin) "admin/" else "") + "devices/$id", verb = HttpMethod.Delete)
+    suspend fun adminHealth(): Health = call("admin/health")
+    suspend fun health(): Health = decode(client.get("$base/health"))
+    suspend fun settings(): AdminSettings = call("admin/settings")
+    suspend fun configure(value: AdminSettings): AdminSettings =
+        call("admin/settings", codec.encodeToString(value), HttpMethod.Put)
+
+    suspend fun couple(): Couple = try { call<Couple>("couple") }
+        catch (e: RequestFailure) { if (e.status == 404) Couple() else throw e }
+    suspend fun updateCoupleMeta(value: CoupleMetaInput): Couple = call("couple/meta", codec.encodeToString(value), HttpMethod.Put)
+    suspend fun updateSpace(value: SpaceMetaInput): Couple = call("plaza/space", codec.encodeToString(value), HttpMethod.Put)
+    suspend fun updateProfile(value: ProfileInput): User = call<User>("profile", codec.encodeToString(value), HttpMethod.Put).also {
+        rotation.updateUser(it)
+    }
+    suspend fun invite(date: String): Couple = call("couple/invite", codec.encodeToString(PairInput(loveStartDate = date)))
+    suspend fun join(code: String): Couple = call("couple/join", codec.encodeToString(PairInput(inviteCode = code)))
+    suspend fun unbind(cancel: Boolean): Couple = call(if (cancel) "couple/unbind/cancel" else "couple/unbind", "{}")
+    suspend fun ice(): IceConfig = call("webrtc/ice-servers")
+    suspend fun weather(lat: Double, lon: Double): Weather = call("weather?latitude=$lat&longitude=$lon")
+    suspend fun presence(value: PresenceInput): Presence = call("presence", codec.encodeToString(value), HttpMethod.Put)
+    suspend fun partner(): Presence? = try { call<Presence>("presence/partner") }
+        catch (e: RequestFailure) { if (e.status == 404) null else throw e }
+    suspend fun nudge(): Accepted = call("ldr/nudge", "{}")
+    suspend fun focus(value: EntryInput?): List<Entry> =
+        if (value == null) call("focus/stop", "{}") else call("focus/start", codec.encodeToString(value))
+    suspend fun history(after: Long): List<Message> = call("chat/messages?after_seq=$after")
+    suspend fun send(value: Outgoing): Message = call("chat/messages", codec.encodeToString(value))
+    suspend fun recall(id: String): Accepted = call("chat/messages/$id/recall", "{}")
+    suspend fun read(seq: Long): ReadReceipt = call("chat/read", codec.encodeToString(ReadReceipt(seq)))
+    suspend fun messageReactions(): List<MessageReaction> = call("chat/reactions")
+    suspend fun toggleMessageReaction(messageId: String, emoji: String): MessageReaction =
+        call("chat/messages/$messageId/reactions", codec.encodeToString(MessageReactionInput(emoji)))
+    suspend fun posts(): List<Post> = call("plaza/posts")
+    suspend fun post(value: PostInput): Post = call("plaza/posts", codec.encodeToString(value))
+    suspend fun updatePost(id: String, value: PostInput): Post = call("plaza/posts/$id", codec.encodeToString(value), HttpMethod.Put)
+    suspend fun deletePost(id: String): Accepted = call("plaza/posts/$id", verb = HttpMethod.Delete)
+    suspend fun reactions(id: String): List<Reaction> = call("plaza/posts/$id/reactions")
+    suspend fun react(id: String, value: ReactionInput): Reaction =
+        call("plaza/posts/$id/reactions", codec.encodeToString(value))
+    suspend fun albums(): List<PlazaAlbum> = call("plaza/albums")
+    suspend fun createAlbum(value: PlazaAlbumInput): PlazaAlbum = call("plaza/albums", codec.encodeToString(value))
+    suspend fun deleteAlbum(id: String): Accepted = call("plaza/albums/$id", verb = HttpMethod.Delete)
+    suspend fun albumPhotos(albumId: String): List<PlazaAlbumPhoto> = call("plaza/albums/$albumId/photos")
+    suspend fun addAlbumPhoto(albumId: String, value: PlazaAlbumPhotoInput): PlazaAlbumPhoto =
+        call("plaza/albums/$albumId/photos", codec.encodeToString(value))
+    suspend fun deleteAlbumPhoto(albumId: String, photoId: String): Accepted =
+        call("plaza/albums/$albumId/photos/$photoId", verb = HttpMethod.Delete)
+    suspend fun guestbook(): List<GuestbookEntry> = call("plaza/guestbook")
+    suspend fun postGuestbook(value: GuestbookInput): GuestbookEntry = call("plaza/guestbook", codec.encodeToString(value))
+    suspend fun replyGuestbook(id: String, value: GuestbookReplyInput): List<GuestbookEntry> =
+        call("plaza/guestbook/$id/reply", codec.encodeToString(value), HttpMethod.Put)
+    suspend fun deleteGuestbook(id: String): Accepted = call("plaza/guestbook/$id", verb = HttpMethod.Delete)
+    suspend fun accounts(): List<Account> = call("finance/accounts")
+    suspend fun account(value: AccountInput): Account = call("finance/accounts", codec.encodeToString(value))
+    suspend fun updateAccount(id: String, name: String): List<Account> =
+        call("finance/accounts/$id", codec.encodeToString(AccountUpdate(name)), HttpMethod.Put)
+    suspend fun deleteAccount(id: String): Accepted = call("finance/accounts/$id", verb = HttpMethod.Delete)
+    suspend fun transactions(): List<Transaction> = call("finance/transactions")
+    suspend fun transact(value: TransactionInput): Transaction = call("finance/transactions", codec.encodeToString(value))
+    suspend fun deleteTransaction(id: String): Accepted = call("finance/transactions/$id", verb = HttpMethod.Delete)
+    suspend fun summary(): List<Account> = call("finance/summary")
+
+    suspend fun anniversaries(value: EntryInput? = null): List<Entry> =
+        call("anniversaries", value?.let { codec.encodeToString(it) })
+    suspend fun updateAnniversary(id: String, value: EntryInput): List<Entry> =
+        call("anniversaries/$id", codec.encodeToString(value), HttpMethod.Put)
+    suspend fun deleteAnniversary(id: String): List<Entry> =
+        call("anniversaries/$id", verb = HttpMethod.Delete)
+    suspend fun daily(value: EntryInput? = null): List<Entry> =
+        call("ldr/daily", value?.let { codec.encodeToString(it) })
+    suspend fun capsules(value: EntryInput? = null): List<Entry> =
+        call("ldr/capsules", value?.let { codec.encodeToString(it) })
+    suspend fun footprints(value: EntryInput? = null): List<Entry> =
+        call("ldr/footprints", value?.let { codec.encodeToString(it) })
+    suspend fun deleteFootprint(id: String): List<Entry> =
+        call("ldr/footprints/$id", verb = HttpMethod.Delete)
+    suspend fun wishes(value: EntryInput? = null): List<Entry> =
+        call("ldr/wishes", value?.let { codec.encodeToString(it) })
+    suspend fun updateWish(id: String, done: Boolean): List<Entry> =
+        call("ldr/wishes/$id", codec.encodeToString(WishUpdate(done)), HttpMethod.Put)
+    suspend fun deleteWish(id: String): List<Entry> =
+        call("ldr/wishes/$id", verb = HttpMethod.Delete)
+    suspend fun cowatch(value: EntryInput? = null): List<Entry> =
+        call("ldr/cowatch", value?.let { codec.encodeToString(it) })
+
+    /** 按 mediaId 缓存到本地目录，避免重复下载，并供 Markdown 内嵌图片和气泡预览使用。 */
+    suspend fun cachedMedia(id: String, dir: File): File {
+        dir.mkdirs()
+        val target = File(dir, "$id.bin")
+        if (target.exists() && target.length() > 0L) return target
+        val tmp = File(dir, "$id.tmp")
+        download(id, tmp)
+        if (!tmp.renameTo(target)) tmp.copyTo(target, overwrite = true).also { tmp.delete() }
+        return target
+    }
+
+    /** 使用可重新打开的流，避免把 64 MiB 文件整块读入内存。 */
+    suspend fun upload(file: File): Media = withContext(io) {
+        require(file.length() in 1..67108864L)
+        decode<Media>(authorized { token ->
+            client.post("$base/api/v1/media/upload") {
+                bearerAuth(token)
+                timeout { requestTimeoutMillis = 180000 }
+                setBody(MultiPartFormDataContent(formData {
+                    append("file", InputProvider(file.length()) { file.inputStream().asSource().buffered() },
+                        Headers.build { append(HttpHeaders.ContentDisposition, "filename=asset") })
+                }))
+            }
+        })
+    }
+
+    suspend fun sign(id: String): Signed = call("media/sign/$id")
+    suspend fun download(id: String, file: File): Unit = withContext(io) {
+        val path = sign(id).url
+        require(path.startsWith("/api/v1/media/download/$id?"))
+        val session = rotation.token()
+        client.prepareGet(base + path) {
+            bearerAuth(session.accessToken)
+            timeout { requestTimeoutMillis = 180000 }
+        }.execute { response ->
+            if (!response.status.isSuccess()) throw RequestFailure(response.status.value, "媒体暂不可用")
+            file.outputStream().use { output -> response.bodyAsChannel().copyTo(output) }
+        }
+    }
+
+    suspend inline fun <reified T> signal(kind: String, value: T): Unit =
+        transmit(Envelope(kind, data = codec.encodeToJsonElement(value)))
+
+    suspend fun transmit(value: Envelope) {
+        val socket = connection.value ?: throw RequestFailure(503, "正在重新连接")
+        socket.send(Frame.Text(codec.encodeToString(value)))
+    }
+
+    /** 一次连接由会话宿主管理。先处理强退，再转发同配对事件。 */
+    suspend fun listen(member: Membership, last: Long) {
+        val session = rotation.token()
+        check(session.user.id == member.uid)
+        client.webSocket(urlString = "$SOCKET?last_seq=$last", request = { bearerAuth(session.accessToken) }) {
+            connection.value = this
+            try {
+                for (frame in incoming) {
+                    if (frame !is Frame.Text) continue
+                    val event = codec.decodeFromString<Envelope>(frame.readText())
+                    if (event.type == "session.kick") {
+                        rotation.kick(session.sessionId)
+                        break
+                    }
+                    if (event.couple_id == member.pair.id &&
+                        (event.user_id != member.uid || event.type != "webrtc.signal")) {
+                        mutableEvents.emit(event)
+                    }
+                }
+            } finally { connection.compareAndSet(this, null) }
+        }
+    }
+}

@@ -1,0 +1,105 @@
+// Command loomi-server hosts the API, WebSocket hub and embedded console.
+package main
+
+import (
+	"com.anki.loomi/server/internal/cache"
+	"com.anki.loomi/server/internal/config"
+	"com.anki.loomi/server/internal/httpapi"
+	"com.anki.loomi/server/internal/mailer"
+	"com.anki.loomi/server/internal/store/sqlite"
+	"com.anki.loomi/server/internal/ws"
+	"context"
+	"errors"
+	"io"
+	"log"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+)
+
+func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if e := run(ctx); e != nil {
+		slog.Error("service failed", "stage", e.Error())
+		os.Exit(1)
+	}
+}
+
+// run restricts log output to fixed stages, including during bootstrap failure.
+func run(ctx context.Context) error {
+	cfg, e := config.Load()
+	if e != nil {
+		return e
+	}
+	if os.MkdirAll(filepath.Join(cfg.DataDir, "media"), 0700) != nil {
+		return errors.New("data directory")
+	}
+	db, e := sqlite.Open(ctx, filepath.Join(cfg.DataDir, "loomi.db"), cfg)
+	if e != nil {
+		return errors.New("database migration")
+	}
+	defer db.Close()
+	if _, e = db.Load(ctx); e != nil {
+		return errors.New("settings decryption")
+	}
+	if db.Seed(ctx, cfg.Email, cfg.Password) != nil {
+		return errors.New("admin seed")
+	}
+	cfg.Password = ""
+	hub := ws.New(db, db)
+	cacheStore := new(cache.Cache)
+	api := httpapi.API{Config: cfg, Auth: db, Pairs: db, Settings: db, Hub: hub, Cache: cacheStore, Mail: mailer.Sender{Settings: db}}
+	srv := http.Server{Addr: ":" + cfg.Port, Handler: api.Router(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 90 * time.Second, WriteTimeout: 100 * time.Second, IdleTimeout: 90 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
+	workers, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan struct{})
+	errCh := make(chan error, 2)
+	go func() {
+		defer close(done)
+		defer func() {
+			if recover() != nil {
+				errCh <- errors.New("maintenance")
+			}
+		}()
+		cacheStore.Run(workers, func(ctx context.Context) {
+			if e := db.Expire(ctx); e != nil && ctx.Err() == nil {
+				slog.Warn("expiry sweep failed")
+			}
+		})
+	}()
+	go func() {
+		defer func() {
+			if recover() != nil {
+				errCh <- errors.New("http worker")
+			}
+		}()
+		if e := srv.ListenAndServe(); e != nil && !errors.Is(e, http.ErrServerClosed) {
+			errCh <- errors.New("listener")
+		}
+	}()
+	slog.Info("Loomi starting", "port", cfg.Port)
+	var failure error
+	select {
+	case <-ctx.Done():
+	case failure = <-errCh:
+	}
+	cancel()
+	shutdown, stop := context.WithTimeout(context.Background(), 12*time.Second)
+	defer stop()
+	hub.Close()
+	if e = srv.Shutdown(shutdown); e != nil {
+		if srv.Close() != nil {
+			slog.Warn("forced shutdown")
+		}
+		failure = errors.New("shutdown timeout")
+	}
+	<-done
+	slog.Info("Loomi stopped")
+	return failure
+}

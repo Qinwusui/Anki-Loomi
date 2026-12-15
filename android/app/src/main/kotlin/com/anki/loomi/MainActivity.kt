@@ -1,0 +1,391 @@
+package com.anki.loomi
+
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalAutofillManager
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.anki.loomi.designsystem.*
+import com.anki.loomi.model.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.core.view.WindowCompat
+import android.Manifest
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.widget.Toast
+import kotlinx.serialization.json.decodeFromJsonElement
+import androidx.activity.BackEventCompat
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.LocalDensity
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
+import androidx.navigation3.runtime.*
+import androidx.navigation3.ui.NavDisplay
+import com.anki.loomi.auth.AuthRoute
+import com.anki.loomi.home.HomeRoute
+import com.anki.loomi.chat.ChatRoute
+import com.anki.loomi.chat.LocalStartCompanion
+import com.anki.loomi.plaza.PlazaRoute
+import com.anki.loomi.finance.FinanceRoute
+import com.anki.loomi.anniversary.AnniversaryRoute
+import com.anki.loomi.settings.SettingsRoute
+import com.anki.loomi.network.Api
+import com.anki.loomi.sync.Sync
+import com.anki.loomi.webrtc.*
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import com.anki.loomi.sync.safely
+import org.koin.android.ext.android.inject
+import java.io.File
+
+class MainActivity : ComponentActivity() {
+    private val prefs: PreferencesStore by inject()
+    private val sync: Sync by inject()
+    private val api: Api by inject()
+    private val calls: Calls by inject()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+        )
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+        setContent {
+            val theme by prefs.theme.collectAsStateWithLifecycle(ThemeConfig())
+            val privacy by prefs.privacy.collectAsStateWithLifecycle(Privacy())
+            val member by sync.member.collectAsStateWithLifecycle()
+            val call by calls.state.collectAsStateWithLifecycle()
+            val session by api.sessions.collectAsStateWithLifecycle(null)
+            val focus by sync.focus.collectAsStateWithLifecycle()
+            var myAvatarFile by remember { mutableStateOf<File?>(null) }
+            var partnerAvatarFile by remember { mutableStateOf<File?>(null) }
+            val avatarDir = remember { File(cacheDir, "avatars") }
+            val myAvatarId = session?.user?.avatarUrl.orEmpty()
+            val partnerAvatarId = member.partnerAvatar
+            LaunchedEffect(myAvatarId) {
+                myAvatarFile = if (myAvatarId.isBlank()) null
+                else runCatching { api.cachedMedia(myAvatarId, avatarDir) }.getOrNull()
+            }
+            LaunchedEffect(partnerAvatarId) {
+                partnerAvatarFile = if (partnerAvatarId.isBlank()) null
+                else runCatching { api.cachedMedia(partnerAvatarId, avatarDir) }.getOrNull()
+            }
+            var inChat by rememberSaveable { mutableStateOf(false) }
+            val currentInChat by rememberUpdatedState(inChat)
+            val scope = rememberCoroutineScope()
+            var pendingMode by remember { mutableStateOf(SessionMode.Listen) }
+            var pendingFocused by remember { mutableStateOf(false) }
+            var pendingUrgent by remember { mutableStateOf(false) }
+
+            DisposableEffect(calls) {
+                calls.setOnSessionEnded { MediaShareService.stop(this@MainActivity) }
+                onDispose { calls.setOnSessionEnded {} }
+            }
+
+            val projectionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+                val data = res.data
+                if (res.resultCode == RESULT_OK && data != null) {
+                    scope.launch {
+                        val ready = MediaShareService.startAndAwaitReady(this@MainActivity)
+                        if (!ready) {
+                            Toast.makeText(this@MainActivity, "无法启动媒体共享前台服务", Toast.LENGTH_SHORT).show()
+                            return@launch
+                        }
+                        val mgr = getSystemService(MediaProjectionManager::class.java)
+                        val projection = runCatching { mgr.getMediaProjection(res.resultCode, data) }.getOrNull()
+                        if (projection == null) {
+                            MediaShareService.stop(this@MainActivity)
+                            Toast.makeText(this@MainActivity, "系统未授予音频或屏幕共享权限", Toast.LENGTH_SHORT).show()
+                            return@launch
+                        }
+                        calls.startCompanion(pendingMode, projection, pendingFocused, pendingUrgent)
+                    }
+                }
+            }
+
+            val companionMicPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                if (!granted) {
+                    Toast.makeText(this@MainActivity, "需要麦克风权限以支持随时开麦语音", Toast.LENGTH_SHORT).show()
+                    return@rememberLauncherForActivityResult
+                }
+                if (pendingMode == SessionMode.Listen && Build.VERSION.SDK_INT < 29) {
+                    calls.startCompanion(SessionMode.Listen, null, pendingFocused, pendingUrgent)
+                } else {
+                    val mgr = getSystemService(MediaProjectionManager::class.java)
+                    projectionLauncher.launch(mgr.createScreenCaptureIntent())
+                }
+            }
+
+            fun launchCompanion(mode: SessionMode, focused: Boolean, urgent: Boolean) {
+                pendingMode = mode
+                pendingFocused = focused
+                pendingUrgent = urgent
+                companionMicPerm.launch(Manifest.permission.RECORD_AUDIO)
+            }
+            LifecycleResumeEffect(privacy.keepAlive, member.paired) {
+                if (privacy.keepAlive && member.paired)
+                    startForegroundService(Intent(this@MainActivity, KeepAliveService::class.java))
+                onPauseOrDispose {}
+            }
+            val currentFocus by rememberUpdatedState(focus)
+            LaunchedEffect(member.key) {
+                var activeToast: Toast? = null
+                var lastMsgToastAt = 0L
+                api.events.filter { it.user_id != member.uid }.collect { ev ->
+                    val text = when (ev.type) {
+                        "ldr.nudge" -> "对方想你了"
+                        "chat.urgent" -> "对方有急事，请查看私语"
+                        "chat.message" -> {
+                            val inFocus = currentFocus.any { row -> row.userId == member.uid }
+                            val msg = runCatching { codec.decodeFromJsonElement<Message>(ev.data) }.getOrNull()
+                            val isHistorical = msg != null && msg.createdAt > 0L && (now() - msg.createdAt) > 30L
+                            val isNudgeMsg = msg?.contentMd == "[[loomi:nudge]]"
+                            val nowMs = SystemClock.elapsedRealtime()
+                            if (currentInChat || inFocus || isHistorical || isNudgeMsg || nowMs - lastMsgToastAt < 3000L) {
+                                null
+                            } else {
+                                lastMsgToastAt = nowMs
+                                "收到一条私语"
+                            }
+                        }
+                        else -> null
+                    }
+                    if (text != null) {
+                        activeToast?.cancel()
+                        activeToast = Toast.makeText(this@MainActivity, text, Toast.LENGTH_SHORT).also { it.show() }
+                    }
+                }
+            }
+            FluentGlassTheme(theme) {
+                var minimizedCall by rememberSaveable { mutableStateOf(false) }
+                CompositionLocalProvider(
+                    LocalMember provides member,
+                    LocalUserName provides session?.user?.nickname.orEmpty().ifBlank { "我" },
+                    LocalPartnerName provides member.partnerName,
+                    LocalMyAvatarFile provides myAvatarFile,
+                    LocalPartnerAvatarFile provides partnerAvatarFile,
+                    LocalContentColor provides MaterialTheme.colorScheme.onSurface,
+                    LocalStartCompanion provides ::launchCompanion,
+                ) {
+                    val light = !LocalFluentPalette.current.dark
+                    SideEffect {
+                        val bars = WindowCompat.getInsetsController(window, window.decorView)
+                        bars.isAppearanceLightStatusBars = light
+                        bars.isAppearanceLightNavigationBars = light
+                    }
+                    Column(Modifier.fillMaxSize()) {
+                        if (member.pair.status == "cooling_off")
+                            Text("24 小时冷静期 · 记录只读，可在设置中撤销", Modifier.statusBarsPadding().padding(12.dp))
+                        key(session?.sessionId, member.key) {
+                            when {
+                                session == null -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { AuthRoute() }
+                                member.uid != session?.user?.id -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { Connecting(api::logout) }
+                                !member.paired -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { AuthRoute() }
+                                else -> Dashboard(onInChatChanged = { inChat = it }) { tab, back, dial, consumed ->
+                                    when (tab) {
+                                        Tab.Home -> HomeRoute()
+                                        Tab.Chat -> ChatRoute(dial, consumed, back)
+                                        Tab.Plaza -> PlazaRoute()
+                                        Tab.Finance -> FinanceRoute()
+                                        Tab.Anniversary -> AnniversaryRoute()
+                                        Tab.Settings -> SettingsRoute(back)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (call.phase != Phase.Idle || call.error.isNotEmpty()) {
+                        CallPanel(call, calls, minimizedCall) { minimizedCall = it }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 已有会话时等待配对查询，避免瞬间显示登录表单或串号。 */
+@Composable
+private fun Connecting(logout: suspend () -> Unit) {
+    val scope = rememberCoroutineScope()
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CircularProgressIndicator()
+            Text("正在同步配对信息…")
+            Action("退出登录", "connecting.logout") { scope.launch { safely { logout() } } }
+        }
+    }
+}
+
+/** 设置是独立目的地，始终叠在当前主页面上。 */
+internal enum class Tab(val label: String, val icon: ImageVector) {
+    Home("此刻", Icons.Rounded.Home), Chat("聊天", Icons.Rounded.ChatBubble),
+    Plaza("广场", Icons.Rounded.AutoAwesome), Finance("账本", Icons.Rounded.AccountBalanceWallet),
+    Anniversary("纪念", Icons.Rounded.Favorite), Settings("设置", Icons.Rounded.Settings)
+}
+
+internal val mainTabs = Tab.entries.filterNot { it == Tab.Settings }
+
+internal fun destinations(active: Tab, settings: Boolean): List<Tab> = buildList {
+    add(Tab.Home)
+    if (active != Tab.Home) add(active)
+    if (settings) add(Tab.Settings)
+}
+
+/** 使用 Nav3 的预测返回。切换到设置时保留原条目及其 ViewModel。 */
+@Composable
+internal fun Dashboard(
+    onInChatChanged: (Boolean) -> Unit = {},
+    content: @Composable (Tab, () -> Unit, Boolean, () -> Unit) -> Unit,
+) {
+    val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
+    val tablet = width >= 720.dp
+    var current by rememberSaveable { mutableStateOf(Tab.Home) }
+    var previousTab by rememberSaveable { mutableStateOf(Tab.Home) }
+    var settings by rememberSaveable { mutableStateOf(false) }
+    var dial by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(current, settings) { onInChatChanged(current == Tab.Chat && !settings) }
+    val stack = destinations(current, settings)
+    val floating = !tablet && !settings && current != Tab.Chat && !WindowInsets.isImeVisible
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val toolbar = LocalTextToolbar.current
+    val autofill = LocalAutofillManager.current
+
+    // 在聊天输入框移出组合前结束系统编辑会话，保留 ViewModel 中的草稿。
+    fun select(tab: Tab) {
+        if (stack.last() == Tab.Chat && tab != Tab.Chat) {
+            focus.clearFocus(force = true)
+            toolbar.hide()
+            autofill?.cancel()
+            keyboard?.hide()
+        }
+        if (tab == Tab.Chat && current != Tab.Chat) {
+            previousTab = current
+        }
+        settings = tab == Tab.Settings
+        if (!settings) current = tab
+    }
+    fun back() {
+        if (settings) select(current)
+        else if (current == Tab.Chat) select(previousTab)
+        else select(Tab.Home)
+    }
+
+    CompositionLocalProvider(LocalTablet provides tablet, LocalOpenSettings provides { select(Tab.Settings) }) {
+        Row(Modifier.fillMaxSize()) {
+            if (tablet) TabletRail(stack.last(), ::select) { select(Tab.Chat); dial = true }
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+                NavDisplay(backStack = stack, onBack = { back() },
+                    // 普通切页不交叉淡化，预测返回只移动上层，不改变其透明度。
+                    transitionSpec = { EnterTransition.None togetherWith ExitTransition.None },
+                    popTransitionSpec = { EnterTransition.None togetherWith ExitTransition.None },
+                    predictivePopTransitionSpec = { edge ->
+                        EnterTransition.None togetherWith slideOutHorizontally { widthPx ->
+                            if (edge == BackEventCompat.EDGE_LEFT) widthPx else -widthPx
+                        }
+                    },
+                    entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator(),
+                        rememberViewModelStoreNavEntryDecorator()),
+                    entryProvider = { tab ->
+                        NavEntry(tab) {
+                            val inset = if (!tablet && tab != Tab.Settings && tab != Tab.Chat && !WindowInsets.isImeVisible) 75.dp else 0.dp
+                            CompositionLocalProvider(LocalNavInset provides inset) {
+                                MicaBackdrop(Modifier.fillMaxSize()) {
+                                    Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+                                        content(tab, ::back, dial) { dial = false }
+                                    }
+                                }
+                            }
+                        }
+                    })
+                if (floating) GlassSurface(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(14.dp)
+                    .fillMaxWidth().height(61.dp).testTag("nav.capsule"), pill = true) {
+                    Row(Modifier.fillMaxSize().padding(6.dp)) {
+                        mainTabs.forEach { tab ->
+                            Destination(tab, tab == current, Modifier.weight(1f).fillMaxHeight()) { select(tab) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 窄横屏可滚动，避免裁掉底部快捷操作。 */
+@Composable
+private fun TabletRail(current: Tab, select: (Tab) -> Unit, call: () -> Unit) {
+    GlassSurface(Modifier.safeDrawingPadding().padding(start = 10.dp, top = 10.dp, bottom = 10.dp)
+        .width(80.dp).fillMaxHeight().testTag("nav.rail")) {
+        Column(Modifier.fillMaxSize().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            GradientAvatar(LocalUserName.current, 40.dp,
+                Modifier.testTag("rail.avatar").semantics { contentDescription = "打开设置" }, LocalOpenSettings.current,
+                image = LocalMyAvatarFile.current)
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                Arrangement.spacedBy(6.dp)) {
+                mainTabs.forEach { tab ->
+                    Destination(tab, tab == current, Modifier.width(62.dp).height(56.dp)) { select(tab) }
+                }
+            }
+            IconPill(Icons.Rounded.Call, "通话", "nav.Call", onClick = call)
+            Destination(Tab.Settings, current == Tab.Settings, Modifier.width(62.dp).height(56.dp)) { select(Tab.Settings) }
+        }
+    }
+}
+
+/** 手机与平板复用标签和选中语义。 */
+@Composable
+private fun Destination(tab: Tab, active: Boolean, modifier: Modifier, click: () -> Unit) {
+    val p = LocalFluentPalette.current
+    val rail = LocalTablet.current
+    val color = if (active) p.primary else p.textSecondary
+    Column(modifier.testTag("nav." + tab.name).clip(RoundedCornerShape(if (rail) 14.dp else 999.dp))
+        .background(if (active) p.primary.copy(if (rail) .16f else .18f) else Color.Transparent)
+        .selectable(active, role = Role.Tab, onClick = click),
+        Arrangement.spacedBy(2.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+        Icon(tab.icon, null, Modifier.size(21.dp), tint = color)
+        Text(tab.label, color = color, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+@Preview @Composable
+private fun CapsulePreview() {
+    FluentGlassTheme { Dashboard { _, _, _, _ -> FluentTopBar("此刻", "异地空间站") } }
+}

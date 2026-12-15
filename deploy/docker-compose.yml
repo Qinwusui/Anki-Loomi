@@ -1,0 +1,40 @@
+services:
+  loomi-server:
+    image: alpine:3.21
+    restart: unless-stopped
+    command: ["/app/loomi-server"]
+    env_file: /opt/loomi/.env
+    environment:
+      GOMEMLIMIT: 140MiB
+      LOOMI_PORT: "8080"
+      LOOMI_DATA_DIR: /data
+    volumes:
+      - /opt/loomi/bin/loomi-server:/app/loomi-server:ro
+      - /opt/loomi/data:/data
+      - /etc/ssl/certs:/etc/ssl/certs:ro
+    mem_limit: 192m
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      loomi-server:
+        condition: service_healthy
+    environment:
+      LOOMI_DOMAIN: ${LOOMI_DOMAIN:?Set LOOMI_DOMAIN in /opt/loomi/.env}
+    ports:
+      - "80:80"
+      - "10443:10443"
+    volumes:
+      - /opt/loomi/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    mem_limit: 64m
+volumes:
+  caddy_data:
+  caddy_config:

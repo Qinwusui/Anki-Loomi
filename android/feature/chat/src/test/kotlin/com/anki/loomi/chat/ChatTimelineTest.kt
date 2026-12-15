@@ -1,0 +1,48 @@
+package com.anki.loomi.chat
+
+import com.anki.loomi.model.Message
+import com.anki.loomi.model.Outgoing
+import org.junit.Assert.*
+import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneOffset
+
+class ChatTimelineTest {
+    private val zone = ZoneOffset.UTC
+    private val today = LocalDate.of(2026, 12, 15)
+
+    @Test
+    fun optimisticPendingAndPersistedShareStableKeyWithoutDuplication() {
+        val cid = "01941234-0000-7000-8000-000000000001"
+        val pending = listOf(Pending(Outgoing(cid, "markdown", "在干嘛"), failed = false, queuedAtSec = 1797336000L))
+        val itemsBefore = buildChatItems(emptyList(), pending, "me", "", zone, today)
+        val bubbleBefore = itemsBefore.filterIsInstance<BubbleItem>().single()
+        assertEquals(cid, bubbleBefore.stableKey)
+        assertEquals(MsgStatus.Sending, bubbleBefore.status)
+
+        val persisted = listOf(
+            Message(id = "m1", senderId = "me", clientMsgId = cid, seq = 1, msgType = "markdown", contentMd = "在干嘛", createdAt = 1797336002L),
+        )
+        val itemsAfter = buildChatItems(persisted, pending, "me", "", zone, today)
+        val bubblesAfter = itemsAfter.filterIsInstance<BubbleItem>()
+        assertEquals(1, bubblesAfter.size)
+        assertEquals(cid, bubblesAfter.single().stableKey)
+        assertEquals(MsgStatus.Sent, bubblesAfter.single().status)
+    }
+
+    @Test
+    fun dateDividersCompactSpacingAndQuotePreviewWorkCorrectly() {
+        val tToday = today.atTime(10, 0).toEpochSecond(zone)
+        val tYesterday = today.minusDays(1).atTime(20, 0).toEpochSecond(zone)
+        val rows = listOf(
+            Message(id = "m3", senderId = "me", clientMsgId = "c3", seq = 3, msgType = "quote", contentMd = "好呀", quoteMsgId = "m1", createdAt = tToday + 60),
+            Message(id = "m2", senderId = "me", clientMsgId = "c2", seq = 2, msgType = "markdown", contentMd = "第二条", createdAt = tToday),
+            Message(id = "m1", senderId = "partner", clientMsgId = "c1", seq = 1, msgType = "markdown", contentMd = "昨晚的约定", createdAt = tYesterday),
+        )
+        val items = buildChatItems(rows, emptyList(), "me", "", zone, today)
+        assertTrue(items[0] is BubbleItem && (items[0] as BubbleItem).compactWithPrev)
+        assertEquals("昨晚的约定", (items[0] as BubbleItem).quotePreview)
+        assertTrue(items[2] is DateDividerItem && (items[2] as DateDividerItem).label == "今天")
+        assertTrue(items[4] is DateDividerItem && (items[4] as DateDividerItem).label == "昨天")
+    }
+}

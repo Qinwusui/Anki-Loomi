@@ -1,0 +1,45 @@
+package ws
+
+import (
+	"com.anki.loomi/server/internal/store"
+	"context"
+	"testing"
+)
+
+func TestDeviceFanoutAndTargetedKick(t *testing.T) {
+	h := New(nil, nil)
+	add := func(user, device string) *peer {
+		_, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		p := &peer{Identity: Identity{User: user, Device: device, Session: user + "-" + device}, out: make(chan Event, 2), kick: make(chan struct{}, 1), cancel: cancel}
+		if !h.add(p) {
+			t.Fatal("hub closed")
+		}
+		t.Cleanup(func() { h.remove(p) })
+		return p
+	}
+	phone, tablet, partner, other := add("a", "phone"), add("a", "tablet"), add("b", "phone"), add("c", "phone")
+	if h.Count() != 4 {
+		t.Fatal("duplicate device identifiers across users")
+	}
+	for _, kind := range []string{"chat.message", "chat.focus", "chat.urgent", "presence.status", "ldr.nudge", "watch.sync", "webrtc.signal", "plaza.event", "finance.event"} {
+		h.Publish(store.Pair{ID: "ab", A: "a", B: "b"}, "a", kind, nil)
+		for _, p := range []*peer{phone, tablet, partner} {
+			select {
+			case event := <-p.out:
+				if event.Couple != "ab" || event.Type != kind {
+					t.Fatal("wrong event")
+				}
+			default:
+				t.Fatal("missing event")
+			}
+		}
+		if len(other.out) != 0 {
+			t.Fatal("event crossed couples")
+		}
+	}
+	h.Kick("a-phone", "")
+	if len(phone.kick) != 1 || len(tablet.kick)+len(partner.kick)+len(other.kick) != 0 {
+		t.Fatal("kick scope")
+	}
+}

@@ -1,0 +1,158 @@
+// Package httpapi adapts versioned REST endpoints and authenticated upgrades.
+package httpapi
+
+import (
+	"com.anki.loomi/server/internal/cache"
+	"com.anki.loomi/server/internal/config"
+	"com.anki.loomi/server/internal/crypto"
+	"com.anki.loomi/server/internal/mailer"
+	"com.anki.loomi/server/internal/store"
+	"com.anki.loomi/server/internal/webadmin"
+	"com.anki.loomi/server/internal/ws"
+	"context"
+	"encoding/json"
+	"errors"
+	"github.com/gin-gonic/gin"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Mail interface {
+	Send(context.Context, string, string) error
+}
+type API struct {
+	Config     config.Config
+	Auth       store.Auth
+	Pairs      store.Couples
+	Settings   store.Settings
+	Hub        *ws.Hub
+	Cache      *cache.Cache
+	Mail       Mail
+	settingsMu sync.Mutex
+}
+type handler func(*gin.Context) (any, error)
+
+func route(fn handler) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		result, e := fn(c)
+		if e != nil {
+			fail(c, e)
+			return
+		}
+		if !c.Writer.Written() {
+			c.JSON(200, result)
+		}
+	}
+}
+func fail(c *gin.Context, e error) {
+	for target, status := range map[error]int{store.Bad: 400, store.Unauthorized: 401, store.Forbidden: 403, store.Missing: 404, store.Conflict: 409, store.Cooling: 409, mailer.Unconfigured: 503, unavailable: 503, limited: 429} {
+		if errors.Is(e, target) {
+			c.AbortWithStatusJSON(status, gin.H{"error": target.Error()})
+			return
+		}
+	}
+	if c.Request.Context().Err() == nil {
+		slog.Error("request failed", "route", c.FullPath())
+	}
+	c.AbortWithStatusJSON(500, gin.H{"error": "internal_error"})
+}
+
+// decode rejects trailing JSON and unknown fields on mutation requests.
+func decode(c *gin.Context, v any) error {
+	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 65536))
+	d.DisallowUnknownFields()
+	if d.Decode(v) != nil || !errors.Is(d.Decode(new(any)), io.EOF) {
+		return store.Bad
+	}
+	return nil
+}
+func number(c *gin.Context, name string) (int64, error) {
+	n, e := strconv.ParseInt(c.DefaultQuery(name, "0"), 10, 64)
+	if e != nil || n < 0 {
+		return 0, store.Bad
+	}
+	return n, nil
+}
+func user(c *gin.Context) store.User { return c.MustGet("user").(store.User) }
+func (a *API) authorized(c *gin.Context) {
+	token, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
+	if !ok {
+		fail(c, store.Unauthorized)
+		return
+	}
+	cl, e := crypto.Parse(a.Config.JWT, token, time.Now())
+	if e != nil {
+		fail(c, store.Unauthorized)
+		return
+	}
+	u, e := a.Auth.Authenticate(c.Request.Context(), cl.Subject, cl.Session, cl.Device)
+	if e != nil {
+		fail(c, e)
+		return
+	}
+	c.Set("user", u)
+	c.Set("claims", cl)
+}
+func (a *API) Router() *gin.Engine {
+	gin.SetMode(gin.ReleaseMode)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		defer func() {
+			if recover() != nil {
+				slog.Error("handler stopped", "route", c.FullPath())
+				if !c.Writer.Written() {
+					c.AbortWithStatusJSON(500, gin.H{"error": "internal_error"})
+				}
+			}
+		}()
+		c.Header("Cache-Control", "no-store")
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("Referrer-Policy", "no-referrer")
+		c.Next()
+	})
+	r.NoRoute(func(c *gin.Context) { fail(c, store.Missing) })
+	r.GET("/", func(c *gin.Context) {
+		c.Header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+		c.Data(200, "text/html; charset=utf-8", webadmin.HTML)
+	})
+	r.GET("/console.js", func(c *gin.Context) { c.Data(200, "application/javascript", webadmin.JS) })
+	r.GET("/console.css", func(c *gin.Context) { c.Data(200, "text/css", webadmin.CSS) })
+	r.GET("/health", route(a.health))
+	v := r.Group("/api/v1")
+	for _, name := range []string{"login", "refresh", "register", "reset-password", "send-code"} {
+		v.POST("/auth/"+name, route(func(c *gin.Context) (any, error) { return a.auth(c, name) }))
+	}
+	v.Use(a.authorized)
+	r.GET("/ws", a.authorized, func(c *gin.Context) {
+		last, e := number(c, "last_seq")
+		if e != nil {
+			fail(c, e)
+			return
+		}
+		cl := c.MustGet("claims").(crypto.Claims)
+		a.Hub.Serve(c.Writer, c.Request, ws.Identity{User: cl.Subject, Session: cl.Session, Device: cl.Device, Expiry: cl.ExpiresAt.Time}, last)
+	})
+	v.GET("/profile", route(a.profile))
+	v.PUT("/profile", route(a.profile))
+	v.GET("/devices", route(a.devices))
+	v.DELETE("/devices/:id", route(a.devices))
+	admin := v.Group("/admin", func(c *gin.Context) {
+		if user(c).Role != "admin" {
+			fail(c, store.Forbidden)
+		}
+	})
+	admin.GET("/devices", route(a.devices))
+	admin.DELETE("/devices/:id", route(a.devices))
+	admin.GET("/health", route(a.health))
+	admin.GET("/settings", route(a.settings))
+	admin.PUT("/settings", route(a.settings))
+	v.GET("/webrtc/ice-servers", route(a.ice))
+	v.GET("/weather", route(a.weather))
+	a.shared(v)
+	return r
+}

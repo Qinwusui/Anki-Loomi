@@ -1,0 +1,83 @@
+package com.anki.loomi
+
+import android.app.*
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import androidx.glance.appwidget.updateAll
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import com.anki.loomi.designsystem.createLoomiImageLoader
+import com.anki.loomi.model.*
+import com.anki.loomi.network.Api
+import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.safely
+import com.anki.loomi.webrtc.Calls
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import org.koin.android.ext.android.inject
+import org.koin.android.ext.koin.androidContext
+import org.koin.core.context.startKoin
+import org.koin.dsl.module
+import java.util.ServiceLoader
+import java.io.File
+
+/** 进程作用域仅用于跨页面的会话、通话和小组件，登出立即撤销对应任务。 */
+class Loomi : Application(), SingletonImageLoader.Factory {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + LoomiLogger.handler)
+    private val sync: Sync by inject()
+    private val api: Api by inject()
+    private val calls: Calls by inject()
+    private val prefs: PreferencesStore by inject()
+
+    override fun newImageLoader(context: PlatformContext): ImageLoader =
+        createLoomiImageLoader(context)
+
+    override fun onCreate() {
+        super.onCreate()
+        val providers = ServiceLoader.load(KoinModuleProvider::class.java, classLoader)
+        startKoin {
+            androidContext(this@Loomi)
+            modules(providers.map { it.bindings } + module {
+                single<CoroutineDispatcher> { Dispatchers.IO }
+                single<CoroutineScope> { scope }
+            })
+        }
+        scope.launch(Dispatchers.IO) { sync.run() }
+        scope.launch(Dispatchers.IO) {
+            // 仅在退出时清理已解密的临时媒体，保留隔离的加密记录。
+            api.sessions.collect { if (it == null) File(cacheDir, "session-media").deleteRecursively() }
+        }
+        scope.launch {
+            sync.member.collectLatest { member ->
+                if (member.writable) calls.receive { sync.focus.value.any { it.userId == member.uid } }
+            }
+        }
+        scope.launch {
+            combine(prefs.privacy, sync.member) { privacy, member -> member.paired && privacy.keepAlive }
+                .collect { if (!it) stopService(Intent(this@Loomi, KeepAliveService::class.java)) }
+        }
+        scope.launch(Dispatchers.IO) {
+            sync.member.collectLatest {
+                safely { IslandWidget(false).updateAll(this@Loomi); IslandWidget(true).updateAll(this@Loomi) }
+            }
+        }
+    }
+}
+
+/** 用户主动启用的跨设备消息同步。 */
+class KeepAliveService : Service() {
+    override fun onBind(intent: Intent): android.os.IBinder? = null
+    override fun onCreate() {
+        super.onCreate()
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel("sync", "消息同步", NotificationManager.IMPORTANCE_LOW))
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val notice = Notification.Builder(this, "sync").setSmallIcon(R.drawable.ic_island)
+            .setContentTitle("恋屿正在同步消息").setContentIntent(open).setOngoing(true).build()
+        if (Build.VERSION.SDK_INT >= 34)
+            startForeground(7, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
+        else startForeground(7, notice)
+    }
+}

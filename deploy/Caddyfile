@@ -1,0 +1,14 @@
+{
+	http_port 80
+	https_port 10443
+}
+
+{$LOOMI_DOMAIN}:10443 {
+	tls {
+		issuer acme {
+			disable_tlsalpn_challenge
+		}
+	}
+	# Caddy forwards WebSocket upgrades automatically.
+	reverse_proxy loomi-server:8080
+}

@@ -1,0 +1,85 @@
+# AI 协作与 Worktree 隔离（规约必需）
+/temp/
+.worktrees/
+
+# 本地环境与敏感凭据（防泄露）
+.env
+.env.local
+.env.*.local
+local.properties
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+include/secrets.h
+
+# 操作系统与通用编辑器临时文件
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*~
+.history/
+.vscode/
+.idea/
+*.iml
+
+# Web / Node / Vite
+node_modules/
+dist/
+.vite/
+.next/
+.nuxt/
+coverage/
+
+# Java / Gradle / Kotlin / Android
+.gradle/
+build/
+.kotlin/
+target/
+*.log
+captures/
+.externalNativeBuild/
+.cxx/
+*.aab
+*.apk
+output-metadata.json
+misc.xml
+deploymentTargetDropDown.xml
+render.experimental.xml
+google-services.json
+*.hprof
+
+# Go
+*.test
+*.out
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# iOS / Xcode
+DerivedData/
+*.xcuserstate
+Pods/
+
+# PlatformIO (Embedded)
+.pio/
+
+# Terraform / IaC
+.terraform/
+*.tfstate
+*.tfstate.*
+*.auto.tfvars

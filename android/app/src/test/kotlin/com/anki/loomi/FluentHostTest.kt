@@ -1,0 +1,272 @@
+package com.anki.loomi
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.AutofillManager
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalAutofillManager
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import android.app.Application
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import androidx.compose.ui.platform.LocalInspectionMode
+import com.anki.loomi.anniversary.AnniversaryScreen
+import com.anki.loomi.anniversary.State as Dates
+import com.anki.loomi.auth.AuthScreen
+import com.anki.loomi.auth.State as Auth
+import com.anki.loomi.auth.Intent as AuthIntent
+import com.anki.loomi.chat.ChatScreen
+import com.anki.loomi.chat.State as Chat
+import com.anki.loomi.chat.Intent as ChatIntent
+import com.anki.loomi.designsystem.*
+import com.anki.loomi.finance.FinanceScreen
+import com.anki.loomi.finance.State as Finance
+import com.anki.loomi.home.HomeScreen
+import com.anki.loomi.home.State as Home
+import com.anki.loomi.model.*
+import com.anki.loomi.webrtc.Call
+import com.anki.loomi.webrtc.Phase
+import com.anki.loomi.plaza.PlazaScreen
+import com.anki.loomi.plaza.State as Plaza
+import com.anki.loomi.plaza.Intent as PlazaIntent
+import com.anki.loomi.plaza.Thread as PostThread
+import com.anki.loomi.settings.SettingsScreen
+import com.anki.loomi.settings.State as Settings
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.mockito.Mockito
+
+/** 只驱动展示层，不需要真实配对、摄像头权限或网络会话。 */
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class, qualifiers = "w390dp-h844dp")
+class FluentHostTest {
+    @get:Rule val ui = createComposeRule()
+    private val member = Membership("mine", Couple(status = "active", loveStartDate = "2025-07-05"))
+    private fun node(tag: String) = ui.onNodeWithTag(tag)
+    private fun paired(content: @Composable () -> Unit) {
+        ui.setContent {
+            FluentGlassTheme {
+                CompositionLocalProvider(LocalMember provides member) { content() }
+            }
+        }
+    }
+
+    @Test fun verificationAndReset() {
+        var state by mutableStateOf(Auth())
+        ui.setContent {
+            FluentGlassTheme {
+                AuthScreen(state) { if (it is AuthIntent.Edit) state = it.change(state) }
+            }
+        }
+        node("code").assertDoesNotExist()
+        node("auth.Register").performClick().assertIsSelected()
+        node("code").performTextInput("1234567")
+        ui.runOnIdle { assertEquals("123456", state.code) }
+        node("auth.sendCode").assertIsEnabled()
+        node("auth.Reset").performClick().assertIsSelected()
+        node("nickname").assertDoesNotExist()
+        ui.runOnIdle { assertEquals("", state.code) }
+    }
+
+    @Test fun settingsReturnsToSelectedTabAndFormsStartClosed() {
+        paired {
+            Dashboard { tab, back, _, _ ->
+                when (tab) {
+                    Tab.Home -> FluentTopBar("此刻", "异地空间站")
+                    Tab.Chat -> ChatScreen(Chat(), "", false, {}, back) {}
+                    Tab.Plaza -> PlazaScreen(Plaza()) {}
+                    Tab.Finance -> FinanceScreen(Finance()) {}
+                    Tab.Anniversary -> AnniversaryScreen(Dates()) {}
+                    Tab.Settings -> SettingsScreen(Settings(), back) {}
+                }
+            }
+        }
+        node("nav.capsule").assertHeightIsEqualTo(61.dp)
+        node("nav.Settings").assertDoesNotExist()
+        node("nav.Finance").performClick().assertIsSelected()
+        node("account.name").assertDoesNotExist()
+        node("create.open").performClick()
+        node("account.name").assertIsDisplayed()
+        node("sheet.close").performClick()
+        node("avatar").performClick()
+        node("privacy").assertIsDisplayed()
+        node("settings.back").performClick()
+        node("nav.Finance").assertIsSelected()
+        node("nav.Anniversary").performClick()
+        node("dates.open").performClick()
+        node("date.title").assertIsDisplayed()
+    }
+
+    /** 切页中途和稳定后，原附件与输入栏区域应显示完全相同的广场像素。 */
+    @Test fun chatToPlazaClearsEditingAndDoesNotCrossFade() {
+        val toolbar = Mockito.mock(TextToolbar::class.java)
+        val autofill = Mockito.mock(AutofillManager::class.java)
+        val chat = Chat(items = com.anki.loomi.chat.buildChatItems(listOf(Message(id = "photo", msgType = "image", mediaId = "img")), emptyList(), "mine"))
+        paired {
+            CompositionLocalProvider(LocalTextToolbar provides toolbar, LocalAutofillManager provides autofill) {
+                Dashboard { tab, back, _, _ ->
+                    when (tab) {
+                        Tab.Chat -> ChatScreen(chat, "", false, {}, back) {}
+                        Tab.Plaza -> PlazaScreen(Plaza()) {}
+                        Tab.Home, Tab.Settings, Tab.Finance, Tab.Anniversary -> FluentTopBar(tab.label, "")
+                    }
+                }
+            }
+        }
+        node("nav.Chat").performClick()
+        node("nav.capsule").assertDoesNotExist()
+        node("chat.input").performClick().assertIsFocused()
+        val regions = listOf("media.img", "composer").map { node(it).fetchSemanticsNode().boundsInRoot }
+        Mockito.clearInvocations(toolbar, autofill)
+        ui.mainClock.autoAdvance = false
+        node("chat.back").performSemanticsAction(SemanticsActions.OnClick)
+        ui.mainClock.advanceTimeBy(64)
+        val during = ui.onRoot().captureToImage().asAndroidBitmap()
+        ui.mainClock.autoAdvance = true
+        node("nav.capsule").assertIsDisplayed()
+        node("chat.input").assertDoesNotExist()
+        Mockito.verify(toolbar, Mockito.atLeastOnce()).hide()
+        Mockito.verify(autofill).cancel()
+        val after = ui.onRoot().captureToImage().asAndroidBitmap()
+        regions.forEach { bounds ->
+            assertFalse(bounds.isEmpty)
+            for (y in bounds.top.toInt() until bounds.bottom.toInt() step 3) {
+                for (x in bounds.left.toInt() until bounds.right.toInt() step 3) {
+                    assertEquals("切页残影 ($x, $y)", after.getPixel(x, y), during.getPixel(x, y))
+                }
+            }
+        }
+    }
+
+    /** 用两种高反差底色模拟重叠页面，检查裸露云母与玻璃区域都不会透底。 */
+    @Test fun settingsEntryIsolatesBackdropAndGlass() {
+        var underlay by mutableStateOf(Color.Black)
+        paired {
+            Box(Modifier.fillMaxSize().background(underlay)) {
+                Dashboard { tab, _, _, _ ->
+                    if (tab == Tab.Settings) {
+                        GlassSurface(Modifier.fillMaxWidth().height(120.dp)) {}
+                    } else FluentTopBar("此刻", "")
+                }
+            }
+        }
+        node("avatar").performClick()
+        node("nav.capsule").assertDoesNotExist()
+        fun samples(): List<Int> {
+            val image = ui.onRoot().captureToImage().asAndroidBitmap()
+            return listOf(image.getPixel(image.width / 2, image.height / 12),
+                image.getPixel(image.width / 2, image.height / 2))
+        }
+        val dark = samples()
+        ui.runOnIdle { underlay = Color.White }
+        assertEquals(dark, samples())
+    }
+
+    @Test fun focusGateAndBubbleActions() {
+        var last: ChatIntent? = null
+        val state = Chat(online = true, partnerFocus = "阅读",
+            items = com.anki.loomi.chat.buildChatItems(listOf(Message(id = "1", senderId = "mine", contentMd = "晚安")), emptyList(), "mine"))
+        paired { ChatScreen(state, "", false, {}, {}) { last = it } }
+        node("recall.1").assertDoesNotExist()
+        ui.onNodeWithText("晚安").assertIsDisplayed()
+        node("message.1").assertIsDisplayed().performClick()
+        node("quote.1").assertIsDisplayed()
+        node("recall.1").performClick()
+        ui.runOnIdle { assertEquals(ChatIntent.Recall("1"), last) }
+        node("dial").performClick()
+        node("dial.true").assertIsNotEnabled()
+        node("dial.urgent").performClick()
+        ui.runOnIdle { assertNotEquals(ChatIntent.Pierce, last) }
+        node("urgent.confirm").performClick()
+        ui.runOnIdle { assertEquals(ChatIntent.Pierce, last) }
+    }
+
+    @Test fun publishViaSheetAndReact() {
+        val post = Post(id = "a", contentMd = "日落")
+        val reactions = listOf(Reaction(id = "b", postId = "a", depth = 4, emoji = "👏"))
+        var state by mutableStateOf(Plaza(threads = listOf(PostThread(post, reactions))))
+        var last: PlazaIntent? = null
+        paired {
+            PlazaScreen(state) {
+                if (it is PlazaIntent.Draft) state = state.copy(draft = it.value)
+                last = it
+            }
+        }
+        node("post.draft").assertDoesNotExist()
+        ui.onNodeWithText("日落").assertIsDisplayed()
+        node("emoji.a.👏").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals(PlazaIntent.React("a", "", "👏"), last) }
+        node("post.open").performClick()
+        node("post.publish").assertIsNotEnabled()
+        node("post.draft").performTextInput("暮色")
+        node("post.publish").performClick()
+        ui.runOnIdle { assertEquals(PlazaIntent.Publish, last) }
+        node("post.draft").assertDoesNotExist()
+    }
+
+    @Test fun homeAndReadOnlyState() {
+        ui.setContent {
+            FluentGlassTheme(ThemeConfig(mode = Mode.Dark)) {
+                CompositionLocalProvider(LocalInspectionMode provides true, LocalMember provides member.copy(pair = member.pair.copy(status = "cooling_off"))) {
+                    HomeScreen(Home(days = 529)) {}
+                }
+            }
+        }
+        node("partner").assertIsDisplayed()
+        node("nudge").assertDoesNotExist()
+        node("daily.open").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w1024dp-h768dp-land")
+    fun tabletRailAndDetail() {
+        val data = Finance(accounts = listOf(
+            Account(id = "a", name = "日常", currency = "CNY", ownerUserId = "mine", poolType = "personal", balanceCents = 118800),
+            Account(id = "b", name = "旅行", currency = "CNY", poolType = "shared", balanceCents = 850000)
+        ))
+        paired {
+            Dashboard { tab, back, _, _ ->
+                if (tab == Tab.Settings) SettingsScreen(Settings(), back) {}
+                else if (tab == Tab.Finance) FinanceScreen(data) {} else FluentTopBar("此刻", "异地空间站")
+            }
+        }
+        node("nav.rail").assertIsDisplayed().assertWidthIsEqualTo(80.dp)
+        node("nav.Finance").performClick()
+        node("nav.capsule").assertDoesNotExist()
+        node("finance.master").assertIsDisplayed()
+        node("finance.detail").assertIsDisplayed()
+        node("rail.avatar").performClick()
+        node("settings.back").performClick()
+        node("edit.a").performClick()
+        node("amount").assertIsDisplayed()
+    }
+
+    @Test fun callControlsDispatchWithoutStartingMedia() {
+        var action = ""
+        paired {
+            CallStage(Call(Phase.Connected, video = true),
+                end = { action = "end" }, mute = { action = "mute" }, speaker = { action = "speaker" },
+                switch = { action = "switch" }, accept = {}, video = {})
+        }
+        node("call.pip").assertIsDisplayed()
+        listOf("mute", "speaker", "switch", "end").forEach { id ->
+            node("call.$id").performClick()
+            ui.runOnIdle { assertEquals(id, action) }
+        }
+    }
+}

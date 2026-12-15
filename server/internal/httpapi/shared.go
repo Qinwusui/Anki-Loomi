@@ -1,0 +1,360 @@
+package httpapi
+
+import (
+	"com.anki.loomi/server/internal/store"
+	"context"
+	"github.com/gin-gonic/gin"
+	"strings"
+)
+
+func (a *API) shared(v *gin.RouterGroup) {
+	v.GET("/couple", route(a.couple))
+	v.PUT("/couple/meta", route(a.coupleMeta))
+	v.PUT("/plaza/space", route(a.plazaSpace))
+	for _, path := range []string{"invite", "join", "unbind", "unbind/cancel"} {
+		v.POST("/couple/"+path, route(a.couple))
+	}
+	v.POST("/media/upload", route(a.upload))
+	v.GET("/media/sign/:id", route(a.sign))
+	v.GET("/media/download/:id", route(a.download))
+	for _, path := range []string{"chat/messages", "plaza/posts", "plaza/posts/:id/reactions", "plaza/albums", "plaza/albums/:id/photos", "plaza/guestbook", "finance/accounts", "finance/transactions", "anniversaries", "ldr/daily", "ldr/capsules", "ldr/footprints", "ldr/wishes", "ldr/cowatch"} {
+		v.GET("/"+path, route(a.data))
+		v.POST("/"+path, route(a.data))
+	}
+	v.PUT("/plaza/posts/:id", route(a.data))
+	v.DELETE("/plaza/posts/:id", route(a.data))
+	v.DELETE("/plaza/albums/:id", route(a.data))
+	v.DELETE("/plaza/albums/:id/photos/:photoId", route(a.data))
+	v.PUT("/plaza/guestbook/:id/reply", route(a.data))
+	v.DELETE("/plaza/guestbook/:id", route(a.data))
+	v.PUT("/ldr/wishes/:id", route(a.data))
+	v.DELETE("/ldr/wishes/:id", route(a.data))
+	v.PUT("/anniversaries/:id", route(a.data))
+	v.DELETE("/anniversaries/:id", route(a.data))
+	v.DELETE("/ldr/footprints/:id", route(a.data))
+	v.PUT("/finance/accounts/:id", route(a.data))
+	v.DELETE("/finance/accounts/:id", route(a.data))
+	v.DELETE("/finance/transactions/:id", route(a.data))
+	v.PUT("/presence", route(a.data))
+	v.GET("/presence/partner", route(a.data))
+	v.GET("/finance/summary", route(a.data))
+	v.GET("/chat/reactions", route(a.data))
+	for _, path := range []string{"chat/messages/:id/recall", "chat/messages/:id/reactions", "chat/read", "focus/start", "focus/stop", "ldr/nudge"} {
+		v.POST("/"+path, route(a.data))
+	}
+}
+func (a *API) couple(c *gin.Context) (any, error) {
+	var in struct {
+		Code string `json:"invite_code"`
+		Date string `json:"love_start_date"`
+	}
+	action := "get"
+	var arg string
+	switch c.FullPath() {
+	case "/api/v1/couple/invite":
+		action = "invite"
+		if c.Request.ContentLength > 0 && decode(c, &in) != nil {
+			return nil, store.Bad
+		}
+		arg = in.Date
+	case "/api/v1/couple/join":
+		action = "join"
+		if decode(c, &in) != nil || in.Code == "" {
+			return nil, store.Bad
+		}
+		arg = in.Code
+	case "/api/v1/couple/unbind":
+		action = "unbind"
+	case "/api/v1/couple/unbind/cancel":
+		action = "cancel"
+	}
+	pair, e := a.Pairs.Pair(c.Request.Context(), user(c).ID, action, arg)
+	if e == nil && pair.PartnerID != "" {
+		pair.PartnerOnline = a.Hub.IsOnline(pair.PartnerID)
+	}
+	return pair, e
+}
+
+func (a *API) coupleMeta(c *gin.Context) (any, error) {
+	var in struct {
+		LoveStartDate   string `json:"love_start_date"`
+		NextMeetingDate string `json:"next_meeting_date"`
+		NextMeetingNote string `json:"next_meeting_note"`
+	}
+	if e := decode(c, &in); e != nil {
+		return nil, e
+	}
+	uid := user(c).ID
+	pair, e := a.Pairs.UpdateMeta(c.Request.Context(), uid, strings.TrimSpace(in.LoveStartDate), strings.TrimSpace(in.NextMeetingDate), strings.TrimSpace(in.NextMeetingNote))
+	if e == nil {
+		a.Hub.Publish(pair, uid, "couple.meta", pair)
+	}
+	return pair, e
+}
+
+func (a *API) plazaSpace(c *gin.Context) (any, error) {
+	var in struct {
+		SpaceCoverMediaID string `json:"space_cover_media_id"`
+		SpaceBio          string `json:"space_bio"`
+	}
+	if e := decode(c, &in); e != nil {
+		return nil, e
+	}
+	uid := user(c).ID
+	pair, e := a.Pairs.UpdateSpace(c.Request.Context(), uid, strings.TrimSpace(in.SpaceCoverMediaID), strings.TrimSpace(in.SpaceBio))
+	if e == nil {
+		a.Hub.Publish(pair, uid, "couple.meta", pair)
+	}
+	return pair, e
+}
+
+// body is decoded before the database transaction so slow requests cannot lock the writer.
+func body[T any](c *gin.Context, write bool) (*T, error) {
+	if !write {
+		return nil, nil
+	}
+	var x T
+	if e := decode(c, &x); e != nil {
+		return nil, e
+	}
+	return &x, nil
+}
+func (a *API) data(c *gin.Context) (any, error) {
+	ctx := c.Request.Context()
+	uid := user(c).ID
+	write := c.Request.Method != "GET"
+	path := strings.TrimPrefix(c.FullPath(), "/api/v1/")
+	var op func(context.Context, store.Group) (any, error)
+	var event string
+	fresh := true
+	param := c.Param("id")
+	switch path {
+	case "chat/messages":
+		if write {
+			m, e := body[store.Message](c, true)
+			if e != nil {
+				return nil, e
+			}
+			event = "chat.message"
+			op = func(ctx context.Context, g store.Group) (any, error) {
+				var row store.Row
+				row, fresh, e = g.Chat.Send(ctx, *m)
+				return row, e
+			}
+		} else {
+			after, e := number(c, "after_seq")
+			if e != nil {
+				return nil, e
+			}
+			op = func(ctx context.Context, g store.Group) (any, error) { return g.Chat.History(ctx, after) }
+		}
+	case "chat/messages/:id/recall":
+		event = "chat.recall"
+		op = func(ctx context.Context, g store.Group) (any, error) {
+			return gin.H{"id": param}, g.Chat.Recall(ctx, param)
+		}
+	case "chat/reactions":
+		op = func(ctx context.Context, g store.Group) (any, error) { return g.Chat.MessageReactions(ctx) }
+	case "chat/messages/:id/reactions":
+		var in struct {
+			Emoji string `json:"emoji"`
+		}
+		if decode(c, &in) != nil || strings.TrimSpace(in.Emoji) == "" {
+			return nil, store.Bad
+		}
+		event = "chat.react"
+		op = func(ctx context.Context, g store.Group) (any, error) {
+			return g.Chat.ToggleMessageReaction(ctx, param, strings.TrimSpace(in.Emoji))
+		}
+	case "chat/read":
+		var in struct {
+			Seq int64 `json:"seq"`
+		}
+		if decode(c, &in) != nil || in.Seq <= 0 {
+			return nil, store.Bad
+		}
+		event = "chat.ack"
+		op = func(ctx context.Context, g store.Group) (any, error) { return in, g.Chat.Read(ctx, in.Seq) }
+	case "presence", "presence/partner":
+		x, e := body[store.Presence](c, write)
+		if e != nil {
+			return nil, e
+		}
+		event = "presence.status"
+		op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.Presence(ctx, x) }
+	case "ldr/nudge":
+		var nudgeRow store.Row
+		var nudgePair store.Pair
+		e := a.Pairs.Within(ctx, uid, true, func(g store.Group) error {
+			nudgePair = g.Pair
+			var err error
+			nudgeRow, err = g.Chat.NudgeMessage(ctx)
+			return err
+		})
+		if e != nil {
+			return nil, e
+		}
+		a.Hub.Publish(nudgePair, uid, "chat.message", nudgeRow)
+		a.Hub.Publish(nudgePair, uid, "ldr.nudge", gin.H{"ok": true})
+		return gin.H{"ok": true, "id": nudgeRow["id"], "seq": nudgeRow["seq"]}, nil
+	case "plaza/posts":
+		x, e := body[store.Post](c, write)
+		if e != nil {
+			return nil, e
+		}
+		event = "plaza.event"
+		op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.Posts(ctx, x) }
+	case "plaza/posts/:id":
+		event = "plaza.event"
+		if c.Request.Method == "PUT" {
+			x, e := body[store.Post](c, true)
+			if e != nil {
+				return nil, e
+			}
+			op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.UpdatePost(ctx, param, x) }
+		} else {
+			op = func(ctx context.Context, g store.Group) (any, error) {
+				return gin.H{"deleted": true, "id": param}, g.Social.DeletePost(ctx, param)
+			}
+		}
+	case "plaza/posts/:id/reactions":
+		x, e := body[store.Reaction](c, write)
+		if e != nil {
+			return nil, e
+		}
+		event = "plaza.event"
+		op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.Reactions(ctx, param, x) }
+	case "plaza/albums":
+		x, e := body[store.Album](c, write)
+		if e != nil {
+			return nil, e
+		}
+		event = "plaza.event"
+		op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.Albums(ctx, x) }
+	case "plaza/albums/:id":
+		event = "plaza.event"
+		op = func(ctx context.Context, g store.Group) (any, error) {
+			return gin.H{"deleted": true, "id": param}, g.Social.DeleteAlbum(ctx, param)
+		}
+	case "plaza/albums/:id/photos":
+		x, e := body[store.AlbumPhoto](c, write)
+		if e != nil {
+			return nil, e
+		}
+		event = "plaza.event"
+		op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.AlbumPhotos(ctx, param, x) }
+	case "plaza/albums/:id/photos/:photoId":
+		photoID := c.Param("photoId")
+		event = "plaza.event"
+		op = func(ctx context.Context, g store.Group) (any, error) {
+			return gin.H{"deleted": true, "id": photoID}, g.Social.DeleteAlbumPhoto(ctx, param, photoID)
+		}
+	case "plaza/guestbook":
+		x, e := body[store.Guestbook](c, write)
+		if e != nil {
+			return nil, e
+		}
+		event = "plaza.event"
+		op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.Guestbook(ctx, x) }
+	case "plaza/guestbook/:id/reply":
+		x, e := body[store.Guestbook](c, true)
+		if e != nil {
+			return nil, e
+		}
+		event = "plaza.event"
+		op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.ReplyGuestbook(ctx, param, x.ReplyContent) }
+	case "plaza/guestbook/:id":
+		event = "plaza.event"
+		op = func(ctx context.Context, g store.Group) (any, error) {
+			return gin.H{"deleted": true, "id": param}, g.Social.DeleteGuestbook(ctx, param)
+		}
+	case "finance/accounts":
+		x, e := body[store.Account](c, write)
+		if e != nil {
+			return nil, e
+		}
+		event = "finance.event"
+		op = func(ctx context.Context, g store.Group) (any, error) { return g.Finance.Accounts(ctx, x) }
+	case "finance/accounts/:id":
+		if c.Request.Method == "DELETE" {
+			event = "finance.event"
+			op = func(ctx context.Context, g store.Group) (any, error) {
+				return gin.H{"deleted": true, "id": param}, g.Finance.DeleteAccount(ctx, param)
+			}
+		} else {
+			var in struct {
+				Name string `json:"name"`
+			}
+			if e := decode(c, &in); e != nil {
+				return nil, e
+			}
+			event = "finance.event"
+			op = func(ctx context.Context, g store.Group) (any, error) {
+				return g.Finance.UpdateAccount(ctx, param, strings.TrimSpace(in.Name))
+			}
+		}
+	case "finance/transactions":
+		x, e := body[store.Transaction](c, write)
+		if e != nil {
+			return nil, e
+		}
+		event = "finance.event"
+		op = func(ctx context.Context, g store.Group) (any, error) { return g.Finance.Transactions(ctx, x) }
+	case "finance/transactions/:id":
+		event = "finance.event"
+		op = func(ctx context.Context, g store.Group) (any, error) {
+			return gin.H{"deleted": true, "id": param}, g.Finance.DeleteTransaction(ctx, param)
+		}
+	case "finance/summary":
+		op = func(ctx context.Context, g store.Group) (any, error) { return g.Finance.Summary(ctx) }
+	case "ldr/wishes/:id":
+		if c.Request.Method == "DELETE" {
+			op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.DeleteWish(ctx, param) }
+		} else {
+			var in struct {
+				Done bool `json:"done"`
+			}
+			if e := decode(c, &in); e != nil {
+				return nil, e
+			}
+			op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.UpdateWish(ctx, param, in.Done) }
+		}
+	case "anniversaries/:id":
+		if c.Request.Method == "DELETE" {
+			op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.DeleteAnniversary(ctx, param) }
+		} else {
+			x, e := body[store.Entry](c, true)
+			if e != nil {
+				return nil, e
+			}
+			op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.UpdateAnniversary(ctx, param, x) }
+		}
+	case "ldr/footprints/:id":
+		op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.DeleteFootprint(ctx, param) }
+	default:
+		x, e := body[store.Entry](c, write && path != "focus/stop")
+		if e != nil {
+			return nil, e
+		}
+		if strings.HasPrefix(path, "focus/") {
+			event = "chat.focus"
+			if x == nil {
+				x = &store.Entry{}
+			}
+		}
+		op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.Entries(ctx, path, x) }
+	}
+	var result any
+	var pair store.Pair
+	e := a.Pairs.Within(ctx, uid, write, func(g store.Group) error { pair = g.Pair; var err error; result, err = op(ctx, g); return err })
+	if e != nil {
+		return nil, e
+	}
+	if rows, ok := result.(store.Rows); ok && write && len(rows) == 1 && (event == "finance.event" || event == "plaza.event") {
+		result = rows[0]
+	}
+	if write && event != "" && fresh {
+		a.Hub.Publish(pair, uid, event, result)
+	}
+	return result, nil
+}

@@ -1,0 +1,533 @@
+package com.anki.loomi.model
+
+import androidx.compose.runtime.Immutable
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+
+/** 兼容服务端布尔 true/false 与本地/旧缓存整数 1/0 的反序列化器。 */
+object FlexIntSerializer : KSerializer<Int> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("FlexInt", PrimitiveKind.INT)
+    override fun serialize(encoder: Encoder, value: Int) = encoder.encodeInt(value)
+    override fun deserialize(decoder: Decoder): Int {
+        if (decoder is JsonDecoder) {
+            val elem = decoder.decodeJsonElement()
+            if (elem is JsonPrimitive) {
+                elem.booleanOrNull?.let { return if (it) 1 else 0 }
+                elem.intOrNull?.let { return it }
+                val raw = elem.content.trim().lowercase()
+                return when (raw) {
+                    "true" -> 1
+                    "false", "" -> 0
+                    else -> raw.toIntOrNull() ?: 0
+                }
+            }
+        }
+        return decoder.decodeInt()
+    }
+}
+
+/** User 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class User(
+    val id: String = "",
+    val email: String = "",
+    val role: String = "",
+    val nickname: String = "",
+    @SerialName("avatar_url") val avatarUrl: String = "",
+)
+
+/** ProfileInput 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class ProfileInput(
+    val nickname: String = "",
+    @SerialName("avatar_url") val avatarUrl: String = "",
+)
+
+/** Session 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class Session(
+    val user: User,
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("access_token") val accessToken: String,
+    @SerialName("refresh_token") val refreshToken: String,
+    @SerialName("expires_at") val expiresAt: Long,
+) {
+    override fun toString(): String = "Session(***)"
+}
+
+/** Credentials 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class Credentials(
+    val email: String = "",
+    val password: String = "",
+    val code: String = "",
+    val purpose: String = "",
+    val nickname: String = "",
+    @SerialName("device_id") val deviceId: String = "",
+    @SerialName("device_name") val deviceName: String = "",
+    @SerialName("device_os") val deviceOs: String = "",
+    @SerialName("refresh_token") val refreshToken: String = "",
+)
+
+/** Accepted 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class Accepted(
+    val ok: Boolean = false,
+    @SerialName("user_id") val userId: String = "",
+    val id: String = "",
+    val seq: Long = 0L,
+)
+
+/** Device 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class Device(
+    val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    val email: String = "",
+    @SerialName("device_id") val deviceId: String = "",
+    @SerialName("device_name") val deviceName: String = "",
+    @SerialName("device_os") val deviceOs: String = "",
+    @SerialName("last_ip") val lastIp: String = "",
+    @SerialName("expires_at") val expiresAt: Long = 0L,
+)
+
+/** Couple 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class Couple(
+    val id: String = "",
+    @SerialName("user_a_id") val userAId: String = "",
+    @SerialName("user_b_id") val userBId: String = "",
+    val status: String = "",
+    @SerialName("invite_code") val inviteCode: String = "",
+    @SerialName("love_start_date") val loveStartDate: String = "",
+    @SerialName("next_meeting_date") val nextMeetingDate: String = "",
+    @SerialName("next_meeting_note") val nextMeetingNote: String = "",
+    @SerialName("space_cover_media_id") val spaceCoverMediaId: String = "",
+    @SerialName("space_bio") val spaceBio: String = "",
+    @SerialName("partner_id") val partnerId: String = "",
+    @SerialName("partner_nickname") val partnerNickname: String = "",
+    @SerialName("partner_avatar_url") val partnerAvatarUrl: String = "",
+    @SerialName("partner_online") val partnerOnline: Boolean = false,
+    @SerialName("cooling_until") val coolingUntil: Long = 0L,
+    @SerialName("created_at") val createdAt: Long = 0L,
+)
+
+/** SpaceMetaInput 的不可变协议快照。 */
+@Immutable @Serializable
+data class SpaceMetaInput(
+    @SerialName("space_cover_media_id") val spaceCoverMediaId: String = "",
+    @SerialName("space_bio") val spaceBio: String = "",
+)
+
+/** CoupleMetaInput 的不可变协议快照。 */
+@Immutable @Serializable
+data class CoupleMetaInput(
+    @SerialName("love_start_date") val loveStartDate: String = "",
+    @SerialName("next_meeting_date") val nextMeetingDate: String = "",
+    @SerialName("next_meeting_note") val nextMeetingNote: String = "",
+)
+
+/** PairInput 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class PairInput(
+    @SerialName("invite_code") val inviteCode: String = "",
+    @SerialName("love_start_date") val loveStartDate: String = "",
+)
+
+/** Outgoing 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class Outgoing(
+    @SerialName("client_msg_id") val clientMsgId: String,
+    @SerialName("msg_type") val msgType: String,
+    @SerialName("content_md") val contentMd: String = "",
+    @SerialName("media_id") val mediaId: String = "",
+    @SerialName("quote_msg_id") val quoteMsgId: String = "",
+)
+
+/** Message 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class Message(
+    val id: String = "",
+    @SerialName("couple_id") val coupleId: String = "",
+    @SerialName("sender_id") val senderId: String = "",
+    @SerialName("client_msg_id") val clientMsgId: String = "",
+    val seq: Long = 0L,
+    @SerialName("msg_type") val msgType: String = "",
+    @SerialName("content_md") val contentMd: String = "",
+    @SerialName("media_id") val mediaId: String? = null,
+    @SerialName("quote_msg_id") val quoteMsgId: String? = null,
+    @SerialName("recalled_at") val recalledAt: Long? = null,
+    @SerialName("read_at") val readAt: Long? = null,
+    @SerialName("created_at") val createdAt: Long = 0L,
+)
+
+/** ReadReceipt 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class ReadReceipt(
+    val seq: Long = 0L,
+)
+
+/** Media 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class Media(
+    val id: String = "",
+    @SerialName("size_bytes") val sizeBytes: Long = 0L,
+    @SerialName("mime_type") val mimeType: String = "",
+)
+
+/** Signed 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class Signed(
+    val url: String = "",
+    @SerialName("expires_at") val expiresAt: Long = 0L,
+)
+
+/** PostInput 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class PostInput(
+    val title: String = "",
+    @SerialName("content_md") val contentMd: String = "",
+    @SerialName("media_ids") val mediaIds: List<String> = emptyList(),
+    @SerialName("media_ids_json") val mediaIdsJson: String = "",
+    @SerialName("location_name") val locationName: String = "",
+    val mood: String = "",
+    val weather: String = "",
+    val pinned: Boolean? = null,
+)
+
+/** Post 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class Post(
+    val id: String = "",
+    @SerialName("couple_id") val coupleId: String = "",
+    @SerialName("author_id") val authorId: String = "",
+    val title: String = "",
+    @SerialName("content_md") val contentMd: String = "",
+    @SerialName("media_ids_json") val mediaIdsJson: String = "",
+    @SerialName("location_name") val locationName: String = "",
+    val mood: String = "",
+    val weather: String = "",
+    @Serializable(with = FlexIntSerializer::class) val pinned: Int = 0,
+    @SerialName("updated_at") val updatedAt: Long = 0L,
+    @SerialName("created_at") val createdAt: Long = 0L,
+)
+
+/** 广场自定义相册与照片。 */
+@Immutable @Serializable
+data class PlazaAlbum(
+    val id: String = "",
+    @SerialName("couple_id") val coupleId: String = "",
+    val name: String = "",
+    val description: String = "",
+    @SerialName("cover_media_id") val coverMediaId: String = "",
+    @SerialName("photo_count") val photoCount: Int = 0,
+    @SerialName("created_by") val createdBy: String = "",
+    @SerialName("created_at") val createdAt: Long = 0L,
+)
+
+@Immutable @Serializable
+data class PlazaAlbumInput(
+    val name: String = "",
+    val description: String = "",
+    @SerialName("cover_media_id") val coverMediaId: String = "",
+)
+
+@Immutable @Serializable
+data class PlazaAlbumPhoto(
+    val id: String = "",
+    @SerialName("album_id") val albumId: String = "",
+    @SerialName("couple_id") val coupleId: String = "",
+    @SerialName("media_id") val mediaId: String = "",
+    val caption: String = "",
+    @SerialName("uploader_id") val uploaderId: String = "",
+    @SerialName("created_at") val createdAt: Long = 0L,
+)
+
+@Immutable @Serializable
+data class PlazaAlbumPhotoInput(
+    @SerialName("media_id") val mediaId: String = "",
+    val caption: String = "",
+)
+
+/** 广场留言板。 */
+@Immutable @Serializable
+data class GuestbookEntry(
+    val id: String = "",
+    @SerialName("couple_id") val coupleId: String = "",
+    @SerialName("author_id") val authorId: String = "",
+    val content: String = "",
+    @SerialName("reply_content") val replyContent: String = "",
+    @SerialName("reply_author_id") val replyAuthorId: String = "",
+    @SerialName("replied_at") val repliedAt: Long = 0L,
+    @SerialName("created_at") val createdAt: Long = 0L,
+)
+
+@Immutable @Serializable
+data class GuestbookInput(val content: String = "")
+
+@Immutable @Serializable
+data class GuestbookReplyInput(@SerialName("reply_content") val replyContent: String = "")
+
+/** ReactionInput 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class ReactionInput(
+    @SerialName("parent_id") val parentId: String = "",
+    @SerialName("reaction_type") val reactionType: String = "",
+    val emoji: String = "",
+    val content: String = "",
+)
+
+/** Reaction 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class Reaction(
+    val id: String = "",
+    @SerialName("post_id") val postId: String = "",
+    @SerialName("parent_id") val parentId: String? = null,
+    @SerialName("author_id") val authorId: String = "",
+    @SerialName("reaction_type") val reactionType: String = "",
+    val emoji: String = "",
+    val content: String = "",
+    @SerialName("created_at") val createdAt: Long = 0L,
+    val depth: Int = 0,
+    val deleted: Boolean = false,
+)
+
+/** PresenceInput 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class PresenceInput(
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val city: String = "",
+    @SerialName("fuzzy_distance_only") val fuzzyDistanceOnly: Boolean = false,
+    @SerialName("battery_pct") val batteryPct: Int = 0,
+    @SerialName("is_charging") val isCharging: Boolean = false,
+    @SerialName("dnd_enabled") val dndEnabled: Boolean = false,
+    @SerialName("weather_summary") val weatherSummary: String = "",
+    @SerialName("temp_c") val tempC: Double = 0.0,
+    @SerialName("geofence_label") val geofenceLabel: String = "",
+    @SerialName("goodnight_at") val goodnightAt: Long = 0L,
+)
+
+/** Presence 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class Presence(
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("couple_id") val coupleId: String = "",
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val city: String = "",
+    @SerialName("fuzzy_distance_only") @Serializable(with = FlexIntSerializer::class) val fuzzyDistanceOnly: Int = 0,
+    @SerialName("battery_pct") val batteryPct: Int = 0,
+    @SerialName("is_charging") @Serializable(with = FlexIntSerializer::class) val isCharging: Int = 0,
+    @SerialName("dnd_enabled") @Serializable(with = FlexIntSerializer::class) val dndEnabled: Int = 0,
+    @SerialName("weather_summary") val weatherSummary: String = "",
+    @SerialName("temp_c") val tempC: Double = 0.0,
+    @SerialName("geofence_label") val geofenceLabel: String = "",
+    @SerialName("goodnight_at") val goodnightAt: Long = 0L,
+    @SerialName("updated_at") val updatedAt: Long = 0L,
+)
+
+/** EntryInput 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class EntryInput(
+    val title: String = "",
+    @SerialName("ends_at") val endsAt: Long = 0L,
+    @SerialName("calendar_type") val calendarType: String = "",
+    @SerialName("date_str") val dateStr: String = "",
+    @SerialName("lunar_month") val lunarMonth: Int = 0,
+    @SerialName("lunar_day") val lunarDay: Int = 0,
+    @SerialName("remind_days") val remindDays: List<Int> = emptyList(),
+    val content: String = "",
+    @SerialName("unlock_at") val unlockAt: Long = 0L,
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val url: String = "",
+    @SerialName("question_id") val questionId: String = "",
+    val done: Boolean = false,
+)
+
+/** Entry 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class Entry(
+    val id: String = "",
+    @SerialName("user_id") val userId: String = "",
+    @SerialName("author_id") val authorId: String? = null,
+    val title: String = "",
+    @SerialName("ends_at") val endsAt: Long = 0L,
+    @Serializable(with = FlexIntSerializer::class) val active: Int = 0,
+    @SerialName("calendar_type") val calendarType: String = "",
+    @SerialName("date_str") val dateStr: String = "",
+    @SerialName("lunar_month") val lunarMonth: Int = 0,
+    @SerialName("lunar_day") val lunarDay: Int = 0,
+    @SerialName("remind_days_json") val remindDaysJson: String = "",
+    val content: String? = null,
+    @SerialName("unlock_at") val unlockAt: Long = 0L,
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val url: String = "",
+    @SerialName("answer_id") val answerId: String? = null,
+    @Serializable(with = FlexIntSerializer::class) val done: Int = 0,
+    val locked: Boolean = false,
+    @SerialName("created_at") val createdAt: Long = 0L,
+)
+
+/** WishUpdate & AccountUpdate 的不可变协议快照。 */
+@Immutable @Serializable
+data class WishUpdate(val done: Boolean)
+
+@Immutable @Serializable
+data class AccountUpdate(val name: String)
+
+/** AccountInput 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class AccountInput(
+    val name: String = "",
+    @SerialName("pool_type") val poolType: String = "",
+    @SerialName("owner_user_id") val ownerUserId: String = "",
+    val currency: String = "",
+    @SerialName("balance_cents") val balanceCents: Long = 0L,
+)
+
+/** Account 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class Account(
+    val id: String = "",
+    @SerialName("couple_id") val coupleId: String = "",
+    @SerialName("owner_user_id") val ownerUserId: String? = null,
+    @SerialName("pool_type") val poolType: String = "",
+    val name: String = "",
+    @SerialName("balance_cents") val balanceCents: Long = 0L,
+    val currency: String = "",
+    @SerialName("updated_at") val updatedAt: Long = 0L,
+    @SerialName("created_by") val createdBy: String = "",
+)
+
+/** TransactionInput 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class TransactionInput(
+    @SerialName("account_id") val accountId: String = "",
+    @SerialName("to_account_id") val toAccountId: String = "",
+    @SerialName("tx_type") val txType: String = "",
+    @SerialName("amount_cents") val amountCents: Long = 0L,
+    val category: String = "",
+    val note: String = "",
+    @SerialName("receipt_media_id") val receiptMediaId: String = "",
+    @SerialName("occurred_at") val occurredAt: Long = 0L,
+)
+
+/** Transaction 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class Transaction(
+    val id: String = "",
+    @SerialName("couple_id") val coupleId: String = "",
+    @SerialName("account_id") val accountId: String = "",
+    @SerialName("to_account_id") val toAccountId: String? = null,
+    @SerialName("pool_type") val poolType: String = "",
+    @SerialName("operator_id") val operatorId: String = "",
+    @SerialName("tx_type") val txType: String = "",
+    @SerialName("amount_cents") val amountCents: Long = 0L,
+    val category: String = "",
+    val note: String = "",
+    @SerialName("receipt_media_id") val receiptMediaId: String? = null,
+    @SerialName("occurred_at") val occurredAt: Long = 0L,
+    @SerialName("created_at") val createdAt: Long = 0L,
+)
+
+/** Weather 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class Weather(
+    @SerialName("temp_c") val tempC: Double = 0.0,
+    @SerialName("weather_summary") val weatherSummary: String = "",
+)
+
+/** IceServer 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class IceServer(
+    val urls: List<String> = emptyList(),
+    val username: String = "",
+    val credential: String = "",
+)
+
+/** IceConfig 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class IceConfig(
+    @SerialName("ice_servers") val iceServers: List<IceServer> = emptyList(),
+)
+
+/** Health 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class Health(
+    val status: String = "",
+    @SerialName("heap_bytes") val heapBytes: Long = 0L,
+    @SerialName("online_devices") val onlineDevices: Int = 0,
+    val database: String = "",
+    val domain: String = "",
+)
+
+/** AdminSettings 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class AdminSettings(
+    @SerialName("smtp_host") val smtpHost: String = "",
+    @SerialName("smtp_port") val smtpPort: Int = 0,
+    @SerialName("smtp_user") val smtpUser: String = "",
+    @SerialName("smtp_password") val smtpPassword: String = "",
+    @SerialName("smtp_from") val smtpFrom: String = "",
+    @SerialName("turn_host") val turnHost: String = "",
+    @SerialName("turn_port") val turnPort: Int = 0,
+    @SerialName("turn_tls_port") val turnTlsPort: Int = 0,
+    @SerialName("turn_shared_secret") val turnSharedSecret: String = "",
+    @SerialName("weather_provider") val weatherProvider: String = "",
+    @SerialName("weather_host") val weatherHost: String = "",
+    @SerialName("weather_key") val weatherKey: String = "",
+    @SerialName("map_provider") val mapProvider: String = "",
+    @SerialName("map_key") val mapKey: String = "",
+)
+
+/** Watch 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class Watch(
+    val url: String = "",
+    val position: Long = 0L,
+    val playing: Boolean = false,
+)
+
+/** MessageReaction 与输入快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class MessageReaction(
+    val id: String = "",
+    @SerialName("message_id") val messageId: String = "",
+    @SerialName("user_id") val userId: String = "",
+    val emoji: String = "",
+    @SerialName("created_at") val createdAt: Long = 0L,
+    val deleted: Boolean = false,
+)
+
+@Immutable @Serializable
+data class MessageReactionInput(val emoji: String = "")
+
+/** Typing 的不可变协议快照。 */
+@Immutable @Serializable
+data class Typing(val active: Boolean = true)
+
+/** Signal 的不可变协议快照，时间戳采用 Unix 秒。 */
+@Immutable @Serializable
+data class Signal(
+    @SerialName("call_id") val callId: String = "",
+    val kind: String = "",
+    val video: Boolean = false,
+    val sdp: String = "",
+    val candidate: String = "",
+    val mid: String = "",
+    val index: Int = 0,
+    val mode: String = "voice",
+)

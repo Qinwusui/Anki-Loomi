@@ -1,0 +1,338 @@
+package com.anki.loomi.finance
+
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.runtime.saveable.rememberSaveable
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.anki.loomi.designsystem.*
+import com.anki.loomi.model.*
+import org.koin.compose.viewmodel.koinViewModel
+import android.Manifest
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
+import java.io.File
+import java.time.Instant
+import java.time.ZoneId
+
+/** 仅路由层依赖 ViewModel。 */
+@Composable
+fun FinanceRoute(): Unit {
+    val vm = koinViewModel<FinanceViewModel>()
+    val state by vm.state.collectAsStateWithLifecycle()
+    Notices(vm.effects)
+    FinanceScreen(state, vm::accept)
+}
+
+private enum class Editor { Account, Record, EditAccount }
+
+/** 不同币种始终单独汇总。 */
+internal fun balances(accounts: List<Account>): Map<String, Long> =
+    accounts.groupBy { it.currency }.mapValues { (_, rows) -> rows.sumOf { it.balanceCents } }
+
+/** 账户选择只允许本人及共同账户，转账目标还须同币种。 */
+@Composable
+fun FinanceScreen(s: State, send: (Intent) -> Unit): Unit {
+    val member = LocalMember.current
+    val p = LocalFluentPalette.current
+    val f = s.form
+    val context = LocalContext.current
+    val editable = remember(s.accounts, member.uid) { s.accounts.filter { it.editableBy(member.uid) } }
+    val pools = remember(s.accounts, member.uid) { s.accounts.groupBy { it.pool(member.uid) } }
+    var editor by rememberSaveable { mutableStateOf<Editor?>(null) }
+    var editingAccount by remember { mutableStateOf<Account?>(null) }
+    var renameText by rememberSaveable { mutableStateOf("") }
+    var deleteTxId by rememberSaveable { mutableStateOf<String?>(null) }
+    var previewReceiptId by rememberSaveable { mutableStateOf<String?>(null) }
+    val receiptPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { send(Intent.AttachReceipt(it)) }
+    }
+    var captureUri by remember { mutableStateOf<Uri?>(null) }
+    val takeReceipt = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        if (ok) captureUri?.let { send(Intent.AttachReceipt(it)) }
+    }
+    val camPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            val dir = File(context.cacheDir, "capture").apply { mkdirs() }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(dir, "rcp_${System.currentTimeMillis()}.jpg"))
+            captureUri = uri
+            takeReceipt.launch(uri)
+        }
+    }
+    fun edit(form: Form) = send(Intent.Edit(form))
+    fun record(id: String) {
+        if (f.source != id) edit(Form(source = id))
+        editor = Editor.Record
+    }
+    fun manage(acc: Account) {
+        editingAccount = acc
+        renameText = acc.name
+        editor = Editor.EditAccount
+    }
+    fun create() {
+        if (f.source.isNotBlank()) edit(Form())
+        editor = Editor.Account
+    }
+    FluentPage("finance", top = {
+        FluentTopBar("账本", "花销与资产") {
+            if (member.writable) {
+                FluentButton("记账", ButtonStyle.Primary, Modifier.testTag("ledger.open"), Icons.Rounded.Add,
+                    enabled = editable.isNotEmpty()) { record(editable.find { it.id == f.source }?.id ?: editable.first().id) }
+                FluentButton("账户", ButtonStyle.Ghost, Modifier.testTag("create.open"), Icons.Rounded.Add) { create() }
+            }
+        }
+    }, master = {
+        item {
+            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                listOf(Pool.Mine, Pool.Partner).forEach { pool ->
+                    val title = if (pool == Pool.Partner) "${member.partnerName}资产" else pool.label
+                    GlassCard(title, "pool." + pool.name, Modifier.weight(1f).fillMaxHeight()) {
+                        PillBadge(if (pool == Pool.Partner || !member.writable) "只读" else "可编辑",
+                            if (pool == Pool.Mine) Tone.Success else Tone.Primary)
+                        Accounts(pools[pool].orEmpty(), ::record, ::manage)
+                    }
+                }
+            }
+        }
+        item {
+            HeroGlassCard("pool.Shared") {
+                Heading(Pool.Shared.label)
+                Accounts(pools[Pool.Shared].orEmpty(), ::record, ::manage)
+                HorizontalDivider(color = p.textPrimary.copy(.1f))
+                Row(Modifier.fillMaxWidth().testTag("month"), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    IconPill(Icons.Rounded.ChevronLeft, "上月", "previous") { send(Intent.Month(s.month.minusMonths(1))) }
+                    Heading(s.month.toString())
+                    IconPill(Icons.Rounded.ChevronRight, "下月", "next") { send(Intent.Month(s.month.plusMonths(1))) }
+                    IconPill(Icons.Rounded.Refresh, "刷新", "finance.refresh") { send(Intent.Refresh) }
+                }
+                if (s.summary.isEmpty()) Muted("本月暂无流水")
+                s.summary.forEach { summary ->
+                    val status = when {
+                        summary.split > 0 -> "应收 " + money(summary.split)
+                        summary.split < 0 -> "应付 " + money(-summary.split)
+                        else -> "已平衡"
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PillBadge("${summary.currency} · 共同分摊$status", if (summary.split == 0L) Tone.Success else Tone.Warning)
+                        val sharedTarget = pools[Pool.Shared].orEmpty().firstOrNull { it.currency == summary.currency }
+                        if (member.writable && summary.split != 0L && sharedTarget != null) {
+                            Action("一键结清", "finance.settle") {
+                                edit(Form(
+                                    source = sharedTarget.id,
+                                    type = "income",
+                                    amount = money(kotlin.math.abs(summary.split)),
+                                    category = "分摊结清",
+                                    note = "${s.month} 共同分摊平衡",
+                                ))
+                                editor = Editor.Record
+                            }
+                        }
+                    }
+                    Text("全账本收入 ${money(summary.income)}  ·  支出 ${money(summary.expense)}", fontSize = 13.sp)
+                }
+                if (s.breakdown.isNotEmpty()) {
+                    CategoryBreakdownBar(s.breakdown)
+                }
+                Muted("共同支出按操作人代付估算，转账不计入收支。")
+            }
+        }
+    }, detail = {
+        item {
+            GlassCard("近期收支流水", "transactions") {
+                val accounts = remember(s.accounts) { s.accounts.associateBy { it.id } }
+                if (s.transactions.isEmpty()) Muted("暂无交易记录")
+                s.transactions.forEachIndexed { index, tx ->
+                    if (index > 0) HorizontalDivider(color = p.textSecondary.copy(.14f))
+                    val account = accounts[tx.accountId]
+                    val date = Instant.ofEpochSecond(tx.occurredAt).atZone(ZoneId.systemDefault()).toLocalDate()
+                    val (sign, color) = when (tx.txType) {
+                        "income" -> "+" to p.success
+                        "expense" -> "-" to p.danger
+                        else -> "" to p.primary
+                    }
+                    Row(Modifier.testTag("tx." + tx.id), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
+                            Heading(tx.category.ifBlank { account?.name.orEmpty() })
+                            Muted("$date · " + account?.name.orEmpty())
+                            if (tx.note.isNotBlank()) Muted(tx.note)
+                            if (tx.toAccountId != null) Muted("转入 " + accounts[tx.toAccountId]?.name.orEmpty())
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                PillBadge("操作人 · " + if (tx.operatorId == member.uid) "我" else member.partnerName, Tone.Primary)
+                                if (!tx.receiptMediaId.isNullOrBlank()) {
+                                    PillBadge("查看凭证", Tone.Love, Modifier.clip(CircleShape).clickable {
+                                        send(Intent.OpenReceipt(tx.receiptMediaId!!))
+                                        previewReceiptId = tx.receiptMediaId
+                                    }, Icons.AutoMirrored.Rounded.ReceiptLong)
+                                }
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(sign + account?.currency.orEmpty() + " " + money(tx.amountCents), color = color,
+                                fontWeight = FontWeight.Bold)
+                            if (member.writable && account?.editableBy(member.uid) == true) {
+                                IconPill(Icons.Rounded.DeleteOutline, "删除流水", "tx.del." + tx.id) {
+                                    deleteTxId = tx.id
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+    if (member.writable) when (editor) {
+        Editor.Account -> FluentSheet("新建账户", { editor = null }, Modifier.testTag("create")) {
+            FluentInput("名称", f.name, Modifier.testTag("account.name")) { edit(f.copy(name = it)) }
+            FluentInput("初始余额 · 元", f.opening, Modifier.testTag("opening")) { edit(f.copy(opening = it)) }
+            Actions {
+                Action("个人账户", "create.mine", f.name.isNotBlank()) { send(Intent.Create(false)); editor = null }
+                Action("共同账户", "create.shared", f.name.isNotBlank()) { send(Intent.Create(true)); editor = null }
+            }
+        }
+        Editor.Record -> FluentSheet("记一笔", { editor = null }, Modifier.testTag("ledger")) {
+            val source = editable.find { it.id == f.source }
+            val types = listOf("expense", "income", "transfer")
+            FluentSegmentedControl(listOf("支出", "收入", "转账"), types.indexOf(f.type),
+                tags = types.map { "tx.$it" }) { edit(f.copy(type = types[it])) }
+            Muted("记入账户")
+            Actions {
+                editable.forEach { a ->
+                    Action(a.name, "from." + a.id, a != source) { edit(f.copy(source = a.id, target = "")) }
+                }
+            }
+            if (f.type == "transfer") {
+                val targets = editable.filter { it != source && it.currency == source?.currency }
+                if (targets.isEmpty()) Muted("没有可转入的同币种账户")
+                Actions {
+                    targets.forEach { a ->
+                        Action("转到 " + a.name, "to." + a.id, f.target != a.id) { edit(f.copy(target = a.id)) }
+                    }
+                }
+            }
+            FluentInput("金额 · 元", f.amount, Modifier.testTag("amount")) { edit(f.copy(amount = it)) }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("餐饮", "交通", "礼物", "约会", "日用").forEach { cat ->
+                    FluentButton(cat, if (f.category == cat) ButtonStyle.Primary else ButtonStyle.Ghost) {
+                        edit(f.copy(category = cat))
+                    }
+                }
+            }
+            FluentInput("分类", f.category, Modifier.testTag("category")) { edit(f.copy(category = it)) }
+            FluentInput("备注", f.note, Modifier.testTag("note")) { edit(f.copy(note = it)) }
+            Actions {
+                Action("选凭证照片", "receipt.pick") { receiptPicker.launch(arrayOf("image/*")) }
+                Action("拍小票凭证", "receipt.cam") { camPerm.launch(Manifest.permission.CAMERA) }
+                if (f.receiptMediaId.isNotBlank()) PillBadge("已附凭证", Tone.Success)
+            }
+            Actions {
+                FluentButton("记入账本", ButtonStyle.Primary, modifier = Modifier.testTag("record"),
+                    enabled = source != null && f.amount.isNotBlank() && (f.type != "transfer" || f.target.isNotBlank())) {
+                    send(Intent.Record)
+                    editor = null
+                }
+                Action("取消", "tx.cancel") { edit(Form()); editor = null }
+            }
+        }
+        Editor.EditAccount -> editingAccount?.let { acc ->
+            FluentSheet("管理账户 · ${acc.name}", { editor = null }) {
+                FluentInput("账户名称", renameText, Modifier.testTag("account.rename")) { renameText = it }
+                Actions {
+                    FluentButton("保存名称", ButtonStyle.Primary, enabled = renameText.isNotBlank()) {
+                        send(Intent.RenameAccount(acc.id, renameText))
+                        editor = null
+                    }
+                    FluentButton("删除账户", ButtonStyle.Danger) {
+                        send(Intent.DeleteAccount(acc.id))
+                        editor = null
+                    }
+                }
+                Muted("注：仅当账户无关联流水时支持直接删除。")
+            }
+        }
+        null -> Unit
+    }
+    deleteTxId?.let { tid ->
+        AlertDialog(onDismissRequest = { deleteTxId = null },
+            title = { Heading("删除这笔流水？") },
+            text = { Text("删除后将自动回滚对应账户余额。") },
+            confirmButton = {
+                FluentButton("删除", ButtonStyle.Danger) { send(Intent.DeleteTx(tid)); deleteTxId = null }
+            },
+            dismissButton = { Action("取消", "tx.del.cancel") { deleteTxId = null } })
+    }
+    previewReceiptId?.let { rid ->
+        val file = s.media[rid]
+        if (file != null) FullscreenImageDialog(file) { previewReceiptId = null }
+    }
+}
+
+@Composable
+private fun CategoryBreakdownBar(items: List<Pair<String, Long>>) {
+    val p = LocalFluentPalette.current
+    val total = items.sumOf { it.second }.coerceAtLeast(1L)
+    val palette = listOf(p.primary, p.loveAccent, p.secondary, p.warning, p.success)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Muted("本月支出分类占比")
+        Row(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            items.forEachIndexed { idx, (_, amt) ->
+                Box(Modifier.weight(amt.toFloat() / total.toFloat()).fillMaxHeight().background(palette[idx % palette.size]))
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            items.forEachIndexed { idx, (cat, amt) ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(palette[idx % palette.size]))
+                    Muted("$cat ¥${money(amt)}")
+                }
+            }
+        }
+    }
+}
+
+/** 个人资产与共同基金共用明细入口。 */
+@Composable
+private fun Accounts(rows: List<Account>, record: (String) -> Unit, manage: (Account) -> Unit) {
+    val member = LocalMember.current
+    if (rows.isEmpty()) Muted("暂无账户")
+    remember(rows) { balances(rows) }.forEach { (currency, total) ->
+        Muted(currency)
+        BigMetric(money(total))
+    }
+    rows.forEach { account ->
+        val canEdit = member.writable && account.editableBy(member.uid)
+        Row(Modifier.fillMaxWidth().testTag("edit." + account.id)
+            .clickable(enabled = canEdit) { record(account.id) }.padding(vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Muted(account.name + " · " + money(account.balanceCents), Modifier.weight(1f))
+            if (canEdit) {
+                Icon(Icons.Rounded.Edit, "管理账户",
+                    Modifier.size(16.dp).clickable { manage(account) }, tint = LocalFluentPalette.current.textSecondary)
+                Icon(Icons.Rounded.AddCircle, "记账", Modifier.size(20.dp), tint = LocalFluentPalette.current.primary)
+            }
+        }
+    }
+}
+
+@Preview @Composable
+private fun FinancePreview() {
+    FluentGlassTheme { FinanceScreen(State()) {} }
+}

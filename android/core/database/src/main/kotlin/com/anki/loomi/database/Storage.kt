@@ -1,0 +1,160 @@
+package com.anki.loomi.database
+
+import android.content.Context
+import androidx.room.*
+import androidx.room.Transaction as Atomic
+import com.anki.loomi.model.Transaction
+import com.anki.loomi.model.*
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
+
+/** 每条消息和游标都限定在同一账号和配对内。 */
+@Entity(primaryKeys = ["owner", "seq"])
+data class StoredMessage(val owner: String, val seq: Long, val payload: String)
+@Entity
+data class Cursor(@PrimaryKey val owner: String, val seq: Long)
+@Entity
+data class Outbox(@PrimaryKey val clientId: String, val owner: String, val payload: String,
+    val queued: Long = System.currentTimeMillis(), val failed: Boolean = false)
+
+/** 只保存最近一次完整查询，空数组也应覆盖上一次结果。 */
+@Entity(primaryKeys = ["owner", "section"])
+data class Snapshot(val owner: String, val section: String, val payload: String)
+
+@Dao
+interface TimelineDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun enqueue(row: Outbox): Long
+    @Query("SELECT * FROM Outbox WHERE owner=:key AND failed=0 ORDER BY queued, rowid LIMIT 1")
+    suspend fun next(key: String): Outbox?
+    @Query("SELECT * FROM Outbox WHERE owner=:key ORDER BY queued, rowid")
+    fun pending(key: String): Flow<List<Outbox>>
+    @Query("UPDATE Outbox SET failed=:failed WHERE clientId=:id")
+    suspend fun setFailed(id: String, failed: Boolean)
+    @Query("DELETE FROM Outbox WHERE clientId=:id")
+    suspend fun remove(id: String)
+    @Query("SELECT seq FROM Cursor WHERE owner=:key")
+    suspend fun last(key: String): Long?
+    @Query("SELECT * FROM StoredMessage WHERE owner=:key ORDER BY seq DESC")
+    fun messages(key: String): Flow<List<StoredMessage>>
+    @Query("SELECT * FROM StoredMessage WHERE owner=:key ORDER BY seq DESC LIMIT :limit")
+    fun messagesPaged(key: String, limit: Int): Flow<List<StoredMessage>>
+    @Query("SELECT count(*) FROM StoredMessage WHERE owner=:key")
+    fun messageCount(key: String): Flow<Int>
+    @Query("SELECT * FROM StoredMessage WHERE owner=:owner AND seq<=:seq ORDER BY seq DESC LIMIT 200")
+    suspend fun recentUpTo(owner: String, seq: Long): List<StoredMessage>
+    @Query("SELECT * FROM StoredMessage WHERE owner=:owner AND payload LIKE '%' || :token || '%' LIMIT 5")
+    suspend fun findByToken(owner: String, token: String): List<StoredMessage>
+    @Upsert suspend fun put(row: StoredMessage)
+    @Upsert suspend fun advance(row: Cursor)
+
+    /** 局部更新已读回执，避免触发全量历史重拉。 */
+    @Atomic
+    suspend fun markReadUpTo(owner: String, readerUid: String, seq: Long, readAt: Long) {
+        for (row in recentUpTo(owner, seq)) {
+            val msg = codec.decodeFromString<Message>(row.payload)
+            if (msg.senderId != readerUid && msg.readAt == null) {
+                put(StoredMessage(owner, msg.seq, codec.encodeToString(msg.copy(readAt = readAt))))
+            }
+        }
+    }
+
+    /** 仅更新被撤回的那一条消息。 */
+    @Atomic
+    suspend fun markRecalled(owner: String, msgId: String, recalledAt: Long) {
+        for (row in findByToken(owner, msgId)) {
+            val msg = codec.decodeFromString<Message>(row.payload)
+            if (msg.id == msgId && msg.recalledAt == null) {
+                put(StoredMessage(owner, msg.seq, codec.encodeToString(
+                    msg.copy(recalledAt = recalledAt, contentMd = "", mediaId = null, quoteMsgId = null)
+                )))
+                break
+            }
+        }
+    }
+
+    /** HTTP 发送回执可能先于旧消息到达，游标只能沿连续前缀推进。 */
+    @Atomic
+    suspend fun receive(owner: String, messages: List<Message>) {
+        var seq = last(owner) ?: 0
+        for (message in messages) {
+            put(StoredMessage(owner, message.seq, codec.encodeToString(message)))
+            remove(message.clientMsgId)
+            if (message.seq == seq + 1) seq++
+        }
+        advance(Cursor(owner, seq))
+    }
+}
+
+@Dao
+interface ArchiveDao {
+    @Upsert suspend fun put(row: Snapshot)
+    @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section=:section")
+    suspend fun read(key: String, section: String): String?
+
+    /** posts 的最近一次同步结果。 */
+    suspend fun posts(key: String): List<Post>? =
+        read(key, "posts")?.let { codec.decodeFromString<List<Post>>(it) }
+    suspend fun savePosts(key: String, value: List<Post>): Unit =
+        put(Snapshot(key, "posts", codec.encodeToString(value)))
+    /** reactions 的最近一次同步结果。 */
+    suspend fun reactions(key: String): List<Reaction>? =
+        read(key, "reactions")?.let { codec.decodeFromString<List<Reaction>>(it) }
+    suspend fun saveReactions(key: String, value: List<Reaction>): Unit =
+        put(Snapshot(key, "reactions", codec.encodeToString(value)))
+    /** accounts 的最近一次同步结果。 */
+    suspend fun accounts(key: String): List<Account>? =
+        read(key, "accounts")?.let { codec.decodeFromString<List<Account>>(it) }
+    suspend fun saveAccounts(key: String, value: List<Account>): Unit =
+        put(Snapshot(key, "accounts", codec.encodeToString(value)))
+    /** transactions 的最近一次同步结果。 */
+    suspend fun transactions(key: String): List<Transaction>? =
+        read(key, "transactions")?.let { codec.decodeFromString<List<Transaction>>(it) }
+    suspend fun saveTransactions(key: String, value: List<Transaction>): Unit =
+        put(Snapshot(key, "transactions", codec.encodeToString(value)))
+    /** anniversaries 的最近一次同步结果。 */
+    suspend fun anniversaries(key: String): List<Entry>? =
+        read(key, "anniversaries")?.let { codec.decodeFromString<List<Entry>>(it) }
+    suspend fun saveAnniversaries(key: String, value: List<Entry>): Unit =
+        put(Snapshot(key, "anniversaries", codec.encodeToString(value)))
+    /** presence 的最近一次同步结果。 */
+    suspend fun presence(key: String): Presence? =
+        read(key, "presence")?.let { codec.decodeFromString<Presence>(it) }
+    suspend fun savePresence(key: String, value: Presence): Unit =
+        put(Snapshot(key, "presence", codec.encodeToString(value)))
+    /** capsules 的最近一次同步结果。 */
+    suspend fun capsules(key: String): List<Entry>? =
+        read(key, "capsules")?.let { codec.decodeFromString<List<Entry>>(it) }
+    suspend fun saveCapsules(key: String, value: List<Entry>): Unit =
+        put(Snapshot(key, "capsules", codec.encodeToString(value)))
+    /** wishes 的最近一次同步结果。 */
+    suspend fun wishes(key: String): List<Entry>? =
+        read(key, "wishes")?.let { codec.decodeFromString<List<Entry>>(it) }
+    suspend fun saveWishes(key: String, value: List<Entry>): Unit =
+        put(Snapshot(key, "wishes", codec.encodeToString(value)))
+}
+
+@Database(entities = [StoredMessage::class, Cursor::class, Outbox::class, Snapshot::class],
+    version = 1, exportSchema = false)
+abstract class LoomiDatabase : RoomDatabase() {
+    abstract fun timeline(): TimelineDao
+    abstract fun archive(): ArchiveDao
+}
+
+/** 挂起式单例，避免在主线程同步加载原生库或读取密钥。 */
+class Storage(private val context: Context, private val vault: Vault, private val io: CoroutineDispatcher) {
+    private val lock = Mutex()
+    private var db: LoomiDatabase? = null
+    suspend fun open(): LoomiDatabase = lock.withLock {
+        db ?: withContext(io) {
+            System.loadLibrary("sqlcipher")
+            val factory = SupportOpenHelperFactory(vault.passphrase())
+            Room.databaseBuilder(context, LoomiDatabase::class.java, "loomi.db")
+                .openHelperFactory(factory).build()
+        }.also { db = it }
+    }
+}

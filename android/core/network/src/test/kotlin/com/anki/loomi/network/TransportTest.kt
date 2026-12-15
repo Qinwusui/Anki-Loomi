@@ -1,0 +1,74 @@
+package com.anki.loomi.network
+
+import org.junit.Test
+import org.junit.Assert.*
+import com.anki.loomi.model.*
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.*
+import io.ktor.http.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.*
+import kotlinx.serialization.json.*
+
+class TransportTest {
+    private val initial = Session(User("u"), "s", "old-access", "old-refresh", Long.MAX_VALUE)
+    private val storage = object : Vault {
+        override val session = MutableStateFlow<Session?>(initial)
+        override suspend fun save(session: Session?) { this.session.value = session }
+        override suspend fun passphrase(): ByteArray = error("unused")
+        override suspend fun deviceId(): String = "device"
+    }
+
+    @Test fun bearer401RotatesOnceAndReplaysOnlyOriginalWrite() = runTest {
+        val paths = mutableListOf<String>()
+        val sent = Outgoing(messageKey(), "markdown", "你好")
+        val engine = MockEngine { request ->
+            val path = request.url.encodedPath
+            paths.add(path)
+            assertEquals(HttpMethod.Post, request.method)
+            val raw = request.body.toByteArray().decodeToString()
+            val auth = request.headers[HttpHeaders.Authorization]
+            if (path == "/api/v1/auth/refresh") {
+                assertNull(auth)
+                assertEquals(setOf("device_id", "refresh_token"), codec.parseToJsonElement(raw).jsonObject.keys)
+                assertEquals("old-refresh", codec.decodeFromString<Credentials>(raw).refreshToken)
+                respondOk(codec.encodeToString(initial.copy(accessToken = "new-access", refreshToken = "new-refresh")))
+            } else {
+                assertEquals("/api/v1/chat/messages", path)
+                assertEquals(sent, codec.decodeFromString<Outgoing>(raw))
+                if (auth == "Bearer old-access") respond("{}", HttpStatusCode.Unauthorized)
+                else {
+                    assertEquals("Bearer new-access", auth)
+                    respondOk(codec.encodeToString(Message("m", clientMsgId = sent.clientMsgId, seq = 2)))
+                }
+            }
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            assertEquals(2L, api.send(sent).seq)
+            assertEquals(listOf("/api/v1/chat/messages", "/api/v1/auth/refresh", "/api/v1/chat/messages"), paths)
+            assertEquals("new-refresh", storage.session.value?.refreshToken)
+        }
+    }
+
+    @Test fun partnerIntegerFlagsAndMissingPairMatchServer() = runTest {
+        val engine = MockEngine { request ->
+            assertEquals("Bearer old-access", request.headers[HttpHeaders.Authorization])
+            when (request.url.encodedPath) {
+                "/api/v1/couple" -> respond("{}", HttpStatusCode.NotFound)
+                "/api/v1/presence/partner" -> respondOk("""{"user_id":"p","dnd_enabled":1,"is_charging":0,"latitude":null}""")
+                "/api/v1/chat/messages" -> {
+                    assertEquals("94", request.url.parameters["after_seq"])
+                    respondOk("[]")
+                }
+                else -> error("Unexpected path")
+            }
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            assertEquals(Couple(), api.couple())
+            assertEquals(1, api.partner()?.dndEnabled)
+            assertTrue(api.history(94).isEmpty())
+        }
+    }
+}

@@ -1,0 +1,261 @@
+package com.anki.loomi.settings
+
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.anki.loomi.designsystem.*
+import com.anki.loomi.model.*
+import org.koin.compose.viewmodel.koinViewModel
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import kotlin.math.roundToInt
+
+/** 仅路由层依赖 ViewModel。 */
+@Composable
+fun SettingsRoute(back: () -> Unit): Unit {
+    val vm = koinViewModel<SettingsViewModel>()
+    val state by vm.state.collectAsStateWithLifecycle()
+    Notices(vm.effects)
+    SettingsScreen(state, back, vm::accept)
+}
+
+@Composable
+fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
+    val p = s.privacy
+    val member = LocalMember.current
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (it.values.any { granted -> granted }) send(Intent.Share(p.copy(location = true)))
+    }
+    val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (it) send(Intent.Share(p.copy(keepAlive = true)))
+    }
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { send(Intent.Avatar(it)) }
+    }
+    fun share(value: Privacy) = send(Intent.Share(value))
+    var city by rememberSaveable { mutableStateOf<String?>(null) }
+    var nickEdit by remember(s.nickname) { mutableStateOf(s.nickname) }
+    if (p.location && city != null) FluentSheet("共享城市", { city = null }) {
+        FluentInput("城市", city.orEmpty(), Modifier.testTag("city")) { city = it }
+        FluentButton("保存", ButtonStyle.Primary, modifier = Modifier.testTag("city.save")) {
+            share(p.copy(city = city.orEmpty()))
+            city = null
+        }
+    }
+    FluentPage("settings", top = {
+        FluentTopBar("设置", "账号、配对与安全", leading = {
+            IconPill(Icons.AutoMirrored.Rounded.ArrowBack, "返回", "settings.back", onClick = back)
+        }, showAvatar = false)
+    }, master = {
+        item {
+            GlassCard("个人资料", "profile") {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(Modifier.size(52.dp).clip(CircleShape).clickable { avatarPicker.launch(arrayOf("image/*")) }) {
+                        val avatarImg = s.avatarFile ?: LocalMyAvatarFile.current
+                        if (avatarImg != null) LoomiImage(avatarImg, "头像", Modifier.fillMaxSize(), androidx.compose.ui.layout.ContentScale.Crop)
+                        else GradientAvatar(s.nickname.ifBlank { "我" }, 52.dp)
+                    }
+                    Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
+                        FluentInput("昵称", nickEdit, Modifier.testTag("profile.nick")) { nickEdit = it }
+                        if (s.email.isNotBlank()) Muted(s.email)
+                    }
+                    FluentButton("保存", ButtonStyle.Primary, Modifier.testTag("profile.save"),
+                        enabled = nickEdit.isNotBlank() && nickEdit != s.nickname) {
+                        send(Intent.Profile(nickEdit))
+                    }
+                }
+                Muted("点击左侧头像可从相册更换头像")
+            }
+        }
+        item {
+            ThemeCustomizerCard(s.theme) { send(Intent.Style(it)) }
+        }
+    }, detail = {
+        item {
+            GlassCard("隐私权限", "privacy") {
+                PillBadge("SQLCipher AES-256", Tone.Success, icon = Icons.Rounded.Lock)
+                Toggle("共享位置和城市", "location", p.location) {
+                    if (it) permission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION,
+                        Manifest.permission.ACCESS_FINE_LOCATION))
+                    else share(p.copy(location = false, weather = false, fence = false))
+                }
+                if (p.location) {
+                    Action("城市 · " + p.city.ifBlank { "设置" }, "city.open") { city = p.city }
+                    Toggle("天气 · 位置将用于查询天气", "weather", p.weather) { share(p.copy(weather = it)) }
+                    Action("以当前位置设为安全区", "fence.set") { send(Intent.Fence) }
+                    if (p.latitude != null) {
+                        Toggle("安全区状态", "fence", p.fence) { share(p.copy(fence = it)) }
+                        Range("围栏半径 · 米", "radius", p.radius.toFloat(), 100f..2000f) {
+                            share(p.copy(radius = it.roundToInt()))
+                        }
+                    }
+                }
+                Toggle("电量和充电状态", "battery", p.battery) { share(p.copy(battery = it)) }
+                Toggle("勿扰状态", "dnd", p.dnd) { share(p.copy(dnd = it)) }
+                Toggle("后台保持消息连接", "keepAlive", p.keepAlive) {
+                    if (it && Build.VERSION.SDK_INT >= 33) notify.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    else share(p.copy(keepAlive = it))
+                }
+            }
+        }
+        item {
+            GlassCard("多设备管理", "devices") {
+                s.devices.forEach { device ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(device.deviceName + " · " + device.deviceOs, Modifier.weight(1f))
+                        if (device.id == s.sid) PillBadge("本机", Tone.Success)
+                        else FluentButton("下线", ButtonStyle.Danger, Modifier.testTag("kick." + device.id)) { send(Intent.Kick(device.id)) }
+                    }
+                }
+                Actions {
+                    Action("刷新设备", "devices.reload") { send(Intent.Reload) }
+                    Action("退出登录", "logout") { send(Intent.Logout) }
+                }
+            }
+        }
+        item {
+            GlassCard("配对与冷静期", "couple") {
+                if (member.writable) {
+                    Text("解除后进入 24 小时只读冷静期。期满将归档，无法继续访问。")
+                    Actions {
+                        FluentButton(if (s.confirm) "确认解除" else "解除配对", ButtonStyle.Danger, Modifier.testTag("unbind")) { send(Intent.Unbind) }
+                        if (s.confirm) Action("再想想", "dismiss") { send(Intent.Dismiss) }
+                    }
+                } else Action("撤销解除配对", "cancel") { send(Intent.Cancel) }
+            }
+        }
+    })
+}
+
+@Composable
+private fun Toggle(label: String, tag: String, value: Boolean, change: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f))
+        Switch(value, change, Modifier.testTag("privacy.$tag"))
+    }
+}
+
+@Composable
+private fun Range(label: String, tag: String, value: Float, range: ClosedFloatingPointRange<Float>,
+    change: (Float) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Muted(label, Modifier.weight(1f))
+        PillBadge(((value * 100).roundToInt() / 100f).toString().removeSuffix(".0"), Tone.Primary)
+    }
+    FluentSlider(value, range, Modifier.testTag("slider.$tag"), change)
+}
+
+private val THEME_SWATCHES = listOf(
+    "樱玫柔雾" to 0xFFB63E7AL,
+    "微软晴空" to 0xFF0078D4L,
+    "极光薄荷" to 0xFF0F9D8AL,
+    "薰衣草紫" to 0xFF7C3AEDL,
+    "落日珊瑚" to 0xFFE05A47L,
+    "琥珀暖茶" to 0xFFC96A1BL,
+    "莓果酒红" to 0xFF9F1239L,
+    "雾霭青蓝" to 0xFF3B6E8CL,
+)
+
+@Composable
+private fun ThemeCustomizerCard(theme: ThemeConfig, onChange: (ThemeConfig) -> Unit) {
+    val palette = LocalFluentPalette.current
+    val currentHex = remember(theme.primary, palette.primary) {
+        val argb = theme.primary ?: palette.primary.toArgb().toLong()
+        String.format("#%06X", argb and 0xFFFFFFL)
+    }
+    var hexInput by remember(currentHex) { mutableStateOf(currentHex) }
+    val initialHue = remember(theme.primary, palette.primary) {
+        val hsv = FloatArray(3)
+        val c = theme.primary?.toInt() ?: palette.primary.toArgb()
+        android.graphics.Color.colorToHSV(c, hsv)
+        hsv[0]
+    }
+    var hue by remember(initialHue) { mutableStateOf(initialHue) }
+
+    GlassCard("外观与主题色", "theme.card") {
+        FluentSegmentedControl(
+            options = Mode.entries.map { it.label },
+            selected = Mode.entries.indexOf(theme.mode),
+            tags = Mode.entries.map { "theme.mode.${it.name}" },
+        ) { idx -> onChange(theme.copy(mode = Mode.entries[idx])) }
+
+        Muted("精选毛玻璃主题色")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            THEME_SWATCHES.forEach { (label, argb) ->
+                val selected = (theme.primary == null && argb == 0xFFB63E7AL) || theme.primary == argb
+                Column(
+                    Modifier.clickable {
+                        val next = if (argb == 0xFFB63E7AL) theme.copy(preset = Preset.Sakura, primary = null)
+                        else theme.copy(primary = argb)
+                        onChange(next)
+                    },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(
+                        Modifier.size(34.dp).clip(CircleShape)
+                            .background(Color(argb))
+                            .border(if (selected) 2.5.dp else 1.dp, if (selected) palette.textPrimary else Color.White.copy(.65f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (selected) Icon(Icons.Rounded.Check, label, Modifier.size(16.dp), Color.White)
+                    }
+                    Text(label, fontSize = 10.5.sp, color = if (selected) palette.primary else palette.textSecondary)
+                }
+            }
+        }
+
+        Muted("自定义色相")
+        FluentSlider(hue, 0f..360f, Modifier.testTag("theme.hue")) { h ->
+            hue = h
+            val argb = android.graphics.Color.HSVToColor(floatArrayOf(h, 0.66f, 0.72f)).toLong() and 0xFFFFFFFFL
+            onChange(theme.copy(primary = argb))
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FluentInput("#RRGGBB", hexInput, Modifier.weight(1f).testTag("theme.hex")) { hexInput = it }
+            val parsed = remember(hexInput) {
+                runCatching {
+                    val clean = hexInput.trim().removePrefix("#")
+                    if (clean.length == 6) (0xFF000000L or clean.toLong(16)) else null
+                }.getOrNull()
+            }
+            FluentButton("应用", ButtonStyle.Tonal, enabled = parsed != null) {
+                parsed?.let { onChange(theme.copy(primary = it)) }
+            }
+            Action("恢复默认", "theme.reset") {
+                onChange(ThemeConfig(preset = Preset.Sakura, mode = theme.mode, primary = null))
+            }
+        }
+    }
+}
+
+@Preview @Composable
+private fun SettingsPreview() {
+    FluentGlassTheme { SettingsScreen(State(), {}) {} }
+}

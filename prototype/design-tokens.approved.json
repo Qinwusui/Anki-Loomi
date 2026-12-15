@@ -1,0 +1,69 @@
+{
+  "meta": {
+    "schemaVersion": "1.0.0",
+    "appName": "恋屿 / Loomi",
+    "packageId": "com.anki.loomi",
+    "preset": "custom",
+    "activeMode": "light"
+  },
+  "colors": {
+    "light": {
+      "primary": "#B63E7A",
+      "secondary": "#DF9677",
+      "loveAccent": "#913B49",
+      "micaBackdropStart": "#CFBFC5",
+      "micaBackdropEnd": "#E6DBFF",
+      "acrylicSurface": "#F0F0F0",
+      "cardSurface": "#F8FBFF",
+      "textPrimary": "#292E38",
+      "textSecondary": "#5A6475",
+      "borderHighlight": "#FFFFFF",
+      "success": "#057A05",
+      "warning": "#D83B01",
+      "danger": "#C50F1F"
+    },
+    "dark": {
+      "primary": "#EE5899",
+      "secondary": "#514E56",
+      "loveAccent": "#C64E68",
+      "micaBackdropStart": "#1F1221",
+      "micaBackdropEnd": "#17132B",
+      "acrylicSurface": "#1F2636",
+      "cardSurface": "#262E40",
+      "textPrimary": "#F4F6FA",
+      "textSecondary": "#A8B3C7",
+      "borderHighlight": "#FFFFFF",
+      "success": "#54B054",
+      "warning": "#FAA06B",
+      "danger": "#FF6B78"
+    }
+  },
+  "glass": {
+    "blurRadiusDp": 26,
+    "acrylicTintAlpha": 0.54,
+    "micaTintAlpha": 0.82,
+    "borderHighlightAlpha": 0.18,
+    "noiseOpacity": 0.06,
+    "shadowAlpha": 0.11,
+    "legacyFallbackAlphaBoost": 0.22
+  },
+  "shapes": {
+    "cardCornerDp": 15,
+    "bubbleCornerDp": 15,
+    "pillCornerDp": 999,
+    "sheetCornerDp": 23,
+    "inputCornerDp": 16
+  },
+  "spacing": {
+    "densityScale": 0.95,
+    "pagePaddingDp": 19,
+    "cardGapDp": 14,
+    "navBarHeightDp": 61,
+    "navBarFloatingMarginDp": 14
+  },
+  "typography": {
+    "fontScale": 1,
+    "displayWeight": 700,
+    "bodyLineHeightRatio": 1.55
+  }
+}

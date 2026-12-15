@@ -1,0 +1,35 @@
+package com.anki.loomi.datastore
+
+import org.junit.Test
+import org.junit.Assert.*
+import com.anki.loomi.model.*
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.PreferencesSerializer
+import androidx.datastore.core.okio.OkioStorage
+import okio.FileSystem
+import okio.Path.Companion.toOkioPath
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+
+class ThemesTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    @Test fun savesEveryControlAndRestoresAfterStoreReopens() = runTest {
+        val file = folder.root.resolve("ui.preferences_pb")
+        // Windows 上 File.renameTo 无法覆盖现有目标。Okio 使用 NIO 原子替换。
+        fun storage() = OkioStorage(FileSystem.SYSTEM, PreferencesSerializer, producePath = { file.toOkioPath() })
+        val firstJob = SupervisorJob(coroutineContext.job)
+        val first = Themes(PreferenceDataStoreFactory.create(storage(), scope = CoroutineScope(coroutineContext + firstJob)))
+        assertEquals(ThemeConfig(), first.values.first())
+        val custom = ThemeConfig(Preset.Mint, Mode.Dark, 0xFF123456, 0xFFAABBCC, 36f, .44f, 13f, 21f, 1.23f)
+        first.save(custom)
+        firstJob.cancelAndJoin()
+        val second = Themes(PreferenceDataStoreFactory.create(storage(), scope = backgroundScope))
+        assertEquals(custom, second.values.first())
+        second.save(ThemeConfig())
+        assertEquals(ThemeConfig(), second.values.first())
+    }
+}

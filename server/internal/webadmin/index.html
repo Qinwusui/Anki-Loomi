@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN" data-preset="sakura-mist">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>恋屿 / Loomi · 管理台</title><link rel="stylesheet" href="/console.css"><script defer src="/console.js"></script></head>
+<body><main>
+<header><svg viewBox="0 0 56 56" width="48" aria-hidden="true"><defs><linearGradient id="rose" x2="1" y2="1"><stop stop-color="#D9468F"/><stop offset="1" stop-color="#8B5CF6"/></linearGradient></defs><rect width="56" height="56" rx="18" fill="url(#rose)"/><path d="M28 42C-6 22 22 6 28 22C36 6 60 24 28 42ZM12 33Q28 21 44 33" fill="none" stroke="white" stroke-width="3" stroke-linecap="round"/></svg>
+<strong>恋屿 <span>Loomi</span></strong><button id="theme" class="quiet">切换明暗</button><button id="logout" hidden>退出</button></header>
+<p id="notice" role="status"></p>
+<section id="login"><small>LOOMI &nbsp; / &nbsp; 账户中心</small><h1>欢迎回来</h1><p>登录后可查看和管理已登录的设备。</p>
+<form id="signin"><label>邮箱<input type="email" name="email" autocomplete="username" required></label>
+<label>密码<input name="password" type="password" required autocomplete="current-password" minlength="8"></label>
+<button>登录</button></form></section>
+<div id="panel" hidden><small id="role"></small><h1 id="welcome"></h1>
+<section id="health" hidden><h2>服务状态</h2><div id="metrics"></div></section>
+<section><div class="row"><h2 id="scope">我的设备</h2><button class="quiet" id="reload">刷新</button></div><div id="devices"></div></section>
+<section id="providers" hidden><h2>服务配置</h2><p>保存后下次请求生效。密钥留空保留原值，更换 SMTP 主机或账号时请重新填写密码。</p>
+<form id="settings"><div id="fields"></div><button>保存配置</button></form></section>
+</div></main></body></html>

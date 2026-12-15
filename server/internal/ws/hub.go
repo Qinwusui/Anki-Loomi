@@ -1,0 +1,311 @@
+// Package ws multiplexes authenticated devices without holding the hub lock during I/O.
+package ws
+
+import (
+	"com.anki.loomi/server/internal/store"
+	"context"
+	"encoding/json"
+	"errors"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
+)
+
+// Event is a server envelope. The sender and pair always come from storage.
+type Event struct {
+	Type   string `json:"type"`
+	User   string `json:"user_id,omitempty"`
+	Couple string `json:"couple_id,omitempty"`
+	Data   any    `json:"data,omitempty"`
+}
+type Identity struct {
+	User, Device, Session string
+	Expiry                time.Time
+}
+type key struct{ user, device string }
+type peer struct {
+	Identity
+	out    chan Event
+	kick   chan struct{}
+	cancel context.CancelFunc
+}
+type Hub struct {
+	mu      sync.Mutex
+	devices map[key]map[*peer]bool
+	auth    store.Auth
+	pairs   store.Couples
+	closed  bool
+	wg      sync.WaitGroup
+}
+
+func New(auth store.Auth, pairs store.Couples) *Hub {
+	return &Hub{devices: make(map[key]map[*peer]bool), auth: auth, pairs: pairs}
+}
+func (h *Hub) IsOnline(uid string) bool {
+	if uid == "" {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for k, set := range h.devices {
+		if k.user == uid && len(set) > 0 {
+			return true
+		}
+	}
+	return false
+}
+func (h *Hub) add(p *peer) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	k := key{p.User, p.Device}
+	if h.devices[k] == nil {
+		h.devices[k] = map[*peer]bool{}
+	}
+	h.devices[k][p] = true
+	h.wg.Add(1)
+	return true
+}
+func (h *Hub) remove(p *peer) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	k := key{p.User, p.Device}
+	delete(h.devices[k], p)
+	if len(h.devices[k]) == 0 {
+		delete(h.devices, k)
+	}
+	h.wg.Done()
+}
+
+// Close cancels hijacked connections which http.Server.Shutdown does not manage.
+func (h *Hub) Close() {
+	h.mu.Lock()
+	h.closed = true
+	for _, set := range h.devices {
+		for p := range set {
+			p.cancel()
+		}
+	}
+	h.mu.Unlock()
+	h.wg.Wait()
+}
+func (h *Hub) Count() int { h.mu.Lock(); defer h.mu.Unlock(); return len(h.devices) }
+
+// Kick can invalidate either a single session or all sessions after reset.
+func (h *Hub) Kick(sid, user string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, set := range h.devices {
+		for p := range set {
+			if p.Session == sid || p.User == user {
+				select {
+				case p.kick <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}
+}
+func (p *peer) enqueue(e Event) {
+	select {
+	case p.out <- e:
+	default:
+		p.cancel()
+	}
+}
+
+// Publish isolates delivery by both recipients determined at commit time.
+func (h *Hub) Publish(pair store.Pair, from, kind string, data any) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for k, set := range h.devices {
+		if k.user == pair.A || k.user == pair.B {
+			for p := range set {
+				p.enqueue(Event{kind, from, pair.ID, data})
+			}
+		}
+	}
+}
+func write(ctx context.Context, c *websocket.Conn, e Event) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return wsjson.Write(ctx, c, e)
+}
+func (h *Hub) valid(ctx context.Context, p *peer) bool {
+	_, e := h.auth.Authenticate(ctx, p.User, p.Session, p.Device)
+	return e == nil
+}
+
+// Serve registers before replay to close the gap between history and live delivery.
+func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, who Identity, last int64) {
+	c, e := websocket.Accept(w, r, nil)
+	if e != nil {
+		return
+	}
+	defer c.CloseNow()
+	c.SetReadLimit(65536)
+	ctx, cancel := context.WithDeadline(r.Context(), who.Expiry)
+	defer cancel()
+	p := &peer{who, make(chan Event, 64), make(chan struct{}, 1), cancel}
+	if !h.add(p) {
+		return
+	}
+	defer h.remove(p)
+	if !h.valid(ctx, p) {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer cancel()
+		defer func() {
+			if recover() != nil {
+				slog.Error("socket reader stopped")
+			}
+		}()
+		h.read(ctx, c, p)
+	}()
+	defer func() { cancel(); <-done }()
+	var cid string
+	for {
+		var page store.Rows
+		e = h.pairs.Within(ctx, p.User, false, func(g store.Group) error {
+			if cid != "" && cid != g.Pair.ID {
+				return store.Forbidden
+			}
+			cid = g.Pair.ID
+			var err error
+			page, err = g.Chat.History(ctx, last)
+			return err
+		})
+		if errors.Is(e, store.Forbidden) {
+			break
+		}
+		if e != nil {
+			return
+		}
+		for _, row := range page {
+			select {
+			case <-p.kick:
+				writeKick(ctx, c)
+				return
+			default:
+			}
+			if e = write(ctx, c, Event{"chat.message", row["sender_id"].(string), cid, row}); e != nil {
+				return
+			}
+			last = row["seq"].(int64)
+		}
+		if len(page) < 100 {
+			break
+		}
+	}
+	t := time.NewTicker(25 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-p.kick:
+			writeKick(ctx, c)
+			return
+		case ev := <-p.out:
+			if !h.valid(ctx, p) {
+				writeKick(ctx, c)
+				return
+			}
+			if ev.Type == "chat.message" && ev.Couple == cid {
+				if row, ok := ev.Data.(store.Row); ok && row["seq"].(int64) <= last {
+					continue
+				}
+			}
+			if e = write(ctx, c, ev); e != nil {
+				return
+			}
+		case <-t.C:
+			if !h.valid(ctx, p) {
+				writeKick(ctx, c)
+				return
+			}
+			ping, stop := context.WithTimeout(ctx, 8*time.Second)
+			e = c.Ping(ping)
+			stop()
+			if e != nil {
+				return
+			}
+		}
+	}
+}
+func writeKick(ctx context.Context, c *websocket.Conn) {
+	if e := write(ctx, c, Event{Type: "session.kick"}); e != nil && ctx.Err() == nil {
+		slog.Debug("kick delivery closed")
+	}
+}
+func (h *Hub) read(ctx context.Context, c *websocket.Conn, p *peer) {
+	for {
+		var in struct {
+			Type string          `json:"type"`
+			Data json.RawMessage `json:"data"`
+		}
+		if e := wsjson.Read(ctx, c, &in); e != nil {
+			return
+		}
+		if !h.valid(ctx, p) {
+			return
+		}
+		if in.Type == "ping" {
+			p.enqueue(Event{Type: "pong"})
+			continue
+		}
+		var pair store.Pair
+		var data any
+		fresh := true
+		e := h.pairs.Within(ctx, p.User, true, func(g store.Group) error {
+			pair = g.Pair
+			switch in.Type {
+			case "chat.message":
+				var m store.Message
+				if json.Unmarshal(in.Data, &m) != nil {
+					return store.Bad
+				}
+				var err error
+				data, fresh, err = g.Chat.Send(ctx, m)
+				return err
+			case "presence.status":
+				var v store.Presence
+				if json.Unmarshal(in.Data, &v) != nil {
+					return store.Bad
+				}
+				var err error
+				data, err = g.Social.Presence(ctx, &v)
+				return err
+			case "chat.urgent", "chat.focus", "chat.typing", "ldr.nudge", "watch.sync", "webrtc.signal":
+				data = in.Data
+				return nil
+			default:
+				return store.Bad
+			}
+		})
+		if e != nil {
+			reason := "invalid_request"
+			if errors.Is(e, store.Cooling) {
+				reason = "cooling_off"
+			} else if errors.Is(e, store.Forbidden) {
+				reason = "forbidden"
+			}
+			p.enqueue(Event{Type: "error", Data: reason})
+			continue
+		}
+		if fresh {
+			h.Publish(pair, p.User, in.Type, data)
+		}
+		if in.Type == "chat.message" {
+			p.enqueue(Event{"chat.ack", p.User, pair.ID, data})
+		}
+	}
+}

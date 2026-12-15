@@ -13,6 +13,11 @@ keystore.properties
 *.p12
 *.pem
 *.key
+secrets.properties
+*.secret
+*.p8
+*.cer
+*.crt
 include/secrets.h
 
 # 操作系统与通用编辑器临时文件
@@ -51,10 +56,24 @@ deploymentTargetDropDown.xml
 render.experimental.xml
 google-services.json
 *.hprof
+*.mapping
+*.prof
 
-# Go
+# Go & SQLite 运行时产物
 *.test
 *.out
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+server/data/
+server/bin/
+server/loomi-server
+server/loomi-server.exe
+deploy/data/
+deploy/bin/
+deploy/backups/
 
 # Python
 __pycache__/

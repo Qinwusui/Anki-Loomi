@@ -1,0 +1,216 @@
+// Package sqlite implements serialized WAL transactions on one connection.
+package sqlite
+
+import (
+	"com.anki.loomi/server/internal/config"
+	"com.anki.loomi/server/internal/crypto"
+	"com.anki.loomi/server/internal/store"
+	"context"
+	"database/sql"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/google/uuid"
+	"modernc.org/sqlite"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+//go:embed 001.sql
+var schema string
+
+//go:embed 002.sql
+var migration002 string
+
+//go:embed 003.sql
+var migration003 string
+
+//go:embed 004.sql
+var migration004 string
+
+type DB struct {
+	db       *sql.DB
+	now      func() time.Time
+	key      []byte
+	defaults config.Settings
+}
+
+// Open applies the initial migration once, including on concurrent startup.
+func Open(ctx context.Context, path string, c config.Config) (*DB, error) {
+	abs, e := filepath.Abs(path)
+	if e != nil {
+		return nil, e
+	}
+	u := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(abs), "/")}
+	db, e := sql.Open("sqlite", u.String()+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_txlock=immediate")
+	if e != nil {
+		return nil, e
+	}
+	db.SetMaxOpenConns(1)
+	d := &DB{db, time.Now, c.Master, c.Defaults}
+	e = d.tx(ctx, func(t *sql.Tx) error {
+		var v int
+		if err := t.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
+			return err
+		}
+		if v == 0 {
+			if err := exec(ctx, t, schema); err != nil {
+				return err
+			}
+			v = 1
+		}
+		if v == 1 {
+			if err := exec(ctx, t, migration002); err != nil {
+				return err
+			}
+			v = 2
+		}
+		if v == 2 {
+			if err := exec(ctx, t, migration003); err != nil {
+				return err
+			}
+			v = 3
+		}
+		if v == 3 {
+			if err := exec(ctx, t, migration004); err != nil {
+				return err
+			}
+			v = 4
+		}
+		if v != 4 {
+			return errors.New("unsupported database version")
+		}
+		return nil
+	})
+	if e != nil {
+		return nil, errors.Join(e, db.Close())
+	}
+	return d, nil
+}
+func (d *DB) Close() error                   { return d.db.Close() }
+func (d *DB) Ping(ctx context.Context) error { return d.db.PingContext(ctx) }
+
+// Backup takes a consistent snapshot including committed WAL frames.
+func (d *DB) Backup(ctx context.Context, path string) error {
+	_, e := d.db.ExecContext(ctx, "VACUUM INTO ?", path)
+	return e
+}
+func id() string { return uuid.NewString() }
+func (d *DB) tx(ctx context.Context, fn func(*sql.Tx) error) error {
+	t, e := d.db.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer t.Rollback()
+	if e = fn(t); e == nil {
+		return t.Commit()
+	}
+	var se *sqlite.Error
+	if errors.Is(e, sql.ErrNoRows) {
+		return store.Missing
+	}
+	if errors.As(e, &se) && se.Code()&255 == 19 {
+		return store.Conflict
+	}
+	return fmt.Errorf("transaction: %w", e)
+}
+func exec(ctx context.Context, t *sql.Tx, q string, a ...any) error {
+	_, e := t.ExecContext(ctx, q, a...)
+	return e
+}
+func change(ctx context.Context, t *sql.Tx, q string, a ...any) error {
+	r, e := t.ExecContext(ctx, q, a...)
+	if e != nil {
+		return e
+	}
+	n, e := r.RowsAffected()
+	if e == nil && n == 0 {
+		return store.Missing
+	}
+	return e
+}
+
+type queryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+// list only projects explicitly selected columns, preserving integer cents and sequences.
+func list(ctx context.Context, t queryer, q string, args ...any) (store.Rows, error) {
+	r, e := t.QueryContext(ctx, q, args...)
+	if e != nil {
+		return nil, e
+	}
+	defer r.Close()
+	cols, e := r.Columns()
+	if e != nil {
+		return nil, e
+	}
+	out := store.Rows{}
+	vals := make([]any, len(cols))
+	ptr := make([]any, len(cols))
+	for i := range vals {
+		ptr[i] = &vals[i]
+	}
+	for r.Next() {
+		if e = r.Scan(ptr...); e != nil {
+			return nil, e
+		}
+		row := store.Row{}
+		for i, k := range cols {
+			v := vals[i]
+			switch k {
+			case "fuzzy_distance_only", "is_charging", "dnd_enabled", "done", "active", "pinned":
+				v = v == int64(1)
+			}
+			row[k] = v
+		}
+		out = append(out, row)
+	}
+	return out, r.Err()
+}
+func one(rows store.Rows, e error) (store.Row, error) {
+	if e != nil {
+		return nil, e
+	}
+	if len(rows) == 0 {
+		return nil, store.Missing
+	}
+	return rows[0], nil
+}
+
+// Load reads a fresh snapshot for every provider request.
+func (d *DB) Load(ctx context.Context) (config.Settings, error) {
+	var data []byte
+	var s config.Settings
+	e := d.db.QueryRowContext(ctx, "SELECT cipher_value FROM app_settings WHERE key='providers'").Scan(&data)
+	if errors.Is(e, sql.ErrNoRows) {
+		return d.defaults, nil
+	}
+	if e != nil {
+		return s, e
+	}
+	raw, e := crypto.Open(d.key, "providers", data)
+	if e != nil {
+		return s, e
+	}
+	e = json.Unmarshal(raw, &s)
+	return s, e
+}
+func (d *DB) Save(ctx context.Context, s config.Settings) error {
+	if !s.Valid() {
+		return store.Bad
+	}
+	raw, e := json.Marshal(s)
+	if e != nil {
+		return e
+	}
+	data, e := crypto.Seal(d.key, "providers", raw)
+	if e != nil {
+		return e
+	}
+	_, e = d.db.ExecContext(ctx, "INSERT OR REPLACE INTO app_settings VALUES('providers',?,?)", data, d.now().Unix())
+	return e
+}

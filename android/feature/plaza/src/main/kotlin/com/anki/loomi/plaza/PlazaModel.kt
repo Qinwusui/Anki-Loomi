@@ -1,0 +1,492 @@
+package com.anki.loomi.plaza
+
+import android.app.Application
+import android.net.Uri
+import androidx.compose.runtime.Immutable
+import com.anki.loomi.model.*
+import com.anki.loomi.network.Api
+import com.anki.loomi.sync.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import java.io.File
+import java.util.UUID
+
+enum class PlazaTab(val label: String) { Feed("说说"), Albums("相册"), Guestbook("留言板") }
+enum class FeedFilter(val label: String) { All("全部"), Partner("仅看TA"), Photos("有图") }
+
+@Immutable
+data class DraftPhoto(
+    val localId: String,
+    val sourceUri: Uri?,
+    val localFile: File,
+    val mediaId: String? = null,
+    val uploading: Boolean = true,
+    val failed: Boolean = false,
+)
+
+@Immutable
+data class Thread(val post: Post, val replies: List<Reaction>)
+
+@Immutable
+data class State(
+    val tab: PlazaTab = PlazaTab.Feed,
+    val filter: FeedFilter = FeedFilter.All,
+    val monthFilter: String = "",
+    val title: String = "",
+    val location: String = "",
+    val draft: String = "",
+    val draftMood: String = "",
+    val draftWeather: String = "",
+    val editingPostId: String? = null,
+    val draftPhotos: List<DraftPhoto> = emptyList(),
+    val reply: String = "",
+    val replyPhotos: List<DraftPhoto> = emptyList(),
+    val parent: String = "",
+    val target: String = "",
+    val threads: List<Thread> = emptyList(),
+    val albums: List<PlazaAlbum> = emptyList(),
+    val albumPhotos: Map<String, List<PlazaAlbumPhoto>> = emptyMap(),
+    val selectedAlbumId: String? = null,
+    val guestbook: List<GuestbookEntry> = emptyList(),
+    val media: Map<String, File> = emptyMap(),
+    val uploadingCover: Boolean = false,
+    val uploadingAlbumPhotos: Int = 0,
+)
+
+sealed interface Intent {
+    data class SelectTab(val tab: PlazaTab) : Intent
+    data class SelectFilter(val filter: FeedFilter) : Intent
+    data class SelectMonth(val month: String) : Intent
+    data class DraftTitle(val value: String) : Intent
+    data class DraftLocation(val value: String) : Intent
+    data class DraftMood(val value: String) : Intent
+    data class DraftWeather(val value: String) : Intent
+    data class Draft(val value: String) : Intent
+    data class AttachImages(val uris: List<Uri>) : Intent
+    data class RetryDraftPhoto(val localId: String) : Intent
+    data class RemoveDraftPhoto(val localId: String) : Intent
+    data class StartEditPost(val post: Post) : Intent
+    data object CancelEdit : Intent
+    data class TogglePinPost(val post: Post) : Intent
+    data class Reply(val value: String) : Intent
+    data class AttachReplyImages(val uris: List<Uri>) : Intent
+    data class RetryReplyPhoto(val localId: String) : Intent
+    data class RemoveReplyPhoto(val localId: String) : Intent
+    data class Target(val post: String, val parent: String) : Intent
+    data class React(val post: String, val parent: String, val emoji: String = "") : Intent
+    data class DeletePost(val id: String) : Intent
+    data object Publish : Intent
+    data class UpdateSpaceCover(val uri: Uri) : Intent
+    data class UpdateSpaceBio(val bio: String) : Intent
+    data class CreateAlbum(val name: String, val description: String) : Intent
+    data class DeleteAlbum(val id: String) : Intent
+    data class OpenAlbum(val id: String?) : Intent
+    data class AddAlbumPhotos(val albumId: String, val uris: List<Uri>) : Intent
+    data class DeleteAlbumPhoto(val albumId: String, val photoId: String) : Intent
+    data class PostGuestbook(val content: String) : Intent
+    data class ReplyGuestbook(val id: String, val reply: String) : Intent
+    data class DeleteGuestbook(val id: String) : Intent
+    data object Reload : Intent
+}
+
+/** Plaza 的单向状态入口（情侣 QQ 空间）。 */
+class PlazaViewModel(
+    private val api: Api,
+    private val sync: Sync,
+    private val context: Application,
+    private val io: CoroutineDispatcher,
+) : ScreenModel<State, Intent>(State()) {
+    private var loading: Job? = null
+    private val cache = File(context.cacheDir, "plaza-media")
+    private val prefetching = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val mdMediaRegex = Regex("loomi://media/([a-zA-Z0-9_-]+)")
+
+    init {
+        reload()
+        perform {
+            api.events.filter { it.type == "plaza.event" || it.type == "couple.meta" }.collect {
+                if (it.type == "couple.meta") sync.refresh()
+                reload()
+            }
+        }
+    }
+
+    private fun prefetchIds(ids: Iterable<String>) {
+        ids.forEach { id ->
+            if (id.isBlank() || state.value.media.containsKey(id) || !prefetching.add(id)) return@forEach
+            perform {
+                try {
+                    val file = api.cachedMedia(id, cache)
+                    reduce { copy(media = media + (id to file)) }
+                } catch (_: Exception) {
+                } finally {
+                    prefetching.remove(id)
+                }
+            }
+        }
+    }
+
+    private fun render(posts: List<Post>, rows: List<Reaction>) {
+        val grouped = rows.groupBy { it.postId }
+        reduce { copy(threads = posts.map { Thread(it, grouped[it.id].orEmpty()) }) }
+        val ids = buildSet {
+            val coverId = sync.member.value.pair.spaceCoverMediaId
+            if (coverId.isNotBlank()) add(coverId)
+            posts.forEach { post ->
+                decodeMediaIds(post.mediaIdsJson).forEach(::add)
+                mdMediaRegex.findAll(post.contentMd).forEach { add(it.groupValues[1]) }
+            }
+            rows.forEach { r ->
+                mdMediaRegex.findAll(r.content).forEach { add(it.groupValues[1]) }
+            }
+        }
+        prefetchIds(ids)
+    }
+
+    private fun reload() {
+        loading?.cancel()
+        loading = perform {
+            val key = sync.member.value.key
+            val archive = sync.archive()
+            render(archive.posts(key).orEmpty(), archive.reactions(key).orEmpty())
+            val postsDeferred = async { api.posts() }
+            val albumsDeferred = async { runCatching { api.albums() }.getOrDefault(emptyList()) }
+            val guestbookDeferred = async { runCatching { api.guestbook() }.getOrDefault(emptyList()) }
+
+            val posts = postsDeferred.await()
+            val replies = posts.chunked(4).flatMap { batch ->
+                batch.map { async { api.reactions(it.id) } }.awaitAll().flatten()
+            }
+            archive.savePosts(key, posts)
+            archive.saveReactions(key, replies)
+            render(posts, replies)
+
+            val albums = albumsDeferred.await()
+            val guestbook = guestbookDeferred.await()
+            reduce { copy(albums = albums, guestbook = guestbook) }
+            prefetchIds(albums.mapNotNull { it.coverMediaId.takeIf(String::isNotBlank) })
+
+            state.value.selectedAlbumId?.let { aid ->
+                val photos = runCatching { api.albumPhotos(aid) }.getOrNull()
+                if (photos != null) {
+                    reduce { copy(albumPhotos = albumPhotos + (aid to photos)) }
+                    prefetchIds(photos.map { it.mediaId })
+                }
+            }
+        }
+    }
+
+    private fun uploadDraftPhoto(photo: DraftPhoto) {
+        perform {
+            try {
+                val uploaded = api.upload(photo.localFile)
+                val cached = withContext(io) {
+                    cache.mkdirs()
+                    File(cache, "${uploaded.id}.bin").also { dst -> photo.localFile.copyTo(dst, overwrite = true) }
+                }
+                reduce {
+                    copy(
+                        media = media + (uploaded.id to cached),
+                        draftPhotos = draftPhotos.map {
+                            if (it.localId == photo.localId) it.copy(mediaId = uploaded.id, uploading = false, failed = false)
+                            else it
+                        },
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reduce {
+                    copy(draftPhotos = draftPhotos.map {
+                        if (it.localId == photo.localId) it.copy(uploading = false, failed = true) else it
+                    })
+                }
+                emit((e as? RequestFailure)?.reason ?: "图片上传失败，请点击缩略图重试")
+            }
+        }
+    }
+
+    private fun uploadReplyPhoto(photo: DraftPhoto) {
+        perform {
+            try {
+                val uploaded = api.upload(photo.localFile)
+                val cached = withContext(io) {
+                    cache.mkdirs()
+                    File(cache, "${uploaded.id}.bin").also { dst -> photo.localFile.copyTo(dst, overwrite = true) }
+                }
+                reduce {
+                    copy(
+                        media = media + (uploaded.id to cached),
+                        replyPhotos = replyPhotos.map {
+                            if (it.localId == photo.localId) it.copy(mediaId = uploaded.id, uploading = false, failed = false)
+                            else it
+                        },
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reduce {
+                    copy(replyPhotos = replyPhotos.map {
+                        if (it.localId == photo.localId) it.copy(uploading = false, failed = true) else it
+                    })
+                }
+                emit((e as? RequestFailure)?.reason ?: "回复图片上传失败，请点击重试")
+            }
+        }
+    }
+
+    override fun accept(intent: Intent) {
+        when (intent) {
+            is Intent.SelectTab -> reduce { copy(tab = intent.tab) }
+            is Intent.SelectFilter -> reduce { copy(filter = intent.filter) }
+            is Intent.SelectMonth -> reduce { copy(monthFilter = intent.month) }
+            is Intent.DraftTitle -> reduce { copy(title = intent.value) }
+            is Intent.DraftLocation -> reduce { copy(location = intent.value) }
+            is Intent.DraftMood -> reduce { copy(draftMood = if (draftMood == intent.value) "" else intent.value) }
+            is Intent.DraftWeather -> reduce { copy(draftWeather = intent.value) }
+            is Intent.Draft -> reduce { copy(draft = intent.value) }
+            is Intent.RemoveDraftPhoto -> reduce { copy(draftPhotos = draftPhotos.filterNot { it.localId == intent.localId }) }
+            is Intent.RetryDraftPhoto -> {
+                val target = state.value.draftPhotos.firstOrNull { it.localId == intent.localId } ?: return
+                reduce {
+                    copy(draftPhotos = draftPhotos.map {
+                        if (it.localId == intent.localId) it.copy(uploading = true, failed = false) else it
+                    })
+                }
+                uploadDraftPhoto(target)
+            }
+            is Intent.AttachImages -> {
+                if (intent.uris.isEmpty()) return
+                val room = (9 - state.value.draftPhotos.size).coerceAtLeast(0)
+                val picked = intent.uris.take(room)
+                if (picked.isEmpty()) {
+                    emit("最多可添加 9 张照片")
+                    return
+                }
+                perform {
+                    picked.forEach { uri ->
+                        val file = withContext(io) { prepareImageForUpload(context, uri) }
+                        val item = DraftPhoto(localId = UUID.randomUUID().toString(), sourceUri = uri, localFile = file, uploading = true)
+                        reduce { copy(draftPhotos = draftPhotos + item) }
+                        uploadDraftPhoto(item)
+                    }
+                }
+            }
+            is Intent.StartEditPost -> {
+                val ids = decodeMediaIds(intent.post.mediaIdsJson)
+                val existingPhotos = ids.mapNotNull { mid ->
+                    state.value.media[mid]?.let { file ->
+                        DraftPhoto(localId = mid, sourceUri = null, localFile = file, mediaId = mid, uploading = false, failed = false)
+                    }
+                }
+                reduce {
+                    copy(
+                        editingPostId = intent.post.id,
+                        title = intent.post.title,
+                        location = intent.post.locationName,
+                        draft = intent.post.contentMd,
+                        draftMood = intent.post.mood,
+                        draftWeather = intent.post.weather,
+                        draftPhotos = existingPhotos,
+                    )
+                }
+            }
+            Intent.CancelEdit -> reduce {
+                copy(editingPostId = null, title = "", location = "", draft = "", draftMood = "", draftWeather = "", draftPhotos = emptyList())
+            }
+            is Intent.TogglePinPost -> perform {
+                api.updatePost(intent.post.id, PostInput(pinned = intent.post.pinned != 1))
+                reload()
+            }
+            is Intent.Reply -> reduce { copy(reply = intent.value) }
+            is Intent.RemoveReplyPhoto -> reduce { copy(replyPhotos = replyPhotos.filterNot { it.localId == intent.localId }) }
+            is Intent.RetryReplyPhoto -> {
+                val target = state.value.replyPhotos.firstOrNull { it.localId == intent.localId } ?: return
+                reduce {
+                    copy(replyPhotos = replyPhotos.map {
+                        if (it.localId == intent.localId) it.copy(uploading = true, failed = false) else it
+                    })
+                }
+                uploadReplyPhoto(target)
+            }
+            is Intent.AttachReplyImages -> {
+                if (intent.uris.isEmpty()) return
+                val room = (4 - state.value.replyPhotos.size).coerceAtLeast(0)
+                val picked = intent.uris.take(room)
+                if (picked.isEmpty()) {
+                    emit("单条回复最多附加 4 张图片")
+                    return
+                }
+                perform {
+                    picked.forEach { uri ->
+                        val file = withContext(io) { prepareImageForUpload(context, uri) }
+                        val item = DraftPhoto(localId = UUID.randomUUID().toString(), sourceUri = uri, localFile = file, uploading = true)
+                        reduce { copy(replyPhotos = replyPhotos + item) }
+                        uploadReplyPhoto(item)
+                    }
+                }
+            }
+            is Intent.Target -> reduce { copy(target = intent.post, parent = intent.parent, reply = "", replyPhotos = emptyList()) }
+            Intent.Publish -> perform {
+                val s = state.value
+                if (s.draftPhotos.any { it.uploading }) {
+                    emit("图片正在上传，请稍候…")
+                    return@perform
+                }
+                val failedCount = s.draftPhotos.count { it.failed || it.mediaId.isNullOrBlank() }
+                if (failedCount > 0) {
+                    emit("有 $failedCount 张图片上传失败，请点击重试或移除")
+                    return@perform
+                }
+                val mediaIds = s.draftPhotos.mapNotNull { it.mediaId }
+                val input = PostInput(
+                    title = s.title.trim(),
+                    contentMd = s.draft,
+                    mediaIds = mediaIds,
+                    locationName = s.location.trim(),
+                    mood = s.draftMood.trim(),
+                    weather = s.draftWeather.trim(),
+                )
+                if (s.editingPostId != null) {
+                    api.updatePost(s.editingPostId, input)
+                } else {
+                    api.post(input)
+                }
+                reduce {
+                    copy(
+                        editingPostId = null, title = "", location = "", draft = "",
+                        draftMood = "", draftWeather = "", draftPhotos = emptyList(),
+                    )
+                }
+                reload()
+            }
+            is Intent.DeletePost -> perform {
+                api.deletePost(intent.id)
+                reload()
+            }
+            is Intent.React -> perform {
+                val value = if (intent.emoji.isNotEmpty()) {
+                    ReactionInput(intent.parent, "emoji", intent.emoji)
+                } else {
+                    val s = state.value
+                    if (s.replyPhotos.any { it.uploading }) {
+                        emit("图片正在上传，请稍候…")
+                        return@perform
+                    }
+                    if (s.replyPhotos.any { it.failed || it.mediaId.isNullOrBlank() }) {
+                        emit("有图片上传失败，请重试或移除")
+                        return@perform
+                    }
+                    val imgsMd = s.replyPhotos.mapNotNull { it.mediaId }.joinToString("\n") { "![照片](loomi://media/$it)" }
+                    val combined = listOf(s.reply.trim(), imgsMd).filter { it.isNotBlank() }.joinToString("\n")
+                    if (combined.isBlank()) return@perform
+                    ReactionInput(intent.parent, "reply", content = combined)
+                }
+                api.react(intent.post, value)
+                reduce { copy(reply = "", replyPhotos = emptyList(), target = "", parent = "") }
+                reload()
+            }
+            is Intent.UpdateSpaceCover -> perform {
+                reduce { copy(uploadingCover = true) }
+                val file = withContext(io) { prepareImageForUpload(context, intent.uri) }
+                try {
+                    val m = api.upload(file)
+                    val cached = withContext(io) {
+                        cache.mkdirs()
+                        File(cache, "${m.id}.bin").also { dst -> file.copyTo(dst, overwrite = true) }
+                    }
+                    reduce { copy(media = media + (m.id to cached)) }
+                    api.updateSpace(SpaceMetaInput(m.id, sync.member.value.pair.spaceBio))
+                    sync.refresh()
+                } finally {
+                    file.delete()
+                    reduce { copy(uploadingCover = false) }
+                }
+            }
+            is Intent.UpdateSpaceBio -> perform {
+                api.updateSpace(SpaceMetaInput(sync.member.value.pair.spaceCoverMediaId, intent.bio.trim()))
+                sync.refresh()
+            }
+            is Intent.CreateAlbum -> perform {
+                if (intent.name.isBlank()) return@perform
+                val album = api.createAlbum(PlazaAlbumInput(intent.name.trim(), intent.description.trim()))
+                reduce { copy(albums = listOf(album) + albums, selectedAlbumId = album.id) }
+            }
+            is Intent.DeleteAlbum -> perform {
+                api.deleteAlbum(intent.id)
+                reduce {
+                    copy(
+                        albums = albums.filterNot { it.id == intent.id },
+                        selectedAlbumId = if (selectedAlbumId == intent.id) null else selectedAlbumId,
+                    )
+                }
+            }
+            is Intent.OpenAlbum -> {
+                reduce { copy(selectedAlbumId = intent.id) }
+                val aid = intent.id ?: return
+                perform {
+                    val photos = api.albumPhotos(aid)
+                    reduce { copy(albumPhotos = albumPhotos + (aid to photos)) }
+                    prefetchIds(photos.map { it.mediaId })
+                }
+            }
+            is Intent.AddAlbumPhotos -> {
+                if (intent.uris.isEmpty()) return
+                perform {
+                    reduce { copy(uploadingAlbumPhotos = uploadingAlbumPhotos + intent.uris.size) }
+                    try {
+                        for (uri in intent.uris) {
+                            val file = withContext(io) { prepareImageForUpload(context, uri) }
+                            try {
+                                val uploaded = api.upload(file)
+                                val cached = withContext(io) {
+                                    cache.mkdirs()
+                                    File(cache, "${uploaded.id}.bin").also { dst -> file.copyTo(dst, overwrite = true) }
+                                }
+                                reduce { copy(media = media + (uploaded.id to cached)) }
+                                api.addAlbumPhoto(intent.albumId, PlazaAlbumPhotoInput(uploaded.id))
+                            } finally {
+                                file.delete()
+                            }
+                        }
+                        val photos = api.albumPhotos(intent.albumId)
+                        val albums = api.albums()
+                        reduce { copy(albumPhotos = albumPhotos + (intent.albumId to photos), albums = albums) }
+                    } finally {
+                        reduce { copy(uploadingAlbumPhotos = (uploadingAlbumPhotos - intent.uris.size).coerceAtLeast(0)) }
+                    }
+                }
+            }
+            is Intent.DeleteAlbumPhoto -> perform {
+                api.deleteAlbumPhoto(intent.albumId, intent.photoId)
+                val photos = api.albumPhotos(intent.albumId)
+                val albums = api.albums()
+                reduce { copy(albumPhotos = albumPhotos + (intent.albumId to photos), albums = albums) }
+            }
+            is Intent.PostGuestbook -> perform {
+                if (intent.content.isBlank()) return@perform
+                api.postGuestbook(GuestbookInput(intent.content.trim()))
+                val entries = api.guestbook()
+                reduce { copy(guestbook = entries) }
+            }
+            is Intent.ReplyGuestbook -> perform {
+                if (intent.reply.isBlank()) return@perform
+                api.replyGuestbook(intent.id, GuestbookReplyInput(intent.reply.trim()))
+                val entries = api.guestbook()
+                reduce { copy(guestbook = entries) }
+            }
+            is Intent.DeleteGuestbook -> perform {
+                api.deleteGuestbook(intent.id)
+                val entries = api.guestbook()
+                reduce { copy(guestbook = entries) }
+            }
+            Intent.Reload -> reload()
+        }
+    }
+}
+
+internal fun decodeMediaIds(json: String): List<String> {
+    if (json.isBlank() || json == "null") return emptyList()
+    return runCatching { codec.decodeFromString<List<String>>(json) }.getOrDefault(emptyList())
+}

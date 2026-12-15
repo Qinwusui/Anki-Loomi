@@ -34,7 +34,7 @@ services:
       - /opt/loomi/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
-    mem_limit: 64m
+    mem_limit: 128m
 volumes:
   caddy_data:
   caddy_config:

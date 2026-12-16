@@ -44,9 +44,10 @@ import java.time.ZoneId
 private fun display(seconds: Long): String =
     Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault()).toLocalDateTime().toString().replace("T", " ")
 
-/** 仅路由层依赖 ViewModel。 */
+/** 仅路由层依赖 ViewModel，直接进入聊天由宿主的 [onOpenChat] 处理。 */
 @Composable
 fun HomeRoute(
+    onOpenChat: () -> Unit,
     dailyTargetId: String? = null,
     dailyTargetTick: Int = 0,
     onDailyTargetConsumed: () -> Unit = {},
@@ -57,6 +58,7 @@ fun HomeRoute(
     Notices(vm.effects)
     HomeScreen(
         s = state,
+        onOpenChat = onOpenChat,
         dailyTargetId = dailyTargetId,
         dailyTargetTick = dailyTargetTick,
         onDailyTargetConsumed = onDailyTargetConsumed,
@@ -70,10 +72,11 @@ private enum class Panel(val title: String) {
     Safety("安全守护"), Wish("添加见面愿望"), Meeting("约定下次见面"), Map("共同足迹交互地图")
 }
 
-/** 手机顺序与原型一致，宽屏把地图与见面计划放在第二栏。 */
+/** 手机和平板均从伴侣卡通过 [onOpenChat] 进入聊天，宽屏把地图与见面计划放在第二栏。 */
 @Composable
 fun HomeScreen(
     s: State,
+    onOpenChat: () -> Unit,
     dailyTargetId: String? = null,
     dailyTargetTick: Int = 0,
     onDailyTargetConsumed: () -> Unit = {},
@@ -115,7 +118,7 @@ fun HomeScreen(
             IconPill(Icons.Rounded.Refresh, "刷新", "home.refresh") { send(Intent.Refresh) }
         }
     }, listState = listState, master = {
-        item { Partner(s, write, send) }
+        item { Partner(s, write, onOpenChat, send) }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 GlassCard("", "home.days", Modifier.weight(1f)) {
@@ -433,9 +436,9 @@ private fun HomeDatePicker(
     }
 }
 
-/** 动画只响应主动点击，重组不会重复发送想念。 */
+/** [write] 只控制发送操作，只读时仍可通过 [onOpenChat] 查看聊天记录。 */
 @Composable
-private fun Partner(s: State, write: Boolean, send: (Intent) -> Unit) {
+private fun Partner(s: State, write: Boolean, onOpenChat: () -> Unit, send: (Intent) -> Unit) {
     val p = s.partner
     val member = LocalMember.current
     val openSettings = LocalOpenSettings.current
@@ -451,12 +454,30 @@ private fun Partner(s: State, write: Boolean, send: (Intent) -> Unit) {
                 Heading("${member.partnerName} · ${cityLabel(p)}")
                 Muted(weatherLabel(p))
             }
-            if (write) FluentButton("想你", ButtonStyle.Love, Modifier.testTag("nudge")
-                .graphicsLayer { scaleX = pulse.value; scaleY = pulse.value }, Icons.Rounded.Favorite) {
-                send(Intent.Nudge)
-                scope.launch {
-                    pulse.snapTo(1.08f)
-                    pulse.animateTo(1f, spring(dampingRatio = .34f))
+            // 以较宽的按钮为准，系统字号变化时两枚胶囊保持对齐。
+            Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (write) {
+                    GlassSurface(
+                        modifier = Modifier.graphicsLayer { scaleX = pulse.value; scaleY = pulse.value },
+                        pill = true,
+                    ) {
+                        FluentButton(
+                            "想你", ButtonStyle.Tonal, Modifier.fillMaxWidth().testTag("nudge"),
+                            icon = Icons.Rounded.Favorite,
+                        ) {
+                            send(Intent.Nudge)
+                            scope.launch {
+                                pulse.snapTo(1.08f)
+                                pulse.animateTo(1f, spring(dampingRatio = .34f))
+                            }
+                        }
+                    }
+                }
+                GlassSurface(pill = true) {
+                    FluentButton(
+                        "聊天", ButtonStyle.Tonal, Modifier.fillMaxWidth().testTag("home.chat"),
+                        icon = Icons.Rounded.ChatBubble, onClick = onOpenChat,
+                    )
                 }
             }
         }
@@ -488,5 +509,5 @@ private fun Partner(s: State, write: Boolean, send: (Intent) -> Unit) {
 
 @Preview @Composable
 private fun HomePreview() {
-    FluentGlassTheme { HomeScreen(State()) {} }
+    FluentGlassTheme { HomeScreen(State(), onOpenChat = {}) {} }
 }

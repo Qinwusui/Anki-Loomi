@@ -57,14 +57,39 @@ class MyViewModelTest {
         verify(api, never()).cycle("s")
     }
 
+    @Test fun consentAndPreviewAreScopedToTheActiveRevision() = withPage {
+        val initial = CycleBook(revision = 3)
+        val grant = defaultCycleScope(model.state.value.today).copy(fields = listOf(CycleField.Note))
+        val input = ShareCycle("me", "pair", 3, true, grant)
+        val view = PartnerCycle(authorized = true, fields = grant.fields)
+        `when`(api.cycle("s")).thenReturn(initial)
+        `when`(api.partnerCycle("s")).thenReturn(PartnerCycle())
+        `when`(api.previewCycle(input, "s")).thenReturn(view)
+        model.open(privateUser, "s", member)
+        runCurrent()
+        model.accept(MyIntent.Preview(grant, 3))
+        runCurrent()
+        assertEquals(view, model.state.value.preview)
+        assertEquals(initial, model.state.value.book)
+        model.accept(MyIntent.ClearPreview)
+        assertNull(model.state.value.preview)
+        model.accept(MyIntent.Share(true, grant, revision = 3))
+        model.accept(MyIntent.Share(true, grant, notesConfirmed = true, revision = 2))
+        runCurrent()
+        verify(api, never()).shareCycle(input, "s")
+        verify(api, never()).shareCycle(input.copy(notesConfirmed = true), "s")
+        assertEquals(initial, model.state.value.book)
+    }
+
     @Test fun failedConsentResponseDoesNotClaimPrivacy() = withPage {
         `when`(api.cycle("s")).thenReturn(CycleBook()).thenAnswer { throw IOException() }
             .thenReturn(CycleBook(revision = 1, sharing = true))
         `when`(api.partnerCycle("s")).thenReturn(PartnerCycle())
-        `when`(api.shareCycle(ShareCycle("me", "pair", 0, true), "s")).thenAnswer { throw IOException() }
+        val scope = defaultCycleScope(model.state.value.today)
+        `when`(api.shareCycle(ShareCycle("me", "pair", 0, true, scope), "s")).thenAnswer { throw IOException() }
         model.open(privateUser, "s", member)
         runCurrent()
-        model.accept(MyIntent.Share(true))
+        model.accept(MyIntent.Share(true, scope, revision = 0))
         runCurrent()
         assertTrue(model.state.value.sharingUnknown)
         model.accept(MyIntent.Refresh)

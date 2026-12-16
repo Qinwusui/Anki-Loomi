@@ -41,7 +41,7 @@ data class CycleDay(
  * 本人读取的记录及授权状态。
  * @property revision 服务端版本号，首次记录前为 0。
  * @property periods 实际经期。
- * @property days 每日记录，仅本人可见。
+ * @property days 每日记录原件，服务端另按授权生成只读视图。
  * @property paused 是否暂停推算。
  * @property sharing 是否已授权当前伴侣查看日期。
  */
@@ -52,6 +52,7 @@ data class CycleBook(
     val days: List<CycleDay> = emptyList(),
     val paused: Boolean = false,
     val sharing: Boolean = false,
+    val scope: CycleScope? = null,
 )
 
 /**
@@ -84,6 +85,8 @@ data class ShareCycle(
     @SerialName("couple_id") val coupleId: String,
     val revision: Long,
     val enabled: Boolean,
+    val scope: CycleScope? = null,
+    @SerialName("notes_confirmed") val notesConfirmed: Boolean = false,
 )
 
 /**
@@ -97,6 +100,14 @@ data class PartnerCycle(
     val authorized: Boolean = false,
     val periods: List<CyclePeriod> = emptyList(),
     @SerialName("prediction_allowed") val predictionAllowed: Boolean = false,
+    val fields: List<CycleField> = emptyList(),
+    val days: List<CycleDay> = emptyList(),
+    val expected: CyclePeriod? = null,
+    val ovulation: CyclePeriod? = null,
+    val fertile: CyclePeriod? = null,
+    @SerialName("clipped_start") val clippedStart: Boolean = false,
+    @SerialName("visible_from") val visibleFrom: String = "",
+    @SerialName("visible_through") val visibleThrough: String = "",
 )
 
 /** 当地日期闭区间，包含首日 [start] 与末日 [end]。 */

@@ -113,6 +113,7 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
                     method = verb
                     bearerAuth(token)
                     if (path == "presence" || path.startsWith("presence/")) header("X-Loomi-Location", "2")
+                    if (path == "cycle" || path.startsWith("cycle/")) header("X-Loomi-Cycle", "2")
                     if (body != null) {
                         contentType(ContentType.Application.Json)
                         setBody(body)
@@ -156,6 +157,9 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         call("cycle", codec.encodeToString(value), HttpMethod.Put, sessionId)
     suspend fun shareCycle(value: ShareCycle, sessionId: String): CycleBook =
         call("cycle/share", codec.encodeToString(value), HttpMethod.Put, sessionId)
+    /** 与伴侣读取走同一字段过滤逻辑，预览不写入授权。 */
+    suspend fun previewCycle(value: ShareCycle, sessionId: String): PartnerCycle =
+        call("cycle/share/preview", codec.encodeToString(value), HttpMethod.Put, sessionId)
     suspend fun partnerCycle(sessionId: String): PartnerCycle = call("cycle/partner", expectedSessionId = sessionId)
     suspend fun invite(date: String): Couple = call("couple/invite", codec.encodeToString(PairInput(loveStartDate = date)))
     suspend fun join(code: String): Couple = call("couple/join", codec.encodeToString(PairInput(inviteCode = code)))

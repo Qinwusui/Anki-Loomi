@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 
 	"com.anki.loomi/server/internal/crypto"
@@ -30,9 +31,17 @@ func (d *DB) activeCyclePair(ctx context.Context, t *sql.Tx, uid string) (store.
 }
 
 // grantAAD prevents moving a grant to another account or reusing an older
-// grant after revocation. The authenticated plaintext is the exact couple ID.
+// grant after revocation, even when only the field selection changes.
 func grantAAD(uid string, revision int64) string {
 	return fmt.Sprintf("cycle.grant:%s:%d", uid, revision)
+}
+
+// cycleGrant replaces the legacy raw pair ID only on an explicit scope save.
+// Old binaries compare the entire plaintext to a pair ID and fail closed.
+type cycleGrant struct {
+	Version  int              `json:"version"`
+	CoupleID string           `json:"couple_id"`
+	Scope    store.CycleScope `json:"scope"`
 }
 
 // readCycle executes inside the membership transaction. A partner must pass
@@ -53,11 +62,25 @@ func (d *DB) readCycle(ctx context.Context, t *sql.Tx, uid string, p store.Pair,
 		return book, fmt.Errorf("read cycle: %w", err)
 	}
 	if grant != nil && p.ID != "" {
-		cid, err := crypto.Open(d.key, grantAAD(uid, book.Revision), grant)
+		raw, err := crypto.Open(d.key, grantAAD(uid, book.Revision), grant)
 		if err != nil {
 			return book, fmt.Errorf("open grant: %w", err)
 		}
-		book.Sharing = string(cid) == p.ID
+		if string(raw) == p.ID {
+			book.Sharing = true
+		} else if len(raw) > 0 && raw[0] == '{' {
+			var saved cycleGrant
+			if err := json.Unmarshal(raw, &saved); err != nil {
+				return book, fmt.Errorf("decode cycle grant: %w", err)
+			}
+			if saved.Version != 2 || !saved.Scope.Valid() {
+				return book, store.Bad
+			}
+			if saved.CoupleID == p.ID {
+				book.Sharing = true
+				book.Scope = &saved.Scope
+			}
+		}
 	}
 	if (partner && !book.Sharing) || encrypted == nil {
 		return book, nil
@@ -86,10 +109,10 @@ func (d *DB) Cycle(ctx context.Context, uid string) (store.CycleBook, error) {
 	return book, err
 }
 
-// PartnerCycle derives the other user from active membership only.
-func (d *DB) PartnerCycle(ctx context.Context, uid string) (store.PartnerCycle, error) {
-	view := store.PartnerCycle{Periods: []store.CyclePeriod{}}
-	err := d.tx(ctx, func(t *sql.Tx) error {
+// withPartnerCycle derives the owner only from current membership. Project
+// within the transaction to avoid authorizing after a concurrent revocation.
+func (d *DB) withPartnerCycle(ctx context.Context, uid string, project func(store.CycleBook)) error {
+	return d.tx(ctx, func(t *sql.Tx) error {
 		p, err := d.activeCyclePair(ctx, t, uid)
 		if err != nil || p.PartnerID == "" {
 			return err
@@ -107,22 +130,56 @@ func (d *DB) PartnerCycle(ctx context.Context, uid string) (store.PartnerCycle, 
 		if err != nil || !book.Sharing {
 			return err
 		}
-		view = store.PartnerCycle{Authorized: true, Periods: book.Periods, PredictionAllowed: !book.Paused}
+		project(book)
 		return nil
+	})
+}
+
+// PartnerCycle returns dates only for the legacy grant format.
+func (d *DB) PartnerCycle(ctx context.Context, uid string) (store.PartnerCycle, error) {
+	view := store.PartnerCycle{Periods: []store.CyclePeriod{}}
+	err := d.withPartnerCycle(ctx, uid, func(book store.CycleBook) {
+		if book.Scope == nil {
+			view = store.PartnerCycle{Authorized: true, Periods: book.Periods, PredictionAllowed: !book.Paused}
+		}
 	})
 	return view, err
 }
 
-// SaveCycle replaces all private entries without altering the consent decision.
+// SharedCycle projects only fields granted to the authenticated partner.
+func (d *DB) SharedCycle(ctx context.Context, uid string) (store.SharedCycle, error) {
+	view := store.CycleBook{}.Project(d.now())
+	err := d.withPartnerCycle(ctx, uid, func(book store.CycleBook) {
+		view = book.Project(d.now())
+	})
+	return view, err
+}
+
+// SaveCycle protects owners using clients unaware of shared daily fields.
 func (d *DB) SaveCycle(ctx context.Context, uid string, revision int64, data store.CycleData) (store.CycleBook, store.Pair, error) {
+	return d.SaveCycleData(ctx, uid, revision, data, false)
+}
+
+// SaveCycleData replaces all private entries without altering the consent decision.
+func (d *DB) SaveCycleData(ctx context.Context, uid string, revision int64, data store.CycleData, scoped bool) (store.CycleBook, store.Pair, error) {
 	if err := data.Normalize(d.now()); err != nil {
 		return store.CycleBook{}, store.Pair{}, err
 	}
 	return d.changeCycle(ctx, uid, revision, func(book *store.CycleBook, p store.Pair) (bool, error) {
-		// Never reveal a private-only edit through notification timing.
-		notify := book.Sharing && (book.Paused != data.Paused || !slices.Equal(book.Periods, data.Periods))
+		if !scoped && book.Scope != nil {
+			return false, store.Conflict
+		}
+		before := *book
 		book.CycleData = data
-		return notify, nil
+		if !book.Sharing {
+			return false, nil
+		}
+		if book.Scope == nil {
+			// Legacy viewers consume the pause flag and full periods directly.
+			return before.Paused != data.Paused || !slices.Equal(before.Periods, data.Periods), nil
+		}
+		now := d.now()
+		return !reflect.DeepEqual(before.Project(now), book.Project(now)), nil
 	})
 }
 
@@ -132,10 +189,60 @@ func (d *DB) ShareCycle(ctx context.Context, uid, coupleID string, revision int6
 		if p.ID == "" || p.ID != coupleID {
 			return false, store.Conflict
 		}
+		if enabled && book.Scope != nil {
+			return false, store.Conflict
+		}
 		notify := book.Sharing != enabled
 		book.Sharing = enabled
+		book.Scope = nil
 		return notify, nil
 	})
+}
+
+// ShareCycleScope verifies the current grant and confirmation inside the CAS.
+func (d *DB) ShareCycleScope(ctx context.Context, uid, coupleID string, revision int64, scope store.CycleScope, notesConfirmed bool) (store.CycleBook, store.Pair, error) {
+	return d.changeCycle(ctx, uid, revision, func(book *store.CycleBook, p store.Pair) (bool, error) {
+		if p.ID == "" || p.ID != coupleID {
+			return false, store.Conflict
+		}
+		if err := scope.ValidateChange(book.EffectiveScope(), d.now(), notesConfirmed); err != nil {
+			return false, err
+		}
+		changed := !reflect.DeepEqual(book.Scope, &scope)
+		book.Sharing = true
+		book.Scope = &scope
+		return changed, nil
+	})
+}
+
+// PreviewCycle is owner-only. It neither writes a grant nor publishes events.
+func (d *DB) PreviewCycle(ctx context.Context, uid, coupleID string, revision int64, scope store.CycleScope) (store.SharedCycle, error) {
+	var view store.SharedCycle
+	err := d.tx(ctx, func(t *sql.Tx) error {
+		p, err := d.activeCyclePair(ctx, t, uid)
+		if err != nil {
+			return err
+		}
+		if p.ID == "" || p.ID != coupleID {
+			return store.Conflict
+		}
+		book, err := d.readCycle(ctx, t, uid, p, false)
+		if err != nil {
+			return err
+		}
+		if book.Revision != revision {
+			return store.Conflict
+		}
+		now := d.now()
+		if err := scope.ValidateChange(book.EffectiveScope(), now, true); err != nil {
+			return err
+		}
+		book.Sharing = true
+		book.Scope = &scope
+		view = book.Project(now)
+		return nil
+	})
+	return view, err
 }
 
 // changeCycle serializes authorization, compare-and-swap and encryption under
@@ -170,7 +277,14 @@ func (d *DB) changeCycle(ctx context.Context, uid string, revision int64, apply 
 		}
 		var grant []byte
 		if book.Sharing {
-			grant, err = crypto.Seal(d.key, grantAAD(uid, book.Revision), []byte(p.ID))
+			consent := []byte(p.ID)
+			if book.Scope != nil {
+				consent, err = json.Marshal(cycleGrant{Version: 2, CoupleID: p.ID, Scope: *book.Scope})
+				if err != nil {
+					return fmt.Errorf("encode cycle grant: %w", err)
+				}
+			}
+			grant, err = crypto.Seal(d.key, grantAAD(uid, book.Revision), consent)
 			if err != nil {
 				return fmt.Errorf("seal grant: %w", err)
 			}

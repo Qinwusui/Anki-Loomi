@@ -41,6 +41,8 @@ import com.anki.loomi.designsystem.IconPill
 import com.anki.loomi.designsystem.LocalFluentPalette
 import com.anki.loomi.designsystem.Muted
 import com.anki.loomi.model.CycleBook
+import com.anki.loomi.model.CycleField
+import com.anki.loomi.model.PartnerCycle
 import com.anki.loomi.model.CyclePeriod
 import com.anki.loomi.model.CycleStats
 import com.anki.loomi.model.DayRange
@@ -105,39 +107,51 @@ private fun monthMarks(month: YearMonth, today: LocalDate, book: CycleBook, stat
 @Composable
 internal fun CycleCalendar(
     book: CycleBook, stats: CycleStats, today: LocalDate, selected: LocalDate, partner: Boolean,
-    select: (LocalDate) -> Unit, actions: @Composable () -> Unit,
+    select: (LocalDate) -> Unit, sharedView: PartnerCycle? = null, actions: @Composable () -> Unit,
 ): Unit {
     val p = LocalFluentPalette.current
     val month = YearMonth.from(selected)
-    val marks = remember(month, today, book, stats) { monthMarks(month, today, book, stats) }
-    val period = remember(selected, book, today) { book.periodAt(selected, today) }
+    // 实际记录受授权地日界约束，今日高亮仍按查看者的本地日期。
+    val through = remember(sharedView?.visibleThrough, today, book.periods) {
+        sharedView?.visibleThrough?.takeIf { it.isNotEmpty() }?.let(LocalDate::parse)
+            ?: maxOf(today, book.periods.lastOrNull()?.end?.takeIf { it.isNotEmpty() }?.let(LocalDate::parse) ?: today)
+    }
+    val marks = remember(month, through, book, stats) { monthMarks(month, through, book, stats) }
+    val period = remember(selected, book, through) { book.periodAt(selected, through) }
     GlassCard(if (partner) "伴侣的日历 · 只读" else "我的日历", "cycle.calendar") {
-        stats.expected?.let {
+        if (partner) stats.expected?.let {
             val label = if (it.end < today) "已过预计开始范围" else "下次月经可能开始于"
             CycleText("$label ${it.label()}")
         }
         CalendarGrid(selected, today, select, marks)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Legend("经期", p.loveAccent, "period")
+            if (!partner || sharedView?.fields?.contains(CycleField.Period) == true)
+                Legend("经期", p.loveAccent, "period")
             if (stats.expected != null) Legend("预计开始", p.primary, "expected")
-            if (!partner) {
-                if (stats.fertile != null) Legend("预计易孕期", p.success, "fertile")
-                if (stats.ovulation != null) Legend("预计排卵期", p.secondary, "ovulation")
-                Legend("有记录", p.warning, "logged")
-            }
+            if (stats.fertile != null) Legend("预计易孕期", p.success, "fertile")
+            if (stats.ovulation != null) Legend("预计排卵期", p.secondary, "ovulation")
+            if (!partner || book.days.isNotEmpty()) Legend("有记录", p.warning, "logged")
         }
         Muted("点下划线看解释 · 点日期查看详情")
         val summary = marks.days[selected]?.labels().orEmpty()
         Heading(selected.displayDate() + if (selected == today) " · 今天" else "")
         if (summary.isNotEmpty()) CycleText(summary)
+        if (!partner && (stats.ovulation != null || stats.fertile != null)) {
+            CycleText("日期推算无法确认排卵，也不能用于避孕。")
+        }
         if (period != null) {
             val first = LocalDate.parse(period.start)
             val day = ChronoUnit.DAYS.between(first, selected) + 1
             val end = if (period.end.isBlank()) "仍在进行" else LocalDate.parse(period.end).displayDate() + "结束"
             val duration = if (partner) "" else "第 $day 天 · "
-            Muted("$duration${first.displayDate()}开始，$end")
+            val clipped = sharedView?.clippedStart == true && period == book.periods.firstOrNull()
+            Muted(if (clipped) "从${first.displayDate()}起可见，$end" else "$duration${first.displayDate()}开始，$end")
         } else if (summary.isEmpty()) {
-            Muted(if (selected > today) "这一天还没到" else "当天没有记录")
+            Muted(when {
+                partner -> "当天没有可见内容"
+                selected > today -> "这一天还没到"
+                else -> "当天没有记录"
+            })
         }
         actions()
     }

@@ -136,11 +136,44 @@ fun PillBadge(text: String, tone: Tone, modifier: Modifier = Modifier,
     }
 }
 
+/** 只在显式启用的页面及其弹层中让文字按钮使用毛玻璃胶囊。 */
+private val LocalGlassButtons = staticCompositionLocalOf { false }
+
+/** [content] 内的 FluentButton 和 Action 共享胶囊外观，离开页面后恢复原有风格。 */
+@Composable
+fun GlassPillButtons(content: @Composable () -> Unit): Unit {
+    CompositionLocalProvider(LocalGlassButtons provides true, content = content)
+}
+
 /** 通用渐变与弱强调按钮。 */
 @Composable
 fun FluentButton(label: String, style: ButtonStyle, modifier: Modifier = Modifier,
     icon: ImageVector? = null, enabled: Boolean = true, onClick: () -> Unit): Unit {
     val p = LocalFluentPalette.current
+    if (LocalGlassButtons.current) {
+        val accent = when (style) {
+            ButtonStyle.Danger -> p.danger
+            ButtonStyle.Love -> p.loveAccent
+            ButtonStyle.Primary, ButtonStyle.Tonal, ButtonStyle.Ghost -> p.primary
+        }
+        val strength = when (style) {
+            ButtonStyle.Primary, ButtonStyle.Love -> .24f
+            ButtonStyle.Tonal, ButtonStyle.Danger -> .13f
+            ButtonStyle.Ghost -> .05f
+        }
+        val overlay = remember(accent, enabled, strength) { SolidColor(accent.copy(if (enabled) strength else .04f)) }
+        // 点击区域与语义同属外层，背景跟随实际尺寸。禁用时只改变颜色，避免裁剪层随状态切换。
+        Box(
+            modifier = modifier
+                .clip(CircleShape)
+                .clickable(enabled, role = Role.Button, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            GlassSurface(Modifier.matchParentSize(), pill = true, overlay = overlay) {}
+            ButtonLabel(label, icon, if (enabled) accent else p.textSecondary.copy(.58f))
+        }
+        return
+    }
     val fill = when (style) {
         ButtonStyle.Primary -> Brush.linearGradient(listOf(p.primary, p.secondary))
         ButtonStyle.Love -> Brush.linearGradient(listOf(p.loveAccent, Color(0xFFFF7A9F)))
@@ -153,9 +186,14 @@ fun FluentButton(label: String, style: ButtonStyle, modifier: Modifier = Modifie
         ButtonStyle.Ghost -> p.textPrimary
         ButtonStyle.Primary, ButtonStyle.Love, ButtonStyle.Danger -> Color.White
     }
-    Row(modifier.alpha(if (enabled) 1f else .48f).clip(CircleShape).background(fill)
-        .clickable(enabled, role = Role.Button, onClick = onClick)
-        .heightIn(min = 36.dp).padding(horizontal = 12.dp, vertical = 7.dp),
+    ButtonLabel(label, icon, ink, modifier.alpha(if (enabled) 1f else .48f).clip(CircleShape).background(fill)
+        .clickable(enabled, role = Role.Button, onClick = onClick))
+}
+
+/** 两种按钮沿用相同的图标、文字、最小高度与内边距。 */
+@Composable
+private fun ButtonLabel(label: String, icon: ImageVector?, ink: Color, modifier: Modifier = Modifier) {
+    Row(modifier.heightIn(min = 36.dp).padding(horizontal = 12.dp, vertical = 7.dp),
         Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
         if (icon != null) Icon(icon, null, Modifier.size(16.dp), tint = ink)
         Text(label, color = ink, fontSize = 12.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)

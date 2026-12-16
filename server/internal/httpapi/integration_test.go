@@ -64,6 +64,12 @@ func (s *suite) request(method, path, token string, data any, status int) obj {
 
 func (s *suite) requestVersion(method, path, token string, data any, status int, locationVersion string) obj {
 	s.t.Helper()
+	return s.requestWithProtocol(method, path, token, data, status, "X-Loomi-Location", locationVersion)
+}
+
+// requestWithProtocol allows each API to negotiate its own compatibility header.
+func (s *suite) requestWithProtocol(method, path, token string, data any, status int, header, version string) obj {
+	s.t.Helper()
 	var b bytes.Buffer
 	mime := "application/json"
 	if file, ok := data.([]byte); ok {
@@ -83,8 +89,8 @@ func (s *suite) requestVersion(method, path, token string, data any, status int,
 		r.Header.Set("Authorization", "Bearer "+token)
 	}
 	r.Header.Set("Content-Type", mime)
-	if locationVersion != "" {
-		r.Header.Set("X-Loomi-Location", locationVersion)
+	if version != "" {
+		r.Header.Set(header, version)
 	}
 	resp, e := s.server.Client().Do(r)
 	check(s.t, e)

@@ -61,6 +61,42 @@ class TransportTest {
         }
     }
 
+    @Test fun cyclePreviewIsSeparateFromConsentAndUsesScopedContract() = runTest {
+        val scope = CycleScope(listOf(CycleField.Note, CycleField.Pain), CycleHistory.Last3, "", 480)
+        val signed = ShareCycle("u", "pair", 8, true, scope)
+        val paths = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            assertEquals("2", request.headers["X-Loomi-Cycle"])
+            val path = request.url.encodedPath.removePrefix("/api/v1/")
+            paths.add(path)
+            val json = """{"authorized":true,"periods":[],"fields":["pain","note"],"days":[{"date":"2026-02-28","pain":0,"note":"示例"}],"visible_from":"2026-02-01","clipped_start":false}"""
+            when (path) {
+                "cycle/share/preview" -> {
+                    assertEquals(HttpMethod.Put, request.method)
+                    val data = codec.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+                    assertFalse(data.containsKey("notes_confirmed"))
+                    assertEquals("", data.getValue("scope").jsonObject.getValue("start").jsonPrimitive.content)
+                    respondOk(json)
+                }
+                "cycle/share" -> {
+                    assertTrue(codec.parseToJsonElement(request.body.toByteArray().decodeToString())
+                        .jsonObject.getValue("notes_confirmed").jsonPrimitive.boolean)
+                    respondOk(codec.encodeToString(CycleBook(revision = 9, sharing = true, scope = scope)))
+                }
+                "cycle/partner" -> respondOk(json)
+                else -> error("unexpected endpoint")
+            }
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            val preview = api.previewCycle(signed, "s")
+            assertEquals(listOf("cycle/share/preview"), paths)
+            assertEquals(0, preview.days.single().pain)
+            assertEquals(scope, api.shareCycle(signed.copy(notesConfirmed = true), "s").scope)
+            assertEquals(preview, api.partnerCycle("s"))
+        }
+    }
+
     @Test fun basemapRequiresAuthenticatedRequestToLoomi() = runTest {
         val engine = MockEngine { request ->
             assertEquals(HttpMethod.Get, request.method)

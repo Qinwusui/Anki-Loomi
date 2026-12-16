@@ -13,7 +13,7 @@ type CyclePeriod struct {
 	End   string `json:"end"`
 }
 
-// CycleDay is owner-only. Spotting is independent of period ranges.
+// CycleDay is the private record. Never serialize it directly for a partner.
 type CycleDay struct {
 	Date     string   `json:"date"`
 	Flow     string   `json:"flow"`
@@ -37,9 +37,11 @@ type CycleBook struct {
 	CycleData
 	Revision int64 `json:"revision"`
 	Sharing  bool  `json:"sharing"`
+	// Scope is nil for legacy pair-only grants and when sharing is off.
+	Scope *CycleScope `json:"scope,omitempty"`
 }
 
-// PartnerCycle deliberately has no daily fields or owner metadata.
+// PartnerCycle is the original date-only contract for pre-scope clients.
 type PartnerCycle struct {
 	Authorized        bool          `json:"authorized"`
 	Periods           []CyclePeriod `json:"periods"`

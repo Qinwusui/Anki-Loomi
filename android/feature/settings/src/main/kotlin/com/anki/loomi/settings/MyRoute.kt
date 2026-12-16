@@ -22,6 +22,9 @@ data class MyState(
     val loading: Boolean = true,
     val busy: Boolean = false,
     val sharingUnknown: Boolean = false,
+    val preview: PartnerCycle? = null,
+    val previewing: Boolean = false,
+    val previewError: String = "",
     val error: String = "",
     val reminderDays: Int = 0,
     val today: LocalDate = LocalDate.now(),
@@ -30,7 +33,14 @@ data class MyState(
 sealed interface MyIntent {
     data object Refresh : MyIntent
     data class Save(val book: CycleBook) : MyIntent
-    data class Share(val enabled: Boolean) : MyIntent
+    data class Share(
+        val enabled: Boolean,
+        val scope: CycleScope? = null,
+        val notesConfirmed: Boolean = false,
+        val revision: Long? = null,
+    ) : MyIntent
+    data class Preview(val scope: CycleScope, val revision: Long? = null) : MyIntent
+    data object ClearPreview : MyIntent
     data class Reminder(val days: Int) : MyIntent
 }
 
@@ -67,6 +77,7 @@ internal class MyViewModel(
     private var loading: Job? = null
     private var writing: Job? = null
     private var partnerLoad: Job? = null
+    private var previewJob: Job? = null
 
     /** 更换身份或返回页面后重新读取，未配对也允许访问个人数据。 */
     fun open(user: User, sessionId: String, member: Membership): Unit {
@@ -115,6 +126,7 @@ internal class MyViewModel(
 
     /** 系统弹窗与短暂切后台不销毁本人的编辑草稿，伴侣授权必须重新验证。 */
     fun pause(): Unit {
+        clearPreview()
         listeners?.cancel()
         loading?.cancel()
         partnerLoad?.cancel()
@@ -171,7 +183,41 @@ internal class MyViewModel(
         }
     }
 
+    /** 草稿变动、退出预览和切换账号时，旧请求即使迟到也不能恢复旧范围。 */
+    private fun clearPreview() {
+        previewJob?.cancel()
+        previewJob = null
+        reduce { copy(preview = null, previewing = false, previewError = "") }
+    }
+
+    private fun preview(owner: Owner, book: CycleBook, intent: MyIntent.Preview) {
+        clearPreview()
+        if (intent.revision != book.revision || owner.pair.isEmpty() || !sync.member.value.writable ||
+            sync.member.value.pair.id != owner.pair) {
+            reduce { copy(previewError = "记录或配对已更新，请重新打开共享范围") }
+            return
+        }
+        reduce { copy(previewing = true) }
+        previewJob = launch {
+            try {
+                val draft = ShareCycle(owner.id, owner.pair, book.revision, true, intent.scope)
+                val view = api.previewCycle(draft, owner.sessionId)
+                ensureActive()
+                if (current !== owner) return@launch
+                if (!view.authorized || state.value.book?.revision != book.revision ||
+                    sync.member.value.pair.id != owner.pair || !sync.member.value.writable) {
+                    reduce { copy(previewing = false, previewError = "共享范围已变化，请重新预览") }
+                } else reduce { copy(preview = view, previewing = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (current === owner) reduce { copy(previewing = false, previewError = "预览失败，请联网重试") }
+            }
+        }
+    }
+
     override fun accept(intent: MyIntent): Unit {
+        if (intent == MyIntent.ClearPreview) return clearPreview()
         val owner = current ?: return
         if (state.value.busy) return
         if (intent == MyIntent.Refresh) {
@@ -182,6 +228,19 @@ internal class MyViewModel(
         }
         if (!owner.female) return
         val before = state.value.book ?: return
+        if (intent is MyIntent.Preview) return preview(owner, before, intent)
+        if (intent is MyIntent.Share && intent.enabled) {
+            if (intent.scope == null || intent.scope.fields.isEmpty() || intent.revision != before.revision) {
+                emit("共享范围已过期，请重新核对")
+                loadOwner(owner)
+                return
+            }
+            if (!intent.notesConfirmed && intent.scope.needsNoteConfirmation(before.scope, state.value.today)) {
+                emit("请单独确认私人备注的共享范围")
+                return
+            }
+        }
+        clearPreview()
         loading?.cancel()
         reduce { copy(busy = true, error = "") }
         writing = launch {
@@ -197,13 +256,14 @@ internal class MyViewModel(
                     is MyIntent.Share -> {
                         if (owner.pair.isEmpty() || !sync.member.value.writable ||
                             owner.pair != sync.member.value.pair.id) throw RequestFailure(403, "当前不可共享")
-                        api.shareCycle(ShareCycle(owner.id, owner.pair, before.revision, intent.enabled), owner.sessionId)
+                        api.shareCycle(ShareCycle(owner.id, owner.pair, before.revision, intent.enabled,
+                            intent.scope.takeIf { intent.enabled }, intent.notesConfirmed), owner.sessionId)
                     }
                     is MyIntent.Reminder -> {
                         alerts.set(owner.id, owner.sessionId, intent.days)
                         before
                     }
-                    MyIntent.Refresh -> return@launch
+                    MyIntent.Refresh, MyIntent.ClearPreview, is MyIntent.Preview -> return@launch
                 }
                 ensureActive()
                 if (current !== owner) return@launch

@@ -43,4 +43,56 @@ class ChatQuestionQuoteTest {
         assertEquals("q1", bubble.quoteQuestion?.id)
         assertEquals("想你了", bubble.quoteQuestion?.answers?.last()?.content)
     }
+
+    @Test fun pendingPostAndTransactionSnapshotsSurviveTimeline() {
+        val post = Outgoing(
+            "01941234-0000-7000-8000-000000000101", "quote", "好呀",
+            quotePostId = "p1", quotePostAuthorId = "ta", quotePostTitle = "周末计划",
+            quotePostExcerpt = "一起去看海", quotePostMediaId = "media-1",
+        )
+        val tx = Outgoing(
+            "01941234-0000-7000-8000-000000000102", "quote", "记下了",
+            quoteTxId = "t1", quoteTxType = "expense", quoteTxCategory = "餐饮",
+            quoteTxAmountCents = 1234, quoteTxCurrency = "CNY", quoteTxAccountName = "零花钱",
+            quoteTxOperatorId = "ta", quoteTxNote = "火锅", quoteTxOccurredAt = 1797385000,
+            quoteTxReceiptMediaId = "receipt-1",
+        )
+        val items = buildChatItems(
+            emptyList(),
+            listOf(Pending(post, false, 1797336000L), Pending(tx, false, 1797336001L)),
+            "me", "", zone, today,
+        ).filterIsInstance<BubbleItem>()
+        val postBubble = items.first { it.contentMd == "好呀" }
+        assertEquals("p1", postBubble.quotePost?.id)
+        assertEquals("周末计划", postBubble.quotePost?.title)
+        assertEquals("media-1", postBubble.quotePost?.mediaId)
+        val txBubble = items.first { it.contentMd == "记下了" }
+        assertEquals("t1", txBubble.quoteTx?.id)
+        assertEquals(1234L, txBubble.quoteTx?.amountCents)
+        assertEquals("receipt-1", txBubble.quoteTx?.receiptMediaId)
+    }
+
+    @Test fun persistedPostAndTransactionQuotesSurviveTimelineRebuild() {
+        val postRow = Message(
+            id = "m1", senderId = "ta", clientMsgId = "c1", seq = 1, msgType = "quote",
+            contentMd = "好呀", createdAt = 1797336000L,
+            quotePostId = "p1", quotePostAuthorId = "ta", quotePostTitle = "周末计划",
+            quotePostExcerpt = "一起去看海", quotePostMediaId = "media-1",
+        )
+        val txRow = Message(
+            id = "m2", senderId = "me", clientMsgId = "c2", seq = 2, msgType = "quote",
+            contentMd = "记下了", createdAt = 1797336001L,
+            quoteTxId = "t1", quoteTxType = "income", quoteTxCategory = "工资",
+            quoteTxAmountCents = 5000, quoteTxCurrency = "CNY", quoteTxAccountName = "储蓄",
+            quoteTxOperatorId = "me", quoteTxNote = "本月", quoteTxOccurredAt = 1797385000,
+            quoteTxReceiptMediaId = "receipt-1",
+        )
+        val items = buildChatItems(listOf(postRow, txRow), emptyList(), "me", "", zone, today)
+            .filterIsInstance<BubbleItem>()
+        val postBubble = items.first { it.contentMd == "好呀" }
+        assertEquals("周末计划", postBubble.quotePost?.title)
+        val txBubble = items.first { it.contentMd == "记下了" }
+        assertEquals("income", txBubble.quoteTx?.txType)
+        assertEquals(5000L, txBubble.quoteTx?.amountCents)
+    }
 }

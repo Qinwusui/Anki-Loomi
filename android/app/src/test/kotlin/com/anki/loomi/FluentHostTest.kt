@@ -33,6 +33,7 @@ import com.anki.loomi.chat.Intent as ChatIntent
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.finance.FinanceScreen
 import com.anki.loomi.finance.State as Finance
+import com.anki.loomi.finance.Intent as FinanceIntent
 import com.anki.loomi.home.HomeScreen
 import com.anki.loomi.home.State as Home
 import com.anki.loomi.model.*
@@ -290,6 +291,161 @@ class FluentHostTest {
         node("composer.quoteQuestion").assertExists()
         node("quote.question.cancel").performClick()
         ui.runOnIdle { assertEquals(ChatIntent.QuoteQuestion(null), last) }
+    }
+
+    @Test fun plazaPostMenuQuotesToChat() {
+        val post = Post(
+            id = "a", authorId = "mine", title = "周末计划",
+            contentMd = "# 标题\n**一起**去看海 [攻略](https://example.org)\n![图](loomi://media/pic-1)",
+            mediaIdsJson = """["grid-1"]""",
+        )
+        val state = Plaza(threads = listOf(PostThread(post, emptyList())))
+        var quoted: QuotedPost? = null
+        paired {
+            PlazaScreen(state, onReplyToChat = { quoted = it }) {}
+        }
+        ui.onNode(hasTestTag("plaza.list") or hasTestTag("plaza.master"))
+            .performScrollToNode(hasTestTag("post.menu.a"))
+        node("post.menu.a").performClick()
+        ui.onNodeWithText("回复到聊天").performClick()
+        ui.runOnIdle {
+            assertEquals("a", quoted?.id)
+            assertEquals("mine", quoted?.authorId)
+            assertEquals("周末计划", quoted?.title)
+            assertEquals("标题 一起去看海 攻略", quoted?.excerpt)
+            assertEquals("grid-1", quoted?.mediaId)
+        }
+    }
+
+    @Test fun financeLongPressQuotesTransactionToChat() {
+        val account = Account(id = "a", name = "零花钱", currency = "CNY", ownerUserId = "mine", poolType = "personal", balanceCents = 10000)
+        val target = Account(id = "b", name = "储蓄", currency = "CNY", ownerUserId = "mine", poolType = "personal")
+        val tx = Transaction(
+            id = "t1", accountId = "a", toAccountId = "b", operatorId = "mine", txType = "transfer",
+            amountCents = 1234, category = "存款", note = " 每月 ", receiptMediaId = "rcpt", occurredAt = 1797385000,
+        )
+        val state = Finance(accounts = listOf(account, target), transactions = listOf(tx))
+        var quoted: QuotedTransaction? = null
+        paired {
+            FinanceScreen(state, onQuoteToChat = { quoted = it }) {}
+        }
+        ui.onNode(hasTestTag("finance.list") or hasTestTag("finance.master"))
+            .performScrollToNode(hasTestTag("tx.t1"))
+        node("tx.t1").performTouchInput { longClick() }
+        ui.onNodeWithText("引用到聊天").performClick()
+        ui.runOnIdle {
+            assertEquals("t1", quoted?.id)
+            assertEquals("transfer", quoted?.txType)
+            assertEquals(1234L, quoted?.amountCents)
+            assertEquals("CNY", quoted?.currency)
+            assertEquals("零花钱", quoted?.accountName)
+            assertEquals("储蓄", quoted?.toAccountName)
+            assertEquals("每月", quoted?.note)
+            assertEquals("rcpt", quoted?.receiptMediaId)
+        }
+    }
+
+    @Test fun plazaTargetPositionsPostAndConsumes() {
+        val first = Post(id = "a", authorId = "partner", contentMd = "另一条", createdAt = 1797336000)
+        val target = Post(id = "b", authorId = "mine", contentMd = "目标说说", createdAt = 1797336001)
+        var consumed = false
+        paired {
+            PlazaScreen(
+                Plaza(threads = listOf(PostThread(first, emptyList()), PostThread(target, emptyList())), loaded = true),
+                targetPostId = "b", targetPostTick = 1,
+                onPostTargetConsumed = { consumed = true },
+            ) {}
+        }
+        ui.waitUntil(5000) { consumed }
+        node("post.menu.b").assertIsDisplayed()
+    }
+
+    @Test fun financeTargetPositionsTransactionAndConsumes() {
+        val account = Account(id = "a", name = "日常", currency = "CNY", ownerUserId = "mine", poolType = "personal")
+        val first = Transaction(id = "t0", accountId = "a", operatorId = "mine", txType = "income",
+            amountCents = 100, category = "红包", occurredAt = 1797336000)
+        val target = Transaction(id = "t1", accountId = "a", operatorId = "mine", txType = "expense",
+            amountCents = 200, category = "餐饮", occurredAt = 1797336001)
+        var consumed = false
+        paired {
+            FinanceScreen(
+                Finance(accounts = listOf(account), transactions = listOf(first, target), loaded = true),
+                targetTransactionId = "t1", targetTransactionTick = 1,
+                onTransactionTargetConsumed = { consumed = true },
+            ) {}
+        }
+        ui.waitUntil(5000) { consumed }
+        node("tx.t1").assertIsDisplayed()
+    }
+
+    @Test fun financeReceiptClickStillWorksInsideLongPressRow() {
+        val account = Account(id = "a", name = "日常", currency = "CNY", ownerUserId = "mine", poolType = "personal")
+        val tx = Transaction(
+            id = "t1", accountId = "a", operatorId = "mine", txType = "expense",
+            amountCents = 200, category = "餐饮", receiptMediaId = "rcpt", occurredAt = 1797336001,
+        )
+        var last: FinanceIntent? = null
+        paired {
+            FinanceScreen(Finance(accounts = listOf(account), transactions = listOf(tx))) { last = it }
+        }
+        ui.onNode(hasTestTag("finance.list") or hasTestTag("finance.master"))
+            .performScrollToNode(hasTestTag("tx.t1"))
+        ui.onNodeWithText("查看凭证").performClick()
+        ui.runOnIdle { assertEquals(FinanceIntent.OpenReceipt("rcpt"), last) }
+    }
+
+    @Test fun postQuoteCardJumpsBackAndComposerCanCancel() {
+        val post = QuotedPost("p1", "partner", "周末计划", "一起去看海", "m1")
+        val rows = listOf(Message(
+            id = "m1", senderId = "partner", clientMsgId = "c1", seq = 1, msgType = "quote",
+            contentMd = "好呀", createdAt = 1797336000L,
+            quotePostId = "p1", quotePostAuthorId = "partner", quotePostTitle = post.title,
+            quotePostExcerpt = post.excerpt, quotePostMediaId = post.mediaId,
+        ))
+        val state = Chat(
+            items = com.anki.loomi.chat.buildChatItems(rows, emptyList(), "mine"),
+            quotePost = post,
+        )
+        var clicked = ""
+        var last: ChatIntent? = null
+        paired {
+            ChatScreen(state, onOpenPlazaPost = { clicked = it }) { last = it }
+        }
+        node("msg.quotePost.p1").assertExists().performClick()
+        ui.runOnIdle { assertEquals("p1", clicked) }
+        node("composer.quotePost").assertExists()
+        node("quote.post.cancel").performClick()
+        ui.runOnIdle { assertEquals(ChatIntent.QuotePost(null), last) }
+    }
+
+    @Test fun transactionQuoteCardJumpsBackAndComposerCanCancel() {
+        val tx = QuotedTransaction(
+            id = "t1", txType = "expense", category = "餐饮", amountCents = 1234, currency = "CNY",
+            accountName = "零花钱", operatorId = "partner", note = "火锅",
+            occurredAt = 1797385000, receiptMediaId = "rcpt",
+        )
+        val rows = listOf(Message(
+            id = "m1", senderId = "partner", clientMsgId = "c1", seq = 1, msgType = "quote",
+            contentMd = "少吃点辣", createdAt = 1797336000L,
+            quoteTxId = "t1", quoteTxType = "expense", quoteTxCategory = "餐饮",
+            quoteTxAmountCents = 1234, quoteTxCurrency = "CNY", quoteTxAccountName = "零花钱",
+            quoteTxOperatorId = "partner", quoteTxNote = "火锅", quoteTxOccurredAt = 1797385000,
+            quoteTxReceiptMediaId = "rcpt",
+        ))
+        val state = Chat(
+            items = com.anki.loomi.chat.buildChatItems(rows, emptyList(), "mine"),
+            quoteTx = tx,
+        )
+        var clicked = ""
+        var last: ChatIntent? = null
+        paired {
+            ChatScreen(state, onOpenFinanceTransaction = { clicked = it }) { last = it }
+        }
+        node("msg.quoteTx.t1").assertExists().performClick()
+        ui.runOnIdle { assertEquals("t1", clicked) }
+        node("composer.quoteTx").assertExists()
+        node("quote.tx.cancel").performClick()
+        ui.runOnIdle { assertEquals(ChatIntent.QuoteTransaction(null), last) }
     }
 
     @Test

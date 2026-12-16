@@ -2,9 +2,12 @@ package com.anki.loomi.plaza
 
 import android.Manifest
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
@@ -13,6 +16,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -43,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.*
 import org.koin.compose.viewmodel.koinViewModel
+import kotlinx.coroutines.delay
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
@@ -52,11 +57,23 @@ import java.time.temporal.ChronoUnit
 
 /** 仅路由层依赖 ViewModel。 */
 @Composable
-fun PlazaRoute(): Unit {
+fun PlazaRoute(
+    targetPostId: String? = null,
+    targetPostTick: Int = 0,
+    onPostTargetConsumed: () -> Unit = {},
+    onReplyToChat: (QuotedPost) -> Unit = {},
+): Unit {
     val vm = koinViewModel<PlazaViewModel>()
     val state by vm.state.collectAsStateWithLifecycle()
     Notices(vm.effects)
-    PlazaScreen(state, vm::accept)
+    PlazaScreen(
+        s = state,
+        targetPostId = targetPostId,
+        targetPostTick = targetPostTick,
+        onPostTargetConsumed = onPostTargetConsumed,
+        onReplyToChat = onReplyToChat,
+        send = vm::accept,
+    )
 }
 
 private enum class Editor { Publish, Reply, Bio, NewAlbum, GuestbookReply }
@@ -70,7 +87,14 @@ private data class GalleryViewer(val files: List<File>, val initialIndex: Int)
 
 /** 情侣 QQ 空间：自定义头部封面 + 说说（九宫格/心情/置顶/筛选）+ 双人相册 + 留言板。 */
 @Composable
-fun PlazaScreen(s: State, send: (Intent) -> Unit): Unit {
+fun PlazaScreen(
+    s: State,
+    targetPostId: String? = null,
+    targetPostTick: Int = 0,
+    onPostTargetConsumed: () -> Unit = {},
+    onReplyToChat: (QuotedPost) -> Unit = {},
+    send: (Intent) -> Unit,
+): Unit {
     val member = LocalMember.current
     val wide = LocalTablet.current
     val context = LocalContext.current
@@ -155,6 +179,52 @@ fun PlazaScreen(s: State, send: (Intent) -> Unit): Unit {
         send(Intent.Target(post, parent))
         editor = Editor.Reply
     }
+    fun quoteToChat(post: Post) {
+        onReplyToChat(
+            QuotedPost(
+                id = post.id,
+                authorId = post.authorId,
+                title = post.title.trim(),
+                excerpt = plainPostExcerpt(post.contentMd),
+                mediaId = firstPostMediaId(post.mediaIdsJson, post.contentMd),
+            )
+        )
+    }
+    val listState = rememberLazyListState()
+    var pendingTargetPostId by remember { mutableStateOf<String?>(null) }
+    var highlightedPostId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(targetPostTick, targetPostId) {
+        val id = targetPostId ?: return@LaunchedEffect
+        pendingTargetPostId = id
+        editor = null
+        if (s.tab != PlazaTab.Feed) send(Intent.SelectTab(PlazaTab.Feed))
+        if (s.filter != FeedFilter.All) send(Intent.SelectFilter(FeedFilter.All))
+        if (s.monthFilter.isNotBlank()) send(Intent.SelectMonth(""))
+    }
+    LaunchedEffect(pendingTargetPostId, s.loaded, s.tab, s.filter, s.monthFilter, filteredThreads) {
+        val id = pendingTargetPostId ?: return@LaunchedEffect
+        if (!s.loaded || s.tab != PlazaTab.Feed || s.filter != FeedFilter.All || s.monthFilter.isNotBlank()) {
+            return@LaunchedEffect
+        }
+        val index = filteredThreads.indexOfFirst { it.post.id == id }
+        if (index < 0) {
+            pendingTargetPostId = null
+            Toast.makeText(context, "原说说已删除", Toast.LENGTH_SHORT).show()
+            onPostTargetConsumed()
+            return@LaunchedEffect
+        }
+        selected = id
+        highlightedPostId = id
+        withFrameNanos {}
+        listState.animateScrollToItem(3 + index)
+        pendingTargetPostId = null
+        onPostTargetConsumed()
+    }
+    LaunchedEffect(highlightedPostId) {
+        val id = highlightedPostId ?: return@LaunchedEffect
+        delay(1600)
+        if (highlightedPostId == id) highlightedPostId = null
+    }
 
     CompositionLocalProvider(LocalMediaLoader provides { id -> s.media[id] }) {
         FluentPage("plaza", top = {
@@ -165,7 +235,7 @@ fun PlazaScreen(s: State, send: (Intent) -> Unit): Unit {
                     editor = Editor.Publish
                 }
             }
-        }, master = {
+        }, listState = listState, master = {
             item(key = "qzone.header") {
                 SpaceHeaderCard(
                     coverFile = s.media[member.pair.spaceCoverMediaId],
@@ -234,8 +304,20 @@ fun PlazaScreen(s: State, send: (Intent) -> Unit): Unit {
                             val postFiles = mediaIds.mapNotNull { s.media[it] }
                             val rootEmojis = reactions[post.id]?.get("").orEmpty()
                             var menuOpen by remember { mutableStateOf(false) }
+                            val highlightAlpha by animateFloatAsState(
+                                targetValue = if (post.id == highlightedPostId) .20f else 0f,
+                                animationSpec = tween(350),
+                                label = "postTargetHighlight",
+                            )
 
-                            GlassCard("", "post." + post.id, pick) {
+                            GlassCard(
+                                "", "post." + post.id, pick,
+                                overlay = if (highlightAlpha > .001f) {
+                                    Brush.linearGradient(
+                                        listOf(p.primary.copy(alpha = highlightAlpha), p.loveAccent.copy(alpha = highlightAlpha))
+                                    )
+                                } else null,
+                            ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     GradientAvatar(name, 34.dp, image = authorAvatar)
                                     Column(Modifier.weight(1f)) {
@@ -256,6 +338,14 @@ fun PlazaScreen(s: State, send: (Intent) -> Unit): Unit {
                                         Box {
                                             IconPill(Icons.Rounded.MoreHoriz, "动态操作", "post.menu." + post.id) { menuOpen = true }
                                             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                                DropdownMenuItem(
+                                                    text = { Text("回复到聊天") },
+                                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Reply, null) },
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        quoteToChat(post)
+                                                    },
+                                                )
                                                 DropdownMenuItem(
                                                     text = { Text(if (post.pinned == 1) "取消置顶" else "置顶说说") },
                                                     leadingIcon = { Icon(Icons.Rounded.PushPin, null) },

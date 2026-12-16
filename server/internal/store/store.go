@@ -89,6 +89,22 @@ type Message struct {
 	QuoteQuestionID          string `json:"quote_question_id"`
 	QuoteQuestionTitle       string `json:"quote_question_title"`
 	QuoteQuestionAnswersJSON string `json:"quote_question_answers_json"`
+	QuotePostID              string `json:"quote_post_id"`
+	QuotePostAuthorID        string `json:"quote_post_author_id"`
+	QuotePostTitle           string `json:"quote_post_title"`
+	QuotePostExcerpt         string `json:"quote_post_excerpt"`
+	QuotePostMediaID         string `json:"quote_post_media_id"`
+	QuoteTxID                string `json:"quote_tx_id"`
+	QuoteTxType              string `json:"quote_tx_type"`
+	QuoteTxCategory          string `json:"quote_tx_category"`
+	QuoteTxAmountCents       int64  `json:"quote_tx_amount_cents"`
+	QuoteTxCurrency          string `json:"quote_tx_currency"`
+	QuoteTxAccountName       string `json:"quote_tx_account_name"`
+	QuoteTxToAccountName     string `json:"quote_tx_to_account_name"`
+	QuoteTxOperatorID        string `json:"quote_tx_operator_id"`
+	QuoteTxNote              string `json:"quote_tx_note"`
+	QuoteTxOccurredAt        int64  `json:"quote_tx_occurred_at"`
+	QuoteTxReceiptMediaID    string `json:"quote_tx_receipt_media_id"`
 }
 
 type Media struct {

@@ -9,7 +9,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const messages = "SELECT id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,media_id,quote_msg_id,recalled_at,read_at,created_at,quote_question_id,quote_question_title,quote_question_answers_json FROM messages WHERE couple_id=?"
+const messages = "SELECT id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,media_id,quote_msg_id,recalled_at,read_at,created_at,quote_question_id,quote_question_title,quote_question_answers_json,quote_post_id,quote_post_author_id,quote_post_title,quote_post_excerpt,quote_post_media_id,quote_tx_id,quote_tx_type,quote_tx_category,quote_tx_amount_cents,quote_tx_currency,quote_tx_account_name,quote_tx_to_account_name,quote_tx_operator_id,quote_tx_note,quote_tx_occurred_at,quote_tx_receipt_media_id FROM messages WHERE couple_id=?"
 
 // History returns a bounded page. Clients continue from the last sequence.
 func (s *scope) History(ctx context.Context, after int64) (store.Rows, error) {
@@ -49,7 +49,7 @@ func (s *scope) Send(ctx context.Context, m store.Message) (store.Row, bool, err
 			return nil, false, store.Bad
 		}
 	case "quote":
-		if m.QuoteMsgID == "" && m.QuoteQuestionID == "" {
+		if m.QuoteMsgID == "" && m.QuoteQuestionID == "" && m.QuotePostID == "" && m.QuoteTxID == "" {
 			return nil, false, store.Bad
 		}
 	default:
@@ -60,7 +60,13 @@ func (s *scope) Send(ctx context.Context, m store.Message) (store.Row, bool, err
 			return nil, false, e
 		}
 	}
-	if m.QuoteMsgID != "" && m.QuoteQuestionID != "" {
+	sources := 0
+	for _, id := range []string{m.QuoteMsgID, m.QuoteQuestionID, m.QuotePostID, m.QuoteTxID} {
+		if id != "" {
+			sources++
+		}
+	}
+	if sources > 1 {
 		return nil, false, store.Bad
 	}
 	if m.QuoteMsgID != "" {
@@ -76,11 +82,29 @@ func (s *scope) Send(ctx context.Context, m store.Message) (store.Row, bool, err
 			return nil, false, e
 		}
 	}
+	var postSnap postQuoteSnapshot
+	if m.QuotePostID != "" {
+		postSnap, e = s.plazaPostQuoteSnapshot(ctx, m.QuotePostID)
+		if e != nil {
+			return nil, false, e
+		}
+	}
+	var txSnap transactionQuoteSnapshot
+	if m.QuoteTxID != "" {
+		txSnap, e = s.transactionQuoteSnapshot(ctx, m.QuoteTxID)
+		if e != nil {
+			return nil, false, e
+		}
+	}
 	mid := id()
-	e = exec(ctx, s.t, `INSERT INTO messages(id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,media_id,quote_msg_id,recalled_at,read_at,created_at,quote_question_id,quote_question_title,quote_question_answers_json)
- SELECT ?,?,?,?,coalesce(max(seq),0)+1,?,?,nullif(?,''),nullif(?,''),NULL,NULL,?,nullif(?,''),nullif(?,''),nullif(?,'') FROM messages WHERE couple_id=?`,
+	e = exec(ctx, s.t, `INSERT INTO messages(id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,media_id,quote_msg_id,recalled_at,read_at,created_at,quote_question_id,quote_question_title,quote_question_answers_json,quote_post_id,quote_post_author_id,quote_post_title,quote_post_excerpt,quote_post_media_id,quote_tx_id,quote_tx_type,quote_tx_category,quote_tx_amount_cents,quote_tx_currency,quote_tx_account_name,quote_tx_to_account_name,quote_tx_operator_id,quote_tx_note,quote_tx_occurred_at,quote_tx_receipt_media_id)
+ SELECT ?,?,?,?,coalesce(max(seq),0)+1,?,?,nullif(?,''),nullif(?,''),NULL,NULL,?,nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),?,nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),?,nullif(?,'') FROM messages WHERE couple_id=?`,
 		mid, s.cid, s.uid, m.ClientMsgID, m.MsgType, m.ContentMD, m.MediaID, m.QuoteMsgID, s.now,
-		m.QuoteQuestionID, questionTitle, questionAnswers, s.cid)
+		m.QuoteQuestionID, questionTitle, questionAnswers,
+		m.QuotePostID, postSnap.AuthorID, postSnap.Title, postSnap.Excerpt, postSnap.MediaID,
+		m.QuoteTxID, txSnap.Type, txSnap.Category, txSnap.AmountCents, txSnap.Currency,
+		txSnap.AccountName, txSnap.ToAccountName, txSnap.OperatorID, txSnap.Note, txSnap.OccurredAt,
+		txSnap.ReceiptMediaID, s.cid)
 	if e != nil {
 		return nil, false, e
 	}
@@ -134,7 +158,7 @@ func (s *scope) Recall(ctx context.Context, mid string) error {
 	if !s.write {
 		return store.Forbidden
 	}
-	return change(ctx, s.t, "UPDATE messages SET recalled_at=?,content_md='',media_id=NULL,quote_msg_id=NULL,quote_question_id=NULL,quote_question_title=NULL,quote_question_answers_json=NULL WHERE couple_id=? AND sender_id=? AND id=? AND recalled_at IS NULL", s.now, s.cid, s.uid, mid)
+	return change(ctx, s.t, "UPDATE messages SET recalled_at=?,content_md='',media_id=NULL,quote_msg_id=NULL,quote_question_id=NULL,quote_question_title=NULL,quote_question_answers_json=NULL,quote_post_id=NULL,quote_post_author_id=NULL,quote_post_title=NULL,quote_post_excerpt=NULL,quote_post_media_id=NULL,quote_tx_id=NULL,quote_tx_type=NULL,quote_tx_category=NULL,quote_tx_amount_cents=NULL,quote_tx_currency=NULL,quote_tx_account_name=NULL,quote_tx_to_account_name=NULL,quote_tx_operator_id=NULL,quote_tx_note=NULL,quote_tx_occurred_at=NULL,quote_tx_receipt_media_id=NULL WHERE couple_id=? AND sender_id=? AND id=? AND recalled_at IS NULL", s.now, s.cid, s.uid, mid)
 }
 func (s *scope) Read(ctx context.Context, seq int64) error {
 	if !s.write {

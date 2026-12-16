@@ -51,6 +51,7 @@ data class State(
     val media: Map<String, File> = emptyMap(),
     val uploadingCover: Boolean = false,
     val uploadingAlbumPhotos: Int = 0,
+    val loaded: Boolean = false,
 )
 
 sealed interface Intent {
@@ -173,6 +174,7 @@ class PlazaViewModel(
                     prefetchIds(photos.map { it.mediaId })
                 }
             }
+            reduce { copy(loaded = true) }
         }
     }
 

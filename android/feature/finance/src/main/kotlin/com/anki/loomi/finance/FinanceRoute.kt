@@ -2,10 +2,13 @@ package com.anki.loomi.finance
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.saveable.rememberSaveable
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
@@ -27,20 +30,35 @@ import com.anki.loomi.model.*
 import org.koin.compose.viewmodel.koinViewModel
 import android.Manifest
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
+import androidx.compose.animation.animateColorAsState
+import kotlinx.coroutines.delay
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 
 /** 仅路由层依赖 ViewModel。 */
 @Composable
-fun FinanceRoute(): Unit {
+fun FinanceRoute(
+    targetTransactionId: String? = null,
+    targetTransactionTick: Int = 0,
+    onTransactionTargetConsumed: () -> Unit = {},
+    onQuoteToChat: (QuotedTransaction) -> Unit = {},
+): Unit {
     val vm = koinViewModel<FinanceViewModel>()
     val state by vm.state.collectAsStateWithLifecycle()
     Notices(vm.effects)
-    FinanceScreen(state, vm::accept)
+    FinanceScreen(
+        s = state,
+        targetTransactionId = targetTransactionId,
+        targetTransactionTick = targetTransactionTick,
+        onTransactionTargetConsumed = onTransactionTargetConsumed,
+        onQuoteToChat = onQuoteToChat,
+        send = vm::accept,
+    )
 }
 
 private enum class Editor { Account, Record, EditAccount }
@@ -50,8 +68,16 @@ internal fun balances(accounts: List<Account>): Map<String, Long> =
     accounts.groupBy { it.currency }.mapValues { (_, rows) -> rows.sumOf { it.balanceCents } }
 
 /** 账户选择只允许本人及共同账户，转账目标还须同币种。 */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun FinanceScreen(s: State, send: (Intent) -> Unit): Unit {
+fun FinanceScreen(
+    s: State,
+    targetTransactionId: String? = null,
+    targetTransactionTick: Int = 0,
+    onTransactionTargetConsumed: () -> Unit = {},
+    onQuoteToChat: (QuotedTransaction) -> Unit = {},
+    send: (Intent) -> Unit,
+): Unit {
     val member = LocalMember.current
     val p = LocalFluentPalette.current
     val f = s.form
@@ -78,6 +104,40 @@ fun FinanceScreen(s: State, send: (Intent) -> Unit): Unit {
             takeReceipt.launch(uri)
         }
     }
+    val tablet = LocalTablet.current
+    val listState = rememberLazyListState()
+    val detailState = rememberLazyListState()
+    val bringIntoView = remember { BringIntoViewRequester() }
+    var pendingTargetTxId by remember { mutableStateOf<String?>(null) }
+    var highlightedTxId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(targetTransactionTick, targetTransactionId) {
+        val id = targetTransactionId ?: return@LaunchedEffect
+        pendingTargetTxId = id
+        editor = null
+    }
+    LaunchedEffect(pendingTargetTxId, s.loaded, s.transactions) {
+        val id = pendingTargetTxId ?: return@LaunchedEffect
+        if (!s.loaded) return@LaunchedEffect
+        if (s.transactions.none { it.id == id }) {
+            pendingTargetTxId = null
+            Toast.makeText(context, "原流水已删除", Toast.LENGTH_SHORT).show()
+            onTransactionTargetConsumed()
+            return@LaunchedEffect
+        }
+        highlightedTxId = id
+        withFrameNanos {}
+        if (tablet) detailState.animateScrollToItem(0) else listState.animateScrollToItem(2)
+        withFrameNanos {}
+        withFrameNanos {}
+        bringIntoView.bringIntoView()
+        pendingTargetTxId = null
+        onTransactionTargetConsumed()
+    }
+    LaunchedEffect(highlightedTxId) {
+        val id = highlightedTxId ?: return@LaunchedEffect
+        delay(1600)
+        if (highlightedTxId == id) highlightedTxId = null
+    }
     fun edit(form: Form) = send(Intent.Edit(form))
     fun record(id: String) {
         if (f.source != id) edit(Form(source = id))
@@ -92,7 +152,7 @@ fun FinanceScreen(s: State, send: (Intent) -> Unit): Unit {
         if (f.source.isNotBlank()) edit(Form())
         editor = Editor.Account
     }
-    FluentPage("finance", top = {
+    FluentPage("finance", listState = listState, detailState = detailState, top = {
         FluentTopBar("账本", "花销与资产") {
             if (member.writable) {
                 FluentButton("记账", ButtonStyle.Primary, Modifier.testTag("ledger.open"), Icons.Rounded.Add,
@@ -169,30 +229,57 @@ fun FinanceScreen(s: State, send: (Intent) -> Unit): Unit {
                         "expense" -> "-" to p.danger
                         else -> "" to p.primary
                     }
-                    Row(Modifier.testTag("tx." + tx.id), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
-                            Heading(tx.category.ifBlank { account?.name.orEmpty() })
-                            Muted("$date · " + account?.name.orEmpty())
-                            if (tx.note.isNotBlank()) Muted(tx.note)
-                            if (tx.toAccountId != null) Muted("转入 " + accounts[tx.toAccountId]?.name.orEmpty())
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                PillBadge("操作人 · " + if (tx.operatorId == member.uid) "我" else member.partnerName, Tone.Primary)
-                                if (!tx.receiptMediaId.isNullOrBlank()) {
-                                    PillBadge("查看凭证", Tone.Love, Modifier.clip(CircleShape).clickable {
-                                        send(Intent.OpenReceipt(tx.receiptMediaId!!))
-                                        previewReceiptId = tx.receiptMediaId
-                                    }, Icons.AutoMirrored.Rounded.ReceiptLong)
+                    var quoteMenuOpen by remember(tx.id) { mutableStateOf(false) }
+                    val targetHighlight by animateColorAsState(
+                        targetValue = if (highlightedTxId == tx.id) p.primary.copy(.13f) else Color.Transparent,
+                        label = "txTargetHighlight",
+                    )
+                    Box(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.fillMaxWidth().testTag("tx." + tx.id)
+                                .clip(RoundedCornerShape(10.dp)).background(targetHighlight)
+                                .then(if (tx.id == highlightedTxId) Modifier.bringIntoViewRequester(bringIntoView) else Modifier)
+                                .then(if (member.writable) Modifier.combinedClickable(
+                                    onClick = {},
+                                    onLongClick = { quoteMenuOpen = true },
+                                ) else Modifier)
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
+                                Heading(tx.category.ifBlank { account?.name.orEmpty() })
+                                Muted("$date · " + account?.name.orEmpty())
+                                if (tx.note.isNotBlank()) Muted(tx.note)
+                                if (tx.toAccountId != null) Muted("转入 " + accounts[tx.toAccountId]?.name.orEmpty())
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    PillBadge("操作人 · " + if (tx.operatorId == member.uid) "我" else member.partnerName, Tone.Primary)
+                                    if (!tx.receiptMediaId.isNullOrBlank()) {
+                                        PillBadge("查看凭证", Tone.Love, Modifier.clip(CircleShape).clickable {
+                                            send(Intent.OpenReceipt(tx.receiptMediaId!!))
+                                            previewReceiptId = tx.receiptMediaId
+                                        }, Icons.AutoMirrored.Rounded.ReceiptLong)
+                                    }
+                                }
+                            }
+                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(sign + account?.currency.orEmpty() + " " + money(tx.amountCents), color = color,
+                                    fontWeight = FontWeight.Bold)
+                                if (member.writable && account?.editableBy(member.uid) == true) {
+                                    IconPill(Icons.Rounded.DeleteOutline, "删除流水", "tx.del." + tx.id) {
+                                        deleteTxId = tx.id
+                                    }
                                 }
                             }
                         }
-                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(sign + account?.currency.orEmpty() + " " + money(tx.amountCents), color = color,
-                                fontWeight = FontWeight.Bold)
-                            if (member.writable && account?.editableBy(member.uid) == true) {
-                                IconPill(Icons.Rounded.DeleteOutline, "删除流水", "tx.del." + tx.id) {
-                                    deleteTxId = tx.id
-                                }
-                            }
+                        DropdownMenu(expanded = quoteMenuOpen, onDismissRequest = { quoteMenuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("引用到聊天") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Reply, null) },
+                                onClick = {
+                                    quoteMenuOpen = false
+                                    onQuoteToChat(transactionQuote(tx, accounts))
+                                },
+                            )
                         }
                     }
                 }

@@ -68,6 +68,7 @@ dependencies {
     implementation(project(":core:sync"))
     implementation(project(":feature:auth"))
     implementation(project(":feature:home"))
+    implementation(project(":feature:decision"))
     implementation(project(":feature:chat"))
     implementation(project(":feature:plaza"))
     implementation(project(":feature:finance"))

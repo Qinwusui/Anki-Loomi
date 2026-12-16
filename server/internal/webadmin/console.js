@@ -5,6 +5,7 @@ const device=localStorage.loomiDevice ||= crypto.randomUUID();
 const groups=[
  ['邮件 · SMTP',['smtp_host','主机'],['smtp_port','端口','number'],['smtp_user','账号'],['smtp_from','发件邮箱','email'],['smtp_password','密码','password']],
  ['音视频 · TURN',['turn_host','主机'],['turn_port','端口','number'],['turn_tls_port','TLS 端口','number'],['turn_shared_secret','共享密钥','password']],
+ ['AI 服务 · Gemini Decision 2',['decision_key','API Key（留空保留，未设置时使用服务器环境变量）','password'],['decision_enabled','启用本轮文字分析（仅限符合服务地区、年龄和数据使用条款的场景，需双方同意）','checkbox']],
  ['天气与地图',['weather_provider','天气服务','select'],['weather_host','和风天气 API 主机'],['weather_key','天气密钥','password'],['map_provider','地图服务'],['map_key','地图密钥','password']]
 ];
 for(const [title,...items] of groups){
@@ -70,15 +71,24 @@ bind('signin',async()=>{
  $('role').textContent=admin?'ADMIN / 管理员':'ACCOUNT / 个人账户';$('welcome').textContent=session.user.email;
  $('scope').textContent=admin?'全部设备':'我的设备';
  $('health').hidden=$('providers').hidden=!admin;$('panel').hidden=$('logout').hidden=false;$('login').hidden=true;
- if(admin){const s=await api('/admin/settings');for(const [k,v] of Object.entries(s))$('settings').elements[k].value=v}
+ if(admin){const s=await api('/admin/settings');for(const [k,v] of Object.entries(s)){const x=$('settings').elements[k];if(x.type==='checkbox')x.checked=!!v;else x.value=v}}
  await refresh();
 });
 bind('settings',async()=>{
  const s=Object.fromEntries(new FormData($('settings')));
+ s.decision_enabled=$('settings').elements.decision_enabled.checked;
  for(const k in s)if(k.endsWith('_port'))s[k]=Number(s[k]);
  await api('/admin/settings','PUT',s);
  for(const x of document.querySelectorAll('#settings input[type=password]'))x.value='';
  notice('已保存，下次请求生效');
+});
+bind('demoDecision',async()=>{
+ const result=await api('/admin/decision/demo','POST',{});
+ notice('本地模拟 · 推荐'+result.label+'，匹配分 '+result.score+'。未联网调用模型，未写入聊天。');
+});
+bind('tryDecision',async()=>{
+ if($('settings').elements.decision_key.value)throw Error('请先保存密钥再测试');
+ await api('/admin/decision/test','POST',{});notice('Gemini Decision 2 试连成功，仅使用虚构的颜色偏好');
 });
 bind('reload',refresh);
 bind('logout',async()=>{try{await api(url()+'/'+session.session_id,'DELETE')}finally{reset()}});

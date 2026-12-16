@@ -33,17 +33,18 @@ type ProfileWriter interface {
 }
 
 type API struct {
-	Profiles   ProfileWriter
-	Cycles     CycleStore
-	Config     config.Config
-	Auth       store.Auth
-	Pairs      store.Couples
-	Settings   store.Settings
-	Hub        *ws.Hub
-	Cache      *cache.Cache
-	Mail       Mail
-	Geo        geocode.Locator
-	settingsMu sync.Mutex
+	Profiles      ProfileWriter
+	Cycles        CycleStore
+	Config        config.Config
+	Auth          store.Auth
+	Pairs         store.Couples
+	Settings      store.Settings
+	Hub           *ws.Hub
+	Cache         *cache.Cache
+	Mail          Mail
+	Geo           geocode.Locator
+	settingsMu    sync.Mutex
+	decisionLocks [128]sync.Mutex
 }
 type handler func(*gin.Context) (any, error)
 
@@ -159,6 +160,8 @@ func (a *API) Router() *gin.Engine {
 		cl := c.MustGet("claims").(crypto.Claims)
 		a.Hub.Serve(c.Writer, c.Request, ws.Identity{User: cl.Subject, Session: cl.Session, Device: cl.Device, Expiry: cl.ExpiresAt.Time, LocationV2: locationV2(c)}, last)
 	})
+	v.GET("/decisions", route(a.decisions))
+	v.POST("/decisions", route(a.decisions))
 	v.GET("/profile", route(a.profile))
 	v.PUT("/profile", route(a.profile))
 	v.PUT("/profile/gender", route(a.setGender))
@@ -180,6 +183,8 @@ func (a *API) Router() *gin.Engine {
 	})
 	admin.GET("/devices", route(a.devices))
 	admin.DELETE("/devices/:id", route(a.devices))
+	admin.POST("/decision/test", route(a.testDecision))
+	admin.POST("/decision/demo", route(demoDecision))
 	admin.GET("/health", route(a.health))
 	admin.GET("/settings", route(a.settings))
 	admin.PUT("/settings", route(a.settings))

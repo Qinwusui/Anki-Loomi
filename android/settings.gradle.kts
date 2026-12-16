@@ -30,6 +30,7 @@ include(
     ":core:sync",
     ":feature:auth",
     ":feature:home",
+    ":feature:decision",
     ":feature:chat",
     ":feature:plaza",
     ":feature:finance",

@@ -59,6 +59,7 @@ import com.anki.loomi.auth.GenderGate
 import com.anki.loomi.settings.MyRoute
 import com.anki.loomi.home.HomeRoute
 import com.anki.loomi.chat.ChatRoute
+import com.anki.loomi.decision.DecisionHost
 import com.anki.loomi.chat.ChatQuoteMemory
 import com.anki.loomi.chat.LocalStartCompanion
 import com.anki.loomi.plaza.PlazaRoute
@@ -232,7 +233,8 @@ class MainActivity : ComponentActivity() {
                                 }
                                 member.uid != active.user.id -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { Connecting(api::logout) }
                                 !member.paired -> UnpairedAccount(active)
-                                else -> Dashboard(onInChatChanged = { inChat = it }) { tab, back, dial, consumed, links ->
+                                else -> DecisionHost(active.sessionId, member, call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle) {
+                                    Dashboard(onInChatChanged = { inChat = it }) { tab, back, dial, consumed, links ->
                                     when (tab) {
                                         Tab.Home -> HomeRoute(
                                             onOpenChat = links.openChat,
@@ -279,6 +281,7 @@ class MainActivity : ComponentActivity() {
                                             } else MyRoute(active, LocalOpenSettings.current, onCard = links.openCycle)
                                         }
                                         Tab.Settings -> SettingsRoute(back)
+                                    }
                                     }
                                 }
                             }

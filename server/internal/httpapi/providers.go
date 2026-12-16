@@ -51,6 +51,12 @@ func (a *API) settings(c *gin.Context) (any, error) {
 		if s.Secret == "" {
 			s.Secret = old.Secret
 		}
+		if s.DecisionKey == "" {
+			s.DecisionKey = old.DecisionKey
+		}
+		if len(s.DecisionKey) > 256 || (s.DecisionEnabled && a.decisionKey(s) == "") {
+			return nil, store.Bad
+		}
 		if s.WeatherKey == "" {
 			s.WeatherKey = old.WeatherKey
 		}
@@ -63,6 +69,7 @@ func (a *API) settings(c *gin.Context) (any, error) {
 	}
 	s.SMTPPassword = ""
 	s.Secret = ""
+	s.DecisionKey = ""
 	s.WeatherKey = ""
 	s.MapKey = ""
 	return s, nil

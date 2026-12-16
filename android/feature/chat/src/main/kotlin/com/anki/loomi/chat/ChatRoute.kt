@@ -1,5 +1,7 @@
 package com.anki.loomi.chat
 
+import com.anki.loomi.designsystem.LocalDecisions
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -1238,6 +1240,7 @@ private fun ChatComposer(
             }
             if (cycle == null) Actions {
                 IconPill(Icons.Rounded.Favorite, "想你", "nudge.chat", onClick = onNudge)
+                LocalDecisions.current?.launch?.invoke()
                 IconPill(Icons.Rounded.SentimentSatisfiedAlt, "表情与贴纸", "emoji.open", emojiOpen, onToggleEmoji)
                 IconPill(Icons.Rounded.PhotoCamera, "拍照", "cam.photo", onClick = onCameraPhoto)
                 IconPill(Icons.Rounded.Videocam, "拍视频", "cam.video", onClick = onCameraVideo)
@@ -1477,7 +1480,10 @@ private fun ChatBubbleRow(
                                     }
                                 }
                             }
-                            if (item.contentMd.isNotEmpty()) {
+                            val decision = LocalDecisions.current
+                            if (decision != null && item.messageId in decision.invitations) {
+                                decision.invitation(item.messageId)
+                            } else if (item.contentMd.isNotEmpty()) {
                                 if (item.stickerOnly) {
                                     Text(item.contentMd, fontSize = 32.sp)
                                 } else {

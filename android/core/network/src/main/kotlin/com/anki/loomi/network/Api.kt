@@ -134,6 +134,13 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun kick(id: String, admin: Boolean = false): Accepted =
         call((if (admin) "admin/" else "") + "devices/$id", verb = HttpMethod.Delete)
     suspend fun adminHealth(): Health = call("admin/health")
+    /** Always scopes decisions to the original login, including automatic token renewal. */
+    suspend fun decisions(couple: String, session: String): DecisionSnapshot =
+        call("decisions?couple=$couple", expectedSessionId = session)
+
+    suspend fun decide(command: DecisionRequest, session: String): DecisionSnapshot =
+        call("decisions", codec.encodeToString(command), expectedSessionId = session)
+
     suspend fun health(): Health = decode(client.get("$base/health"))
     suspend fun settings(): AdminSettings = call("admin/settings")
     suspend fun configure(value: AdminSettings): AdminSettings =

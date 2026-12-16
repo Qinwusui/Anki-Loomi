@@ -1,0 +1,14 @@
+{
+  "mode": "light",
+  "primaryLight": "#b63e7a",
+  "primaryDark": "#ff91bb",
+  "cardCornerDp": 15,
+  "pagePaddingDp": 19,
+  "cardGapDp": 14,
+  "blurRadiusDp": 26,
+  "acrylicTintAlpha": 0.68,
+  "fontScale": 1,
+  "decisionCard": "afterMap",
+  "showScore": true,
+  "lowerScoreWeight": 0.6
+}

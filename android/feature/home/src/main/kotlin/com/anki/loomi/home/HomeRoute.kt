@@ -1,5 +1,7 @@
 package com.anki.loomi.home
 
+import com.anki.loomi.designsystem.LocalDecisions
+
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.*
@@ -159,6 +161,7 @@ fun HomeScreen(
             LocationCard(s, write, mapInView && !expandedMap && panel == null,
                 onRefresh = { send(Intent.RefreshLocation) }, onExpand = { expandedMap = true })
         }
+        if (member.writable) item(key = "decision") { LocalDecisions.current?.home?.invoke() }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 GlassCard("", "home.days", Modifier.weight(1f)) {

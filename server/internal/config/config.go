@@ -13,6 +13,7 @@ import (
 
 // Config holds private process settings. Never serialize or log it.
 type Config struct {
+	GeminiKey string
 	// BasemapKey belongs to the mobile CARTO tile layer, separate from admin provider settings.
 	BasemapKey                             string
 	Port, DataDir, Domain, Email, Password string
@@ -22,20 +23,22 @@ type Config struct {
 
 // Settings is encrypted as one authenticated record. Empty secrets on update preserve existing ones.
 type Settings struct {
-	SMTPHost     string `json:"smtp_host"`
-	SMTPPort     int    `json:"smtp_port"`
-	SMTPUser     string `json:"smtp_user"`
-	SMTPPassword string `json:"smtp_password,omitempty"`
-	From         string `json:"smtp_from"`
-	TURNHost     string `json:"turn_host"`
-	TURNPort     int    `json:"turn_port"`
-	TLS          int    `json:"turn_tls_port"`
-	Secret       string `json:"turn_shared_secret,omitempty"`
-	Weather      string `json:"weather_provider"`
-	WeatherHost  string `json:"weather_host"`
-	WeatherKey   string `json:"weather_key,omitempty"`
-	Map          string `json:"map_provider"`
-	MapKey       string `json:"map_key,omitempty"`
+	DecisionKey     string `json:"decision_key,omitempty"`
+	DecisionEnabled bool   `json:"decision_enabled"`
+	SMTPHost        string `json:"smtp_host"`
+	SMTPPort        int    `json:"smtp_port"`
+	SMTPUser        string `json:"smtp_user"`
+	SMTPPassword    string `json:"smtp_password,omitempty"`
+	From            string `json:"smtp_from"`
+	TURNHost        string `json:"turn_host"`
+	TURNPort        int    `json:"turn_port"`
+	TLS             int    `json:"turn_tls_port"`
+	Secret          string `json:"turn_shared_secret,omitempty"`
+	Weather         string `json:"weather_provider"`
+	WeatherHost     string `json:"weather_host"`
+	WeatherKey      string `json:"weather_key,omitempty"`
+	Map             string `json:"map_provider"`
+	MapKey          string `json:"map_key,omitempty"`
 }
 
 func value(key, def string) string {
@@ -79,6 +82,7 @@ func Load() (Config, error) {
 		key = k
 	}
 	c := Config{Port: value("LOOMI_PORT", "8080"), DataDir: value("LOOMI_DATA_DIR", "data"), Domain: os.Getenv("LOOMI_DOMAIN"), Email: strings.ToLower(strings.TrimSpace(os.Getenv("ADMIN_EMAIL"))), Password: os.Getenv("ADMIN_PASSWORD"), Master: key, JWT: []byte(os.Getenv("JWT_SECRET")), Defaults: Settings{SMTPPort: 587, TURNHost: os.Getenv("TURN_HOST"), TURNPort: port("TURN_PORT", "3478"), TLS: port("TURN_TLS_PORT", "5349"), Secret: os.Getenv("TURN_SHARED_SECRET"), Weather: "open-meteo"}}
+	c.GeminiKey = strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
 	c.BasemapKey = strings.TrimSpace(os.Getenv("MAP_API_KEY"))
 	if len(key) != 32 || len(c.JWT) < 32 || !validPort(port("LOOMI_PORT", "8080")) || !c.Defaults.Valid() || strings.ContainsAny(c.Domain, " /:?#@\r\n") {
 		return Config{}, errors.New("invalid master key, JWT secret, port or host")

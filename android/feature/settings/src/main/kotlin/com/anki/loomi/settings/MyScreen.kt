@@ -1,5 +1,7 @@
 package com.anki.loomi.settings
 
+import com.anki.loomi.designsystem.LocalDecisions
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -163,6 +165,7 @@ private fun MyContent(
             }
         }
     }, detail = {
+        if (member.writable) item(key = "decision.history") { LocalDecisions.current?.profile?.invoke() }
         if (shared) {
             item {
                 GlassCard("关于共享", if (owner) "cycle.readonly" else "cycle.partner") {

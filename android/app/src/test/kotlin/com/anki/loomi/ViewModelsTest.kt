@@ -27,7 +27,7 @@ class ViewModelsTest {
 
     @Test fun spiFindsEveryFeatureAndBackend() {
         val names = ServiceLoader.load(KoinModuleProvider::class.java).map { it.javaClass.simpleName }.toSet()
-        assertTrue(names.toString(), names.containsAll(listOf("Auth", "Home", "Finance", "Plaza", "Chat",
+        assertTrue(names.toString(), names.containsAll(listOf("Decision", "Auth", "Home", "Finance", "Plaza", "Chat",
             "Anniversary", "Settings", "Network", "Database", "Datastore", "Webrtc", "Sync").map { it + "Bindings" }))
     }
 

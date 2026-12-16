@@ -2,6 +2,8 @@
 
 服务器只需要 Linux amd64 二进制、运行配置与数据。管理台和迁移脚本已嵌入二进制，无需 Go、Node 或源码。
 
+当前运行位置为 `wusui@192.168.5.18`，通过 47 上的 FRP 保持公网 80/10443。完整部署、备份与回退步骤见 [内网与 FRP 部署说明](frp/README.md)。下文保留直接部署的配置约定。
+
 ## 首次运行
 
 1. 将本地生成的 [loomi-server](../temp/loomi-server) 放到 [二进制目录](/opt/loomi/bin/)，权限 755。准备 [数据目录](/opt/loomi/data/) 和 [备份目录](/opt/loomi/backups/)，权限 700。将 [docker-compose.yml](docker-compose.yml)、[Caddyfile](Caddyfile) 和 [backup.sh](backup.sh) 放到 [/opt/loomi/](/opt/loomi/)。

@@ -1,0 +1,25 @@
+serverAddr = "47.103.0.125"
+serverPort = 4433
+loginFailExit = false
+# Runtime credentials are supplied through the private frp.env file.
+auth.method = "token"
+auth.token = "{{ .Envs.LOOMI_FRP_TOKEN }}"
+transport.tls.enable = true
+transport.tls.serverName = "n2nserver.liusui.xyz"
+transport.tls.trustedCaFile = "/etc/loomi/frp-ca.crt"
+
+[[proxies]]
+name = "loomi-http"
+type = "tcp"
+localIP = "caddy"
+localPort = 80
+remotePort = 80
+transport.useEncryption = true
+
+[[proxies]]
+name = "loomi-https"
+type = "tcp"
+localIP = "caddy"
+localPort = 10443
+remotePort = 10443
+transport.useEncryption = true

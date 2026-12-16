@@ -1,0 +1,51 @@
+name: loomi
+services:
+  loomi-server:
+    image: alpine:3.21
+    restart: unless-stopped
+    user: "${LOOMI_UID:-1000}:${LOOMI_GID:-1000}"
+    command: ["/app/loomi-server"]
+    env_file: .env
+    environment:
+      GOMEMLIMIT: 140MiB
+      LOOMI_PORT: "8080"
+      LOOMI_DATA_DIR: /data
+    volumes:
+      - ./bin/loomi-server:/app/loomi-server:ro
+      - ./data:/data
+      - /etc/ssl/certs:/etc/ssl/certs:ro
+    mem_limit: 192m
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    user: "${LOOMI_UID:-1000}:${LOOMI_GID:-1000}"
+    depends_on:
+      loomi-server:
+        condition: service_healthy
+    environment:
+      LOOMI_DOMAIN: ${LOOMI_DOMAIN:?Set LOOMI_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy/data:/data
+      - ./caddy/config:/config
+    mem_limit: 128m
+  frpc:
+    image: alpine:3.21
+    restart: unless-stopped
+    user: "${LOOMI_UID:-1000}:${LOOMI_GID:-1000}"
+    command: ["/app/frpc", "-c", "/etc/loomi/frpc.toml"]
+    env_file: frp.env
+    depends_on:
+      caddy:
+        condition: service_started
+    volumes:
+      - ./bin/frpc:/app/frpc:ro
+      - ./frpc.toml:/etc/loomi/frpc.toml:ro
+      - ./frp-ca.crt:/etc/loomi/frp-ca.crt:ro
+    mem_limit: 96m

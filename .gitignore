@@ -5,6 +5,7 @@
 # 本地环境与敏感凭据（防泄露）
 .env
 .env.local
+frp.env
 .env.*.local
 local.properties
 keystore.properties

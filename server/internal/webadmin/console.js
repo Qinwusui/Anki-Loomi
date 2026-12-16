@@ -23,26 +23,27 @@ for(const [title,...items] of groups){
 }
 function notice(text='',error=false){$('notice').textContent=text;$('notice').classList.toggle('error',error)}
 function reset(){
- session=null;$('panel').hidden=$('logout').hidden=true;$('login').hidden=false;
+ clearFinance();session=null;$('panel').hidden=$('logout').hidden=true;$('login').hidden=false;
  $('settings').reset();$('devices').replaceChildren();$('signin').reset();
 }
-async function api(path,method='GET',data){
+async function api(path,method='GET',data,signal){
  if(session&&session.expires_at<=Date.now()/1000+30&&path!=='/auth/refresh'){
   rotation ||= api('/auth/refresh','POST',{refresh_token:session.refresh_token,device_id:device}).finally(()=>rotation=null);
   session=await rotation;
  }
  const headers={'Content-Type':'application/json'};
  if(session)headers.Authorization='Bearer '+session.access_token;
- const r=await fetch('/api/v1'+path,{method,headers,body:JSON.stringify(data)});
+ const r=await fetch('/api/v1'+path,{method,headers,body:JSON.stringify(data),signal});
  if(r.status===401){reset();throw Error(path==='/auth/login'?'邮箱或密码错误':'登录已失效，请重新登录')}
+ if(!r.ok&&path.startsWith('/admin/finance-ai')&&r.status===404)throw Error('账号不存在，请刷新后重试');
  if(!r.ok)throw Error(({400:'请检查填写内容及端口',403:'无权执行此操作',404:'设备已离线，请刷新',429:'尝试频繁，请稍后重试'})[r.status]||'服务暂不可用');
  return r.json();
 }
-function bind(id,action){
+function bind(id,action,after){
  const node=$(id);
  node.addEventListener(node.tagName==='FORM'?'submit':'click',async e=>{
   e.preventDefault();const button=e.submitter||node;button.disabled=true;notice();
-  try{await action()}catch(err){notice(err.message,true)}finally{button.disabled=false}
+  try{await action()}catch(err){if(err.name!=='AbortError')notice(err.message,true)}finally{button.disabled=false;after?.()}
  });
 }
 const url=()=>admin?'/admin/devices':'/devices';
@@ -63,7 +64,81 @@ async function refresh(){
  for(const [k,v] of [['数据库',h.database==='ok'?'正常':'异常'],['在线设备',h.online_devices],['堆内存',(h.heap_bytes/1048576).toFixed(1)+' MiB'],['域名',h.domain||'本地']]){
   const cell=document.createElement('div'),val=document.createElement('b');cell.textContent=k;val.textContent=v;cell.append(val);$('metrics').append(cell);
  }
+ await refreshFinance();
 }
+/** @type {{enabled:boolean,key_configured:boolean,accounts:{user_id:string,email:string,test_mode:boolean}[]}|null} */
+let financeState=null;
+let financeRequest;
+/** Remove account details and cancel pending requests on sign-out. */
+function clearFinance(){
+ financeRequest?.abort();
+ financeState=null;
+ $('financeAI').hidden=true;
+ $('financePaid').checked=false;
+ $('financeAccount').replaceChildren();
+}
+/** Render only the selected account's mode and the effective provider approval. */
+function renderFinance(){
+ $('financeToggle').disabled=$('financeTestToggle').disabled=true;
+ if(!financeState)return;
+ $('financeAccount').disabled=false;
+ const {enabled,key_configured,accounts}=financeState;
+ $('financeStatus').textContent=enabled?'已启用':key_configured?'已关闭':'请先在服务配置中保存 Gemini 密钥';
+ $('financePaidRow').hidden=enabled;
+ $('financePaid').disabled=!key_configured;
+ $('financeToggle').textContent=enabled?'关闭云分析':'启用云分析';
+ $('financeToggle').disabled=!enabled&&(!key_configured||!$('financePaid').checked);
+ const account=accounts.find(item=>item.user_id===$('financeAccount').value);
+ const button=$('financeTestToggle');
+ button.disabled=!account;
+ button.setAttribute('aria-pressed',String(!!account?.test_mode));
+ button.textContent=account?.test_mode?'关闭测试模式':'开启测试模式';
+}
+/** Refresh account choices without carrying a paid confirmation across keys.
+ * @returns {Promise<void>} */
+async function refreshFinance(){
+ const select=$('financeAccount'),selected=select.value;
+ clearFinance();
+ renderFinance();
+ financeRequest=new AbortController();
+ const {signal}=financeRequest;
+ const data=await api('/admin/finance-ai','GET',undefined,signal);
+ signal.throwIfAborted();
+ financeState=data;
+ select.replaceChildren(new Option('请选择账号',''));
+ for(const user of data.accounts){
+  select.add(new Option((user.test_mode?'[测试] ':'')+user.email,user.user_id));
+ }
+ select.value=selected;
+ $('financeAI').hidden=false;
+ renderFinance();
+}
+$('financePaid').onchange=$('financeAccount').onchange=renderFinance;
+/** Serialize edits from this console until the authoritative state has reloaded.
+ * @param {string} path Relative admin endpoint.
+ * @param {{enabled:boolean,paid_confirmed:boolean}|{test_mode:boolean}} data Explicit edit.
+ * @returns {Promise<void>} */
+async function editFinance(path,data){
+ $('financeToggle').disabled=$('financeTestToggle').disabled=true;
+ $('financeAccount').disabled=$('financePaid').disabled=true;
+ const {signal}=financeRequest;
+ await api(path,'PUT',data,signal);
+ signal.throwIfAborted();
+ await refreshFinance();
+}
+bind('financeToggle',async()=>{
+ if($('settings').elements.decision_key.value&&!financeState.enabled)throw Error('请先保存密钥，再确认付费项目');
+ const enabled=!financeState.enabled;
+ await editFinance('/admin/finance-ai',{enabled,paid_confirmed:$('financePaid').checked});
+ notice(enabled?'已启用账单云分析':'已关闭账单云分析');
+},renderFinance);
+bind('financeTestToggle',async()=>{
+ const user=financeState.accounts.find(item=>item.user_id===$('financeAccount').value);
+ const test_mode=!user.test_mode;
+ if(test_mode&&!confirm('为 '+user.email+' 开启不限次数的账单 AI 测试？模型调用仍会产生费用。'))return;
+ await editFinance('/admin/finance-ai/accounts/'+encodeURIComponent(user.user_id),{test_mode});
+ notice(test_mode?'已开启测试模式':'已关闭测试模式，继续使用原有正式额度');
+},renderFinance);
 bind('signin',async()=>{
  const data=Object.fromEntries(new FormData($('signin')));
  session=await api('/auth/login','POST',{...data,device_id:device,device_name:'Web 管理台',device_os:navigator.platform});
@@ -80,6 +155,7 @@ bind('settings',async()=>{
  for(const k in s)if(k.endsWith('_port'))s[k]=Number(s[k]);
  await api('/admin/settings','PUT',s);
  for(const x of document.querySelectorAll('#settings input[type=password]'))x.value='';
+ await refreshFinance();
  notice('已保存，下次请求生效');
 });
 bind('demoDecision',async()=>{

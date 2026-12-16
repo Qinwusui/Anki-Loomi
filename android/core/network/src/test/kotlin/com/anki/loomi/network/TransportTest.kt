@@ -12,6 +12,37 @@ import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 敏感请求必须绑定最初会话，仅传确认过的参数，并兼容历史记录省略的字段。 */
+    @Test fun billAnalysisBindsSessionAndSeparateConsent(): Unit = runTest {
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/finance/analysis", request.url.encodedPath)
+            assertEquals(HttpMethod.Post, request.method)
+            val raw = request.body.toByteArray().decodeToString()
+            val json = codec.parseToJsonElement(raw).jsonObject
+            assertEquals("confirm", json.getValue("action").jsonPrimitive.content)
+            assertEquals("r", json.getValue("report_id").jsonPrimitive.content)
+            assertEquals("once", json.getValue("token").jsonPrimitive.content)
+            assertTrue(json.getValue("details").jsonPrimitive.boolean)
+            respondOk("""{"mine_available":true,"reports":[{"id":"r","group_id":"g","pending_delete":true}]}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            val command = BillRequest(BillAction.Confirm, reportId = "r", details = true, token = "once")
+            val result = api.billAnalysis("s", command)
+            assertTrue(result.mineAvailable)
+            assertTrue(result.reports.single().pendingDelete)
+            assertEquals("g", result.reports.single().groupId)
+            assertTrue(result.reports.single().questions.isEmpty())
+            try {
+                api.billAnalysis("other", command)
+                fail("跨会话请求必须在发送前拒绝")
+            } catch (error: RequestFailure) {
+                assertEquals(401, error.status)
+            }
+            assertEquals(1, engine.requestHistory.size)
+        }
+    }
+
     /** 按 Go 解析顺序核对真实 multipart 字节，验证进度、文件名和首次分片序号。 */
     @Test fun attachmentMultipartSendsMetaThumbnailThenOriginal() = runTest {
         val attachment = ChatAttachment("media", "thumb", "file", "文档.pdf", "application/pdf", 4096)

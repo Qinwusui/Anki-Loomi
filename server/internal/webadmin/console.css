@@ -8,9 +8,15 @@ section{background:rgb(var(--card)/.68);border:1px solid #ffffff73;border-radius
 input,select,button{font:inherit;padding:11px 15px;border:1px solid #8b809f38;border-radius:16px;color:var(--text);min-width:0;background:rgb(var(--card)/.82)}
 button{border:0;cursor:pointer;color:white;font-weight:600;background:linear-gradient(115deg,#be2876,#7644d2);border-radius:999px}
 button:hover{filter:brightness(1.1)}button:disabled{opacity:.55}.quiet,.kick{background:rgb(var(--card)/.7);color:var(--text);padding:8px 14px}.kick,#notice.error{color:var(--danger)}:focus-visible{outline:3px solid var(--secondary)}
-#fields{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr))}
+#fields,#financeControls{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr))}
 fieldset{border:0;min-width:0;align-content:start;border-radius:15px;background:rgb(var(--card)/.46);padding:15px}legend{font-weight:700}
 #metrics{margin-top:15px;flex-wrap:wrap}#metrics b{font-size:23px;display:block;color:var(--secondary)}
 .device{border-top:1px solid #9485ab30;margin-top:13px;padding-top:13px}.device div{overflow-wrap:anywhere}.device span{display:block;font-size:14px}.device button{flex:none}
 #notice{position:sticky;top:10px;z-index:1;text-align:center;border-radius:15px;background:rgb(var(--card)/.96);padding:10px}#notice:empty{display:none}
 @media(max-width:520px){header{gap:6px}strong{font-size:17px}section,#login{padding:18px}header button{font-size:13px;padding:7px}header svg{width:36px}}
+
+#financeControls fieldset{grid-template-columns:minmax(0,1fr);gap:12px}
+#financeControls label{grid-template-columns:minmax(0,1fr)}
+#financePaidRow label{display:flex;align-items:flex-start}
+#financePaid{flex:none;accent-color:var(--primary);width:18px;height:18px;margin:3px 0}
+#financeControls span{font-size:14px}

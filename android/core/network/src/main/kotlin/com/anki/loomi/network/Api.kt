@@ -120,6 +120,10 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
                 client.request("$base/api/v1/$path") {
                     method = verb
                     bearerAuth(token)
+                    // 合并生成包括个人、共同两次分析，超时只放宽该接口。
+                    if (path == "finance/analysis" && body != null) {
+                        timeout { requestTimeoutMillis = 75_000; socketTimeoutMillis = 75_000 }
+                    }
                     if (path == "presence" || path.startsWith("presence/")) header("X-Loomi-Location", "2")
                     if (path == "cycle" || path.startsWith("cycle/")) header("X-Loomi-Cycle", "2")
                     if (body != null) {
@@ -248,6 +252,10 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun replyGuestbook(id: String, value: GuestbookReplyInput): List<GuestbookEntry> =
         call("plaza/guestbook/$id/reply", codec.encodeToString(value), HttpMethod.Put)
     suspend fun deleteGuestbook(id: String): Accepted = call("plaza/guestbook/$id", verb = HttpMethod.Delete)
+    /** 绑定发起操作时的会话。空请求只获取额度和可见历史。 */
+    suspend fun billAnalysis(session: String, command: BillRequest? = null): BillSnapshot =
+        call("finance/analysis", command?.let { codec.encodeToString(it) }, expectedSessionId = session)
+
     suspend fun accounts(): List<Account> = call("finance/accounts")
     suspend fun account(value: AccountInput): Account = call("finance/accounts", codec.encodeToString(value))
     suspend fun updateAccount(id: String, name: String): List<Account> =

@@ -155,6 +155,22 @@ data class Outgoing(
     @SerialName("quote_question_id") val quoteQuestionId: String = "",
     @SerialName("quote_question_title") val quoteQuestionTitle: String = "",
     @SerialName("quote_question_answers_json") val quoteQuestionAnswersJson: String = "",
+    @SerialName("quote_post_id") val quotePostId: String = "",
+    @SerialName("quote_post_author_id") val quotePostAuthorId: String = "",
+    @SerialName("quote_post_title") val quotePostTitle: String = "",
+    @SerialName("quote_post_excerpt") val quotePostExcerpt: String = "",
+    @SerialName("quote_post_media_id") val quotePostMediaId: String = "",
+    @SerialName("quote_tx_id") val quoteTxId: String = "",
+    @SerialName("quote_tx_type") val quoteTxType: String = "",
+    @SerialName("quote_tx_category") val quoteTxCategory: String = "",
+    @SerialName("quote_tx_amount_cents") val quoteTxAmountCents: Long = 0L,
+    @SerialName("quote_tx_currency") val quoteTxCurrency: String = "",
+    @SerialName("quote_tx_account_name") val quoteTxAccountName: String = "",
+    @SerialName("quote_tx_to_account_name") val quoteTxToAccountName: String = "",
+    @SerialName("quote_tx_operator_id") val quoteTxOperatorId: String = "",
+    @SerialName("quote_tx_note") val quoteTxNote: String = "",
+    @SerialName("quote_tx_occurred_at") val quoteTxOccurredAt: Long = 0L,
+    @SerialName("quote_tx_receipt_media_id") val quoteTxReceiptMediaId: String = "",
 )
 
 /** Message 的不可变协议快照，时间戳采用 Unix 秒。 */
@@ -172,6 +188,22 @@ data class Message(
     @SerialName("quote_question_id") val quoteQuestionId: String? = null,
     @SerialName("quote_question_title") val quoteQuestionTitle: String? = null,
     @SerialName("quote_question_answers_json") val quoteQuestionAnswersJson: String? = null,
+    @SerialName("quote_post_id") val quotePostId: String? = null,
+    @SerialName("quote_post_author_id") val quotePostAuthorId: String? = null,
+    @SerialName("quote_post_title") val quotePostTitle: String? = null,
+    @SerialName("quote_post_excerpt") val quotePostExcerpt: String? = null,
+    @SerialName("quote_post_media_id") val quotePostMediaId: String? = null,
+    @SerialName("quote_tx_id") val quoteTxId: String? = null,
+    @SerialName("quote_tx_type") val quoteTxType: String? = null,
+    @SerialName("quote_tx_category") val quoteTxCategory: String? = null,
+    @SerialName("quote_tx_amount_cents") val quoteTxAmountCents: Long? = null,
+    @SerialName("quote_tx_currency") val quoteTxCurrency: String? = null,
+    @SerialName("quote_tx_account_name") val quoteTxAccountName: String? = null,
+    @SerialName("quote_tx_to_account_name") val quoteTxToAccountName: String? = null,
+    @SerialName("quote_tx_operator_id") val quoteTxOperatorId: String? = null,
+    @SerialName("quote_tx_note") val quoteTxNote: String? = null,
+    @SerialName("quote_tx_occurred_at") val quoteTxOccurredAt: Long? = null,
+    @SerialName("quote_tx_receipt_media_id") val quoteTxReceiptMediaId: String? = null,
     @SerialName("recalled_at") val recalledAt: Long? = null,
     @SerialName("read_at") val readAt: Long? = null,
     @SerialName("created_at") val createdAt: Long = 0L,
@@ -190,6 +222,32 @@ data class QuotedQuestion(
     val id: String = "",
     val title: String = "",
     val answers: List<QuotedAnswer> = emptyList(),
+)
+
+/** 甜蜜广场说说引用快照；作者与首图 ID 由服务端冻结。 */
+@Immutable @Serializable
+data class QuotedPost(
+    val id: String = "",
+    val authorId: String = "",
+    val title: String = "",
+    val excerpt: String = "",
+    val mediaId: String = "",
+)
+
+/** 账本流水引用快照；金额采用整数分，occurredAt 为本地展示时区换算的 Unix 秒。 */
+@Immutable @Serializable
+data class QuotedTransaction(
+    val id: String = "",
+    val txType: String = "",
+    val category: String = "",
+    val amountCents: Long = 0L,
+    val currency: String = "",
+    val accountName: String = "",
+    val toAccountName: String = "",
+    val operatorId: String = "",
+    val note: String = "",
+    val occurredAt: Long = 0L,
+    val receiptMediaId: String = "",
 )
 
 /** ReadReceipt 的不可变协议快照，时间戳采用 Unix 秒。 */

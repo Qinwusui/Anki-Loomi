@@ -41,7 +41,8 @@ data class Form(val name: String = "", val opening: String = "", val source: Str
     val category: String = "", val note: String = "", val receiptMediaId: String = "")
 data class State(val accounts: List<Account> = emptyList(), val transactions: List<Transaction> = emptyList(),
     val month: YearMonth = YearMonth.now(), val summary: List<Summary> = emptyList(),
-    val breakdown: List<Pair<String, Long>> = emptyList(), val media: Map<String, File> = emptyMap(), val form: Form = Form())
+    val breakdown: List<Pair<String, Long>> = emptyList(), val media: Map<String, File> = emptyMap(),
+    val form: Form = Form(), val loaded: Boolean = false)
 sealed interface Intent {
     data class Edit(val value: Form) : Intent
     data class Create(val shared: Boolean) : Intent
@@ -63,6 +64,24 @@ fun State.request(uid: String): TransactionInput {
     val amount = cents(form.amount)
     require(amount > 0)
     return TransactionInput(from.id, to?.id.orEmpty(), form.type, amount, form.category, form.note, form.receiptMediaId)
+}
+
+/** 生成聊天引用用的流水快照；账户名与币种缺失时降级为空，由引用卡隐藏空字段。 */
+fun transactionQuote(tx: Transaction, accounts: Map<String, Account>): QuotedTransaction {
+    val account = accounts[tx.accountId]
+    return QuotedTransaction(
+        id = tx.id,
+        txType = tx.txType,
+        category = tx.category.trim(),
+        amountCents = tx.amountCents,
+        currency = account?.currency.orEmpty(),
+        accountName = account?.name.orEmpty(),
+        toAccountName = tx.toAccountId?.let { accounts[it]?.name }.orEmpty(),
+        operatorId = tx.operatorId,
+        note = tx.note.trim(),
+        occurredAt = tx.occurredAt,
+        receiptMediaId = tx.receiptMediaId.orEmpty(),
+    )
 }
 
 /** Finance 的单向状态入口。 */
@@ -97,6 +116,7 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
             archive.saveAccounts(key, accounts)
             archive.saveTransactions(key, rows)
             render(accounts, rows, state.value.month)
+            reduce { copy(loaded = true) }
         }
     }
 

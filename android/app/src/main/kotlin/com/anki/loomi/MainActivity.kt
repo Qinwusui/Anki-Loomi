@@ -225,16 +225,32 @@ class MainActivity : ComponentActivity() {
                                             dailyTargetId = links.dailyTargetId,
                                             dailyTargetTick = links.dailyTargetTick,
                                             onDailyTargetConsumed = links.consumeDailyTarget,
-                                            onQuoteToChat = links.openChatQuote,
+                                            onQuoteToChat = links.openQuestionQuote,
                                         )
                                         Tab.Chat -> ChatRoute(
                                             dial, consumed, back,
-                                            pendingQuestionQuote = links.pendingChatQuote,
-                                            onPendingQuestionQuoteConsumed = links.consumeChatQuote,
+                                            pendingQuestionQuote = links.pendingQuestionQuote,
+                                            onPendingQuestionQuoteConsumed = links.consumeQuestionQuote,
+                                            pendingPostQuote = links.pendingPostQuote,
+                                            onPendingPostQuoteConsumed = links.consumePostQuote,
+                                            pendingTransactionQuote = links.pendingTransactionQuote,
+                                            onPendingTransactionQuoteConsumed = links.consumeTransactionQuote,
                                             onOpenDailyQuestion = links.openDailyQuestion,
+                                            onOpenPlazaPost = links.openPlazaPost,
+                                            onOpenFinanceTransaction = links.openFinanceTransaction,
                                         )
-                                        Tab.Plaza -> PlazaRoute()
-                                        Tab.Finance -> FinanceRoute()
+                                        Tab.Plaza -> PlazaRoute(
+                                            targetPostId = links.plazaTargetId,
+                                            targetPostTick = links.plazaTargetTick,
+                                            onPostTargetConsumed = links.consumePlazaTarget,
+                                            onReplyToChat = links.openPostQuote,
+                                        )
+                                        Tab.Finance -> FinanceRoute(
+                                            targetTransactionId = links.financeTargetId,
+                                            targetTransactionTick = links.financeTargetTick,
+                                            onTransactionTargetConsumed = links.consumeFinanceTarget,
+                                            onQuoteToChat = links.openTransactionQuote,
+                                        )
                                         Tab.Anniversary -> AnniversaryRoute()
                                         Tab.Settings -> SettingsRoute(back)
                                     }
@@ -279,15 +295,29 @@ internal fun destinations(active: Tab, settings: Boolean): List<Tab> = buildList
     if (settings) add(Tab.Settings)
 }
 
-/** 跨 Tab 的每日一问引用握手：首页发出引用请求，聊天页消费并回填输入区。 */
+/** 跨 Tab 的引用握手与回跳定位：业务页发起，聊天页消费引用，聊天页回跳时由目标页定位。 */
 internal data class CrossTabLinks(
-    val pendingChatQuote: QuotedQuestion? = null,
+    val pendingQuestionQuote: QuotedQuestion? = null,
+    val pendingPostQuote: QuotedPost? = null,
+    val pendingTransactionQuote: QuotedTransaction? = null,
     val dailyTargetId: String? = null,
     val dailyTargetTick: Int = 0,
-    val consumeChatQuote: () -> Unit = {},
+    val plazaTargetId: String? = null,
+    val plazaTargetTick: Int = 0,
+    val financeTargetId: String? = null,
+    val financeTargetTick: Int = 0,
+    val consumeQuestionQuote: () -> Unit = {},
+    val consumePostQuote: () -> Unit = {},
+    val consumeTransactionQuote: () -> Unit = {},
     val consumeDailyTarget: () -> Unit = {},
-    val openChatQuote: (QuotedQuestion) -> Unit = {},
+    val consumePlazaTarget: () -> Unit = {},
+    val consumeFinanceTarget: () -> Unit = {},
+    val openQuestionQuote: (QuotedQuestion) -> Unit = {},
+    val openPostQuote: (QuotedPost) -> Unit = {},
+    val openTransactionQuote: (QuotedTransaction) -> Unit = {},
     val openDailyQuestion: (String) -> Unit = {},
+    val openPlazaPost: (String) -> Unit = {},
+    val openFinanceTransaction: (String) -> Unit = {},
 )
 
 /** 使用 Nav3 的预测返回。切换到设置时保留原条目及其 ViewModel。 */
@@ -302,9 +332,15 @@ internal fun Dashboard(
     var previousTab by rememberSaveable { mutableStateOf(Tab.Home) }
     var settings by rememberSaveable { mutableStateOf(false) }
     var dial by rememberSaveable { mutableStateOf(false) }
-    var pendingChatQuote by remember { mutableStateOf<QuotedQuestion?>(null) }
+    var pendingQuestionQuote by remember { mutableStateOf<QuotedQuestion?>(null) }
+    var pendingPostQuote by remember { mutableStateOf<QuotedPost?>(null) }
+    var pendingTransactionQuote by remember { mutableStateOf<QuotedTransaction?>(null) }
     var dailyTargetId by remember { mutableStateOf<String?>(null) }
     var dailyTargetTick by remember { mutableIntStateOf(0) }
+    var plazaTargetId by remember { mutableStateOf<String?>(null) }
+    var plazaTargetTick by remember { mutableIntStateOf(0) }
+    var financeTargetId by remember { mutableStateOf<String?>(null) }
+    var financeTargetTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(current, settings) { onInChatChanged(current == Tab.Chat && !settings) }
     val stack = destinations(current, settings)
     val floating = !tablet && !settings && current != Tab.Chat && !WindowInsets.isImeVisible
@@ -332,8 +368,22 @@ internal fun Dashboard(
         else if (current == Tab.Chat) select(previousTab)
         else select(Tab.Home)
     }
-    fun openChatQuote(question: QuotedQuestion) {
-        pendingChatQuote = question
+    fun openQuestionQuote(question: QuotedQuestion) {
+        pendingQuestionQuote = question
+        pendingPostQuote = null
+        pendingTransactionQuote = null
+        select(Tab.Chat)
+    }
+    fun openPostQuote(post: QuotedPost) {
+        pendingQuestionQuote = null
+        pendingPostQuote = post
+        pendingTransactionQuote = null
+        select(Tab.Chat)
+    }
+    fun openTransactionQuote(transaction: QuotedTransaction) {
+        pendingQuestionQuote = null
+        pendingPostQuote = null
+        pendingTransactionQuote = transaction
         select(Tab.Chat)
     }
     fun openDailyQuestion(id: String) {
@@ -341,14 +391,38 @@ internal fun Dashboard(
         dailyTargetTick += 1
         select(Tab.Home)
     }
+    fun openPlazaPost(id: String) {
+        plazaTargetId = id
+        plazaTargetTick += 1
+        select(Tab.Plaza)
+    }
+    fun openFinanceTransaction(id: String) {
+        financeTargetId = id
+        financeTargetTick += 1
+        select(Tab.Finance)
+    }
     val links = CrossTabLinks(
-        pendingChatQuote = pendingChatQuote,
+        pendingQuestionQuote = pendingQuestionQuote,
+        pendingPostQuote = pendingPostQuote,
+        pendingTransactionQuote = pendingTransactionQuote,
         dailyTargetId = dailyTargetId,
         dailyTargetTick = dailyTargetTick,
-        consumeChatQuote = { pendingChatQuote = null },
+        plazaTargetId = plazaTargetId,
+        plazaTargetTick = plazaTargetTick,
+        financeTargetId = financeTargetId,
+        financeTargetTick = financeTargetTick,
+        consumeQuestionQuote = { pendingQuestionQuote = null },
+        consumePostQuote = { pendingPostQuote = null },
+        consumeTransactionQuote = { pendingTransactionQuote = null },
         consumeDailyTarget = { dailyTargetId = null },
-        openChatQuote = ::openChatQuote,
+        consumePlazaTarget = { plazaTargetId = null },
+        consumeFinanceTarget = { financeTargetId = null },
+        openQuestionQuote = ::openQuestionQuote,
+        openPostQuote = ::openPostQuote,
+        openTransactionQuote = ::openTransactionQuote,
         openDailyQuestion = ::openDailyQuestion,
+        openPlazaPost = ::openPlazaPost,
+        openFinanceTransaction = ::openFinanceTransaction,
     )
 
     CompositionLocalProvider(LocalTablet provides tablet, LocalOpenSettings provides { select(Tab.Settings) }) {

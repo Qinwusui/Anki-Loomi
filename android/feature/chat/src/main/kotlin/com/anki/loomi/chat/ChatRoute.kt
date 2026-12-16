@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -89,7 +90,13 @@ fun ChatRoute(
     onBack: () -> Unit = {},
     pendingQuestionQuote: QuotedQuestion? = null,
     onPendingQuestionQuoteConsumed: () -> Unit = {},
+    pendingPostQuote: QuotedPost? = null,
+    onPendingPostQuoteConsumed: () -> Unit = {},
+    pendingTransactionQuote: QuotedTransaction? = null,
+    onPendingTransactionQuoteConsumed: () -> Unit = {},
     onOpenDailyQuestion: (String) -> Unit = {},
+    onOpenPlazaPost: (String) -> Unit = {},
+    onOpenFinanceTransaction: (String) -> Unit = {},
 ): Unit {
     val vm = koinViewModel<ChatViewModel>()
     val state by vm.state.collectAsStateWithLifecycle()
@@ -100,7 +107,27 @@ fun ChatRoute(
         vm.accept(Intent.QuoteQuestion(question))
         onPendingQuestionQuoteConsumed()
     }
-    ChatScreen(state, draft, requestCall, consumed, onBack, onOpenDailyQuestion, vm::accept)
+    LaunchedEffect(pendingPostQuote) {
+        val post = pendingPostQuote ?: return@LaunchedEffect
+        vm.accept(Intent.QuotePost(post))
+        onPendingPostQuoteConsumed()
+    }
+    LaunchedEffect(pendingTransactionQuote) {
+        val tx = pendingTransactionQuote ?: return@LaunchedEffect
+        vm.accept(Intent.QuoteTransaction(tx))
+        onPendingTransactionQuoteConsumed()
+    }
+    ChatScreen(
+        s = state,
+        draft = draft,
+        requestCall = requestCall,
+        consumed = consumed,
+        onBack = onBack,
+        onOpenDailyQuestion = onOpenDailyQuestion,
+        onOpenPlazaPost = onOpenPlazaPost,
+        onOpenFinanceTransaction = onOpenFinanceTransaction,
+        send = vm::accept,
+    )
 }
 
 private enum class Sheet { Dial, Focus }
@@ -118,6 +145,8 @@ fun ChatScreen(
     consumed: () -> Unit = {},
     onBack: () -> Unit = {},
     onOpenDailyQuestion: (String) -> Unit = {},
+    onOpenPlazaPost: (String) -> Unit = {},
+    onOpenFinanceTransaction: (String) -> Unit = {},
     send: (Intent) -> Unit,
 ): Unit {
     val member = LocalMember.current
@@ -361,6 +390,8 @@ fun ChatScreen(
                                     emojiOpen = false
                                 },
                                 onOpenDailyQuestion = onOpenDailyQuestion,
+                                onOpenPlazaPost = onOpenPlazaPost,
+                                onOpenFinanceTransaction = onOpenFinanceTransaction,
                             )
                             ScrollToBottomFab(
                                 visible = !s.isAtBottom || s.unreadCount > 0,
@@ -373,6 +404,8 @@ fun ChatScreen(
                             draft = draft,
                             quote = s.quote,
                             quoteQuestion = s.quoteQuestion,
+                            quotePost = s.quotePost,
+                            quoteTx = s.quoteTx,
                             draftImages = s.draftImages,
                             media = s.media,
                             urgent = s.urgent,
@@ -389,6 +422,8 @@ fun ChatScreen(
                             onSticker = { send(Intent.Send(it)) },
                             onCancelQuote = { send(Intent.Quote(null)) },
                             onCancelQuestionQuote = { send(Intent.QuoteQuestion(null)) },
+                            onCancelPostQuote = { send(Intent.QuotePost(null)) },
+                            onCancelTransactionQuote = { send(Intent.QuoteTransaction(null)) },
                             onRemoveInlineImage = { send(Intent.RemoveInlineImage(it)) },
                             onRetryInlineImage = { send(Intent.RetryInlineImage(it)) },
                             onCameraPhoto = { cameraPerm.launch(Manifest.permission.CAMERA) },
@@ -443,6 +478,8 @@ fun ChatScreen(
             draft = draft,
             quote = s.quote,
             quoteQuestion = s.quoteQuestion,
+            quotePost = s.quotePost,
+            quoteTx = s.quoteTx,
             draftImages = s.draftImages,
             media = s.media,
             urgent = s.urgent,
@@ -453,6 +490,8 @@ fun ChatScreen(
             onRetryInlineImage = { send(Intent.RetryInlineImage(it)) },
             onCancelQuote = { send(Intent.Quote(null)) },
             onCancelQuestionQuote = { send(Intent.QuoteQuestion(null)) },
+            onCancelPostQuote = { send(Intent.QuotePost(null)) },
+            onCancelTransactionQuote = { send(Intent.QuoteTransaction(null)) },
             onClearDraft = { send(Intent.ClearDraft) },
             onPreviewPhoto = { previewPhoto = it },
             onSend = {
@@ -630,6 +669,8 @@ private fun MessageTimeline(
     onPreviewPhoto: (File) -> Unit,
     onPreviewVideo: (File) -> Unit,
     onOpenDailyQuestion: (String) -> Unit,
+    onOpenPlazaPost: (String) -> Unit,
+    onOpenFinanceTransaction: (String) -> Unit,
     onDismissIme: () -> Unit,
 ) {
     // 只把用户手势触发的滚动视为收起输入法的信号；自动回底/锚定不得抢焦点或隐藏键盘。
@@ -763,6 +804,8 @@ private fun MessageTimeline(
                         item = item,
                         mediaFile = item.mediaId?.let { media[it] },
                         quoteMediaFile = item.quoteMediaId?.let { media[it] },
+                        postQuoteMediaFile = item.quotePost?.mediaId?.takeIf { it.isNotBlank() }?.let { media[it] },
+                        txReceiptMediaFile = item.quoteTx?.receiptMediaId?.takeIf { it.isNotBlank() }?.let { media[it] },
                         msgReactions = reactions[item.messageId].orEmpty(),
                         myUid = myUid,
                         writable = writable,
@@ -777,6 +820,8 @@ private fun MessageTimeline(
                         onPreviewVideo = onPreviewVideo,
                         onOpenReactPicker = onOpenReactPicker,
                         onOpenDailyQuestion = onOpenDailyQuestion,
+                        onOpenPlazaPost = onOpenPlazaPost,
+                        onOpenFinanceTransaction = onOpenFinanceTransaction,
                     )
                 }
             }
@@ -866,6 +911,8 @@ private fun ChatComposer(
     draft: String,
     quote: BubbleItem?,
     quoteQuestion: QuotedQuestion?,
+    quotePost: QuotedPost?,
+    quoteTx: QuotedTransaction?,
     draftImages: List<DraftInlineImage>,
     media: Map<String, File>,
     urgent: Boolean,
@@ -882,6 +929,8 @@ private fun ChatComposer(
     onSticker: (String) -> Unit,
     onCancelQuote: () -> Unit,
     onCancelQuestionQuote: () -> Unit,
+    onCancelPostQuote: () -> Unit,
+    onCancelTransactionQuote: () -> Unit,
     onRemoveInlineImage: (String) -> Unit,
     onRetryInlineImage: (String) -> Unit,
     onCameraPhoto: () -> Unit,
@@ -909,22 +958,51 @@ private fun ChatComposer(
 
     GlassSurface(Modifier.fillMaxWidth().testTag("composer")) {
         Column(Modifier.padding(10.dp), Arrangement.spacedBy(8.dp)) {
-            quoteQuestion?.let { q ->
+            if (quotePost != null) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PlazaQuoteCard(
+                        q = quotePost,
+                        myUid = member.uid,
+                        ink = p.textPrimary,
+                        mediaFile = quotePost.mediaId.takeIf { it.isNotBlank() }?.let { media[it] },
+                        modifier = Modifier.weight(1f).testTag("composer.quotePost"),
+                    )
+                    IconPill(Icons.Rounded.Close, "取消引用", "quote.post.cancel", onClick = onCancelPostQuote)
+                }
+            } else if (quoteTx != null) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FinanceQuoteCard(
+                        q = quoteTx,
+                        myUid = member.uid,
+                        ink = p.textPrimary,
+                        receiptFile = quoteTx.receiptMediaId.takeIf { it.isNotBlank() }?.let { media[it] },
+                        modifier = Modifier.weight(1f).testTag("composer.quoteTx"),
+                    )
+                    IconPill(Icons.Rounded.Close, "取消引用", "quote.tx.cancel", onClick = onCancelTransactionQuote)
+                }
+            } else if (quoteQuestion != null) {
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     DailyQuestionQuoteCard(
-                        q = q,
+                        q = quoteQuestion,
                         myUid = member.uid,
                         ink = p.textPrimary,
                         modifier = Modifier.weight(1f).testTag("composer.quoteQuestion"),
                     )
                     IconPill(Icons.Rounded.Close, "取消引用", "quote.question.cancel", onClick = onCancelQuestionQuote)
                 }
-            }
-            if (quoteQuestion == null) quote?.let { q ->
+            } else quote?.let { q ->
                 val (qSummary, qThumbId) = remember(q) { summarizeBubbleQuote(q) }
                 val qFile = qThumbId?.let { media[it] }
                 Row(
@@ -1113,6 +1191,8 @@ private fun ChatBubbleRow(
     item: BubbleItem,
     mediaFile: File?,
     quoteMediaFile: File?,
+    postQuoteMediaFile: File?,
+    txReceiptMediaFile: File?,
     msgReactions: List<MessageReaction>,
     myUid: String,
     writable: Boolean,
@@ -1127,6 +1207,8 @@ private fun ChatBubbleRow(
     onPreviewPhoto: (File) -> Unit,
     onPreviewVideo: (File) -> Unit,
     onOpenDailyQuestion: (String) -> Unit,
+    onOpenPlazaPost: (String) -> Unit,
+    onOpenFinanceTransaction: (String) -> Unit,
 ) {
     val p = LocalFluentPalette.current
     val config = LocalTheme.current
@@ -1221,32 +1303,54 @@ private fun ChatBubbleRow(
                         if (item.recalled) {
                             Text("消息已撤回", color = ink.copy(.75f), fontSize = 13.sp)
                         } else {
-                            item.quoteQuestion?.let { q ->
-                                DailyQuestionQuoteCard(
+                            item.quotePost?.let { q ->
+                                PlazaQuoteCard(
                                     q = q,
                                     myUid = myUid,
                                     ink = ink,
-                                    modifier = Modifier.testTag("msg.quoteQuestion." + q.id),
-                                    onClick = q.id.takeIf { it.isNotBlank() }?.let { id -> { onOpenDailyQuestion(id) } },
+                                    mediaFile = postQuoteMediaFile.takeIf { q.mediaId.isNotBlank() },
+                                    modifier = Modifier.testTag("msg.quotePost." + q.id),
+                                    onClick = q.id.takeIf { it.isNotBlank() }?.let { id -> { onOpenPlazaPost(id) } },
                                 )
                             }
-                            if (item.quoteQuestion == null) item.quotePreview?.let { qText ->
-                                Row(
-                                    Modifier.clip(RoundedCornerShape(6.dp))
-                                        .clickable(enabled = !item.quoteMsgId.isNullOrBlank()) {
-                                            item.quoteMsgId?.let(onJumpToQuote)
+                            item.quoteTx?.let { q ->
+                                FinanceQuoteCard(
+                                    q = q,
+                                    myUid = myUid,
+                                    ink = ink,
+                                    receiptFile = txReceiptMediaFile.takeIf { q.receiptMediaId.isNotBlank() },
+                                    modifier = Modifier.testTag("msg.quoteTx." + q.id),
+                                    onClick = q.id.takeIf { it.isNotBlank() }?.let { id -> { onOpenFinanceTransaction(id) } },
+                                )
+                            }
+                            if (item.quotePost == null && item.quoteTx == null) {
+                                item.quoteQuestion?.let { q ->
+                                    DailyQuestionQuoteCard(
+                                        q = q,
+                                        myUid = myUid,
+                                        ink = ink,
+                                        modifier = Modifier.testTag("msg.quoteQuestion." + q.id),
+                                        onClick = q.id.takeIf { it.isNotBlank() }?.let { id -> { onOpenDailyQuestion(id) } },
+                                    )
+                                }
+                                if (item.quoteQuestion == null) item.quotePreview?.let { qText ->
+                                    Row(
+                                        Modifier.clip(RoundedCornerShape(6.dp))
+                                            .clickable(enabled = !item.quoteMsgId.isNullOrBlank()) {
+                                                item.quoteMsgId?.let(onJumpToQuote)
+                                            }
+                                            .drawWithContent {
+                                                drawContent()
+                                                drawLine(ink.copy(.6f), Offset.Zero, Offset(0f, size.height), 2.dp.toPx())
+                                            }.padding(start = 8.dp, top = 2.dp, bottom = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (quoteMediaFile != null) {
+                                            LoomiImage(quoteMediaFile, "引用图片", Modifier.size(28.dp).clip(RoundedCornerShape(6.dp)), ContentScale.Crop)
                                         }
-                                        .drawWithContent {
-                                            drawContent()
-                                            drawLine(ink.copy(.6f), Offset.Zero, Offset(0f, size.height), 2.dp.toPx())
-                                        }.padding(start = 8.dp, top = 2.dp, bottom = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    if (quoteMediaFile != null) {
-                                        LoomiImage(quoteMediaFile, "引用图片", Modifier.size(28.dp).clip(RoundedCornerShape(6.dp)), ContentScale.Crop)
+                                        Text(qText, color = ink.copy(.85f), fontSize = 11.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     }
-                                    Text(qText, color = ink.copy(.85f), fontSize = 11.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             if (item.contentMd.isNotEmpty()) {
@@ -1387,6 +1491,8 @@ private fun FullScreenComposerDialog(
     draft: String,
     quote: BubbleItem?,
     quoteQuestion: QuotedQuestion?,
+    quotePost: QuotedPost?,
+    quoteTx: QuotedTransaction?,
     draftImages: List<DraftInlineImage>,
     media: Map<String, File>,
     urgent: Boolean,
@@ -1397,6 +1503,8 @@ private fun FullScreenComposerDialog(
     onRetryInlineImage: (String) -> Unit,
     onCancelQuote: () -> Unit,
     onCancelQuestionQuote: () -> Unit,
+    onCancelPostQuote: () -> Unit,
+    onCancelTransactionQuote: () -> Unit,
     onClearDraft: () -> Unit,
     onPreviewPhoto: (File) -> Unit,
     onSend: () -> Unit,
@@ -1440,22 +1548,51 @@ private fun FullScreenComposerDialog(
                     tags = listOf("fullscreen.edit", "fullscreen.preview"),
                 ) { modeIdx = it }
 
-                quoteQuestion?.let { q ->
+                if (quotePost != null) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        PlazaQuoteCard(
+                            q = quotePost,
+                            myUid = member.uid,
+                            ink = p.textPrimary,
+                            mediaFile = quotePost.mediaId.takeIf { it.isNotBlank() }?.let { media[it] },
+                            modifier = Modifier.weight(1f).testTag("fullscreen.quotePost"),
+                        )
+                        IconPill(Icons.Rounded.Close, "取消引用", "fullscreen.quote.post.cancel", onClick = onCancelPostQuote)
+                    }
+                } else if (quoteTx != null) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FinanceQuoteCard(
+                            q = quoteTx,
+                            myUid = member.uid,
+                            ink = p.textPrimary,
+                            receiptFile = quoteTx.receiptMediaId.takeIf { it.isNotBlank() }?.let { media[it] },
+                            modifier = Modifier.weight(1f).testTag("fullscreen.quoteTx"),
+                        )
+                        IconPill(Icons.Rounded.Close, "取消引用", "fullscreen.quote.tx.cancel", onClick = onCancelTransactionQuote)
+                    }
+                } else if (quoteQuestion != null) {
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         DailyQuestionQuoteCard(
-                            q = q,
+                            q = quoteQuestion,
                             myUid = member.uid,
                             ink = p.textPrimary,
                             modifier = Modifier.weight(1f).testTag("fullscreen.quoteQuestion"),
                         )
                         IconPill(Icons.Rounded.Close, "取消引用", "fullscreen.quote.question.cancel", onClick = onCancelQuestionQuote)
                     }
-                }
-                if (quoteQuestion == null) quote?.let { q ->
+                } else quote?.let { q ->
                     val (qSummary, qThumbId) = remember(q) { summarizeBubbleQuote(q) }
                     val qFile = qThumbId?.let { media[it] }
                     Row(
@@ -2035,6 +2172,134 @@ private fun DailyQuestionQuoteCard(
         }
         if (onClick != null) {
             Text("查看原问题 ›", color = ink.copy(alpha = .58f), fontSize = 9.5.sp)
+        }
+    }
+}
+
+/** 甜蜜广场说说引用卡：作者、完整标题、两行摘要与首图缩略图。 */
+@Composable
+private fun PlazaQuoteCard(
+    q: QuotedPost,
+    myUid: String,
+    ink: Color,
+    mediaFile: File?,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+) {
+    val partnerName = LocalPartnerName.current.ifBlank { "TA" }
+    val author = if (q.authorId == myUid) "我" else partnerName
+    val hasImage = q.mediaId.isNotBlank() || mediaFile != null
+    val excerpt = when {
+        q.excerpt.isNotBlank() -> q.excerpt
+        q.title.isBlank() && hasImage -> "[图片]"
+        q.title.isBlank() -> "（无内容）"
+        else -> ""
+    }
+    val clickModifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+    Column(
+        modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(ink.copy(alpha = .10f))
+            .then(clickModifier)
+            .drawWithContent {
+                drawContent()
+                drawLine(ink.copy(alpha = .62f), Offset.Zero, Offset(0f, size.height), 2.dp.toPx())
+            }
+            .padding(start = 8.dp, top = 4.dp, bottom = 4.dp, end = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text("甜蜜广场 · $author", color = ink.copy(alpha = .64f), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (q.title.isNotBlank()) Text(q.title, color = ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                if (excerpt.isNotBlank()) {
+                    Text(excerpt, color = ink.copy(alpha = .82f), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (onClick != null) {
+                    Text("查看原说说 ›", color = ink.copy(alpha = .58f), fontSize = 9.5.sp)
+                }
+            }
+            if (mediaFile != null) {
+                LoomiImage(mediaFile, "说说首图", Modifier.size(52.dp).clip(RoundedCornerShape(7.dp)), ContentScale.Crop)
+            } else if (hasImage) {
+                Box(
+                    Modifier.size(52.dp).clip(RoundedCornerShape(7.dp)).background(ink.copy(alpha = .12f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Image, null, Modifier.size(20.dp), tint = ink.copy(alpha = .55f))
+                }
+            }
+        }
+    }
+}
+
+/** 账本流水引用卡：类型、分类、金额、账户、日期、操作人、备注与凭证缩略图。 */
+@Composable
+private fun FinanceQuoteCard(
+    q: QuotedTransaction,
+    myUid: String,
+    ink: Color,
+    receiptFile: File?,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+) {
+    val partnerName = LocalPartnerName.current.ifBlank { "TA" }
+    val operator = if (q.operatorId == myUid) "我" else partnerName
+    val category = q.category.ifBlank { q.accountName }
+    val meta = listOf(q.accountName, transactionDateLabel(q.occurredAt), "操作人 $operator")
+        .filter { it.isNotBlank() }.joinToString(" · ")
+    val hasReceipt = q.receiptMediaId.isNotBlank() || receiptFile != null
+    val clickModifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+    Column(
+        modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(ink.copy(alpha = .10f))
+            .then(clickModifier)
+            .drawWithContent {
+                drawContent()
+                drawLine(ink.copy(alpha = .62f), Offset.Zero, Offset(0f, size.height), 2.dp.toPx())
+            }
+            .padding(start = 8.dp, top = 4.dp, bottom = 4.dp, end = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text("账本流水", color = ink.copy(alpha = .64f), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        listOf(transactionTypeLabel(q.txType), category).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "流水" },
+                        Modifier.weight(1f),
+                        color = ink,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(transactionAmountLabel(q), color = ink, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+                if (meta.isNotBlank()) {
+                    Text(meta, color = ink.copy(alpha = .74f), fontSize = 10.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (q.toAccountName.isNotBlank()) {
+                    Text("转入 ${q.toAccountName}", color = ink.copy(alpha = .74f), fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (q.note.isNotBlank()) {
+                    Text(q.note, color = ink.copy(alpha = .82f), fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (onClick != null) {
+                    Text("查看原流水 ›", color = ink.copy(alpha = .58f), fontSize = 9.5.sp)
+                }
+            }
+            if (receiptFile != null) {
+                LoomiImage(receiptFile, "凭证缩略图", Modifier.size(52.dp).clip(RoundedCornerShape(7.dp)), ContentScale.Crop)
+            } else if (hasReceipt) {
+                Box(
+                    Modifier.size(52.dp).clip(RoundedCornerShape(7.dp)).background(ink.copy(alpha = .12f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ReceiptLong, null, Modifier.size(20.dp), tint = ink.copy(alpha = .55f))
+                }
+            }
         }
     }
 }

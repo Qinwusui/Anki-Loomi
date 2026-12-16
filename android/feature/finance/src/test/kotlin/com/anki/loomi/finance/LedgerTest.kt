@@ -25,4 +25,22 @@ class LedgerTest {
         val result = summarize(rows, accounts, "me", YearMonth.of(2026,12), ZoneOffset.UTC).single()
         assertEquals(Summary("CNY", 1000, 1301, 349), result)
     }
+    @Test fun transactionQuoteKeepsSnapshotFields() {
+        val account = Account("a", name = "零花钱", currency = "CNY", ownerUserId = "me", poolType = "personal")
+        val target = Account("b", name = "储蓄", currency = "CNY", ownerUserId = "me", poolType = "personal")
+        val tx = Transaction(
+            id = "t1", accountId = "a", toAccountId = "b", operatorId = "me", txType = "transfer",
+            amountCents = 1234, category = " 转账 ", note = " 每月存钱 ", receiptMediaId = "receipt-1",
+            occurredAt = 1797385000,
+        )
+        val quote = transactionQuote(tx, mapOf("a" to account, "b" to target))
+        assertEquals("t1", quote.id)
+        assertEquals("transfer", quote.txType)
+        assertEquals("转账", quote.category)
+        assertEquals("每月存钱", quote.note)
+        assertEquals("CNY", quote.currency)
+        assertEquals("零花钱", quote.accountName)
+        assertEquals("储蓄", quote.toAccountName)
+        assertEquals("receipt-1", quote.receiptMediaId)
+    }
 }

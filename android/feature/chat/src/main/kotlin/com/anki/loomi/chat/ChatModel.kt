@@ -47,6 +47,8 @@ data class BubbleItem(
     val quotePreview: String?,
     val quoteMediaId: String? = null,
     val quoteQuestion: QuotedQuestion? = null,
+    val quotePost: QuotedPost? = null,
+    val quoteTx: QuotedTransaction? = null,
     val recalled: Boolean,
     val timeText: String,
     val dateLabel: String,
@@ -100,6 +102,8 @@ data class State(
     val items: List<ChatListItem> = emptyList(),
     val quote: BubbleItem? = null,
     val quoteQuestion: QuotedQuestion? = null,
+    val quotePost: QuotedPost? = null,
+    val quoteTx: QuotedTransaction? = null,
     val focusComposerTick: Int = 0,
     val myPresence: Presence? = null,
     val partnerPresence: Presence? = null,
@@ -138,6 +142,8 @@ sealed interface Intent {
     data class Send(val sticker: String = "") : Intent
     data class Quote(val row: BubbleItem?) : Intent
     data class QuoteQuestion(val question: QuotedQuestion?) : Intent
+    data class QuotePost(val post: QuotedPost?) : Intent
+    data class QuoteTransaction(val transaction: QuotedTransaction?) : Intent
     data object Nudge : Intent
     data class Retry(val clientMsgId: String) : Intent
     data class Recall(val messageId: String) : Intent
@@ -330,6 +336,14 @@ fun buildChatItems(
         val qQuestion = if (o.quoteQuestionId.isNotBlank()) quotedQuestion(
             o.quoteQuestionId, o.quoteQuestionTitle, o.quoteQuestionAnswersJson,
         ) else null
+        val qPost = if (o.quotePostId.isNotBlank()) quotedPost(
+            o.quotePostId, o.quotePostAuthorId, o.quotePostTitle, o.quotePostExcerpt, o.quotePostMediaId,
+        ) else null
+        val qTx = if (o.quoteTxId.isNotBlank()) quotedTransaction(
+            o.quoteTxId, o.quoteTxType, o.quoteTxCategory, o.quoteTxAmountCents, o.quoteTxCurrency,
+            o.quoteTxAccountName, o.quoteTxToAccountName, o.quoteTxOperatorId, o.quoteTxNote,
+            o.quoteTxOccurredAt, o.quoteTxReceiptMediaId,
+        ) else null
         val sticker = o.msgType == "sticker" && o.mediaId.isBlank() && o.quoteMsgId.isBlank() && o.contentMd.length <= 4
         rawNodes.add(
             BubbleItem(
@@ -345,6 +359,8 @@ fun buildChatItems(
                 quotePreview = qPreview,
                 quoteMediaId = qMediaId,
                 quoteQuestion = qQuestion,
+                quotePost = qPost,
+                quoteTx = qTx,
                 recalled = false,
                 timeText = zdt.toLocalTime().format(timeFmt),
                 dateLabel = formatDateLabel(zdt.toLocalDate(), today),
@@ -390,6 +406,12 @@ fun buildChatItems(
         val qMsg = m.quoteMsgId?.let { byId[it] }
         val (qPreview, qMediaId) = if (m.quoteMsgId != null) summarizeQuote(qMsg) else (null to null)
         val qQuestion = quotedQuestion(m.quoteQuestionId, m.quoteQuestionTitle, m.quoteQuestionAnswersJson)
+        val qPost = quotedPost(m.quotePostId, m.quotePostAuthorId, m.quotePostTitle, m.quotePostExcerpt, m.quotePostMediaId)
+        val qTx = quotedTransaction(
+            m.quoteTxId, m.quoteTxType, m.quoteTxCategory, m.quoteTxAmountCents, m.quoteTxCurrency,
+            m.quoteTxAccountName, m.quoteTxToAccountName, m.quoteTxOperatorId, m.quoteTxNote,
+            m.quoteTxOccurredAt, m.quoteTxReceiptMediaId,
+        )
         val sticker = m.recalledAt == null && m.mediaId == null && m.quoteMsgId == null &&
             m.msgType == "sticker" && m.contentMd.length <= 4
         val status = if (m.readAt != null) MsgStatus.Read else MsgStatus.Sent
@@ -407,6 +429,8 @@ fun buildChatItems(
                 quotePreview = qPreview,
                 quoteMediaId = qMediaId,
                 quoteQuestion = qQuestion,
+                quotePost = qPost,
+                quoteTx = qTx,
                 recalled = m.recalledAt != null,
                 timeText = zdt.toLocalTime().format(timeFmt),
                 dateLabel = formatDateLabel(zdt.toLocalDate(), today),
@@ -672,6 +696,8 @@ class ChatViewModel(
                     msg.quoteMsgId?.let { qid ->
                         summarizeQuote(byId[qid]).second?.let(::add)
                     }
+                    msg.quotePostMediaId?.takeIf { it.isNotBlank() }?.let(::add)
+                    msg.quoteTxReceiptMediaId?.takeIf { it.isNotBlank() }?.let(::add)
                 }
             }
         }
@@ -682,6 +708,23 @@ class ChatViewModel(
                     val file = api.cachedMedia(id, cache)
                     reduce { copy(media = media + (id to file)) }
                 } finally { prefetching.remove(id) }
+            }
+        }
+    }
+
+    /** 引用广场说说首图或流水凭证时异步预取缩略图；失败不弹出错误提示。 */
+    private fun prefetchQuoteMedia(id: String?) {
+        if (id.isNullOrBlank() || state.value.media.containsKey(id) || !prefetching.add(id)) return
+        perform {
+            try {
+                val file = api.cachedMedia(id, cache)
+                reduce { copy(media = media + (id to file)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 缩略图不可用不应阻断引用与发送。
+            } finally {
+                prefetching.remove(id)
             }
         }
     }
@@ -887,14 +930,47 @@ class ChatViewModel(
                 notifyTyping(nextText)
             }
             is Intent.Quote -> reduce {
-                copy(quote = intent.row, quoteQuestion = if (intent.row != null) null else quoteQuestion)
+                copy(
+                    quote = intent.row,
+                    quoteQuestion = if (intent.row != null) null else quoteQuestion,
+                    quotePost = if (intent.row != null) null else quotePost,
+                    quoteTx = if (intent.row != null) null else quoteTx,
+                )
             }
             is Intent.QuoteQuestion -> reduce {
                 if (intent.question != null) copy(
                     quote = null,
                     quoteQuestion = intent.question,
+                    quotePost = null,
+                    quoteTx = null,
                     focusComposerTick = focusComposerTick + 1,
                 ) else copy(quoteQuestion = null)
+            }
+            is Intent.QuotePost -> {
+                val post = intent.post
+                reduce {
+                    if (post != null) copy(
+                        quote = null,
+                        quoteQuestion = null,
+                        quotePost = post,
+                        quoteTx = null,
+                        focusComposerTick = focusComposerTick + 1,
+                    ) else copy(quotePost = null)
+                }
+                prefetchQuoteMedia(post?.mediaId)
+            }
+            is Intent.QuoteTransaction -> {
+                val tx = intent.transaction
+                reduce {
+                    if (tx != null) copy(
+                        quote = null,
+                        quoteQuestion = null,
+                        quotePost = null,
+                        quoteTx = tx,
+                        focusComposerTick = focusComposerTick + 1,
+                    ) else copy(quoteTx = null)
+                }
+                prefetchQuoteMedia(tx?.receiptMediaId)
             }
             Intent.Nudge -> perform { api.nudge(); emit("想念已送出") }
             is Intent.Link -> reduce { copy(url = intent.text) }
@@ -944,17 +1020,42 @@ class ChatViewModel(
                 val text = if (isSticker) intent.sticker else expandDraftBlocks(_draft.value, s.draftImages)
                 val kind = when {
                     isSticker -> "sticker"
-                    s.quote != null || s.quoteQuestion != null -> "quote"
+                    s.quote != null || s.quoteQuestion != null || s.quotePost != null || s.quoteTx != null -> "quote"
                     else -> "markdown"
                 }
                 val key = messageKey()
-                val question = if (isSticker) null else s.quoteQuestion.takeIf { s.quote == null }
+                val messageQuote = if (isSticker) null else s.quote
+                val question = if (isSticker) null else s.quoteQuestion.takeIf {
+                    messageQuote == null && s.quotePost == null && s.quoteTx == null
+                }
+                val post = if (isSticker) null else s.quotePost.takeIf {
+                    messageQuote == null && s.quoteQuestion == null && s.quoteTx == null
+                }
+                val tx = if (isSticker) null else s.quoteTx.takeIf {
+                    messageQuote == null && s.quoteQuestion == null && s.quotePost == null
+                }
                 val value = Outgoing(
                     key, kind, text,
-                    quoteMsgId = s.quote?.messageId.orEmpty(),
+                    quoteMsgId = messageQuote?.messageId.orEmpty(),
                     quoteQuestionId = question?.id.orEmpty(),
                     quoteQuestionTitle = question?.title.orEmpty(),
                     quoteQuestionAnswersJson = question?.answers?.let(::encodeQuotedAnswers).orEmpty(),
+                    quotePostId = post?.id.orEmpty(),
+                    quotePostAuthorId = post?.authorId.orEmpty(),
+                    quotePostTitle = post?.title.orEmpty(),
+                    quotePostExcerpt = post?.excerpt.orEmpty(),
+                    quotePostMediaId = post?.mediaId.orEmpty(),
+                    quoteTxId = tx?.id.orEmpty(),
+                    quoteTxType = tx?.txType.orEmpty(),
+                    quoteTxCategory = tx?.category.orEmpty(),
+                    quoteTxAmountCents = tx?.amountCents ?: 0L,
+                    quoteTxCurrency = tx?.currency.orEmpty(),
+                    quoteTxAccountName = tx?.accountName.orEmpty(),
+                    quoteTxToAccountName = tx?.toAccountName.orEmpty(),
+                    quoteTxOperatorId = tx?.operatorId.orEmpty(),
+                    quoteTxNote = tx?.note.orEmpty(),
+                    quoteTxOccurredAt = tx?.occurredAt ?: 0L,
+                    quoteTxReceiptMediaId = tx?.receiptMediaId.orEmpty(),
                 )
                 require(value.contentMd.isNotBlank() && codec.encodeToString(value).toByteArray().size <= 65536)
                 if (!isSticker) {
@@ -967,6 +1068,8 @@ class ChatViewModel(
                     copy(
                         quote = null,
                         quoteQuestion = null,
+                        quotePost = null,
+                        quoteTx = null,
                         urgent = false,
                         unreadCount = 0,
                         pendingScrollToKey = key,

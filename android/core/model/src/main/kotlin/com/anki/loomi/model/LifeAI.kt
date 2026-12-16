@@ -1,0 +1,79 @@
+package com.anki.loomi.model
+
+import androidx.compose.runtime.Immutable
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+/** 一次明确的操作。预览和确认共用来源与输入，只有确认携带一次性 [token]。 */
+@Immutable @Serializable
+data class LifeRequest(
+    val action: String,
+    val feature: String = "",
+    val period: String = "",
+    val text: String = "",
+    val style: String = "",
+    val ids: List<String> = emptyList(),
+    val images: List<String> = emptyList(),
+    val token: String = "",
+    val id: String = "",
+    val agree: Boolean = false,
+    @SerialName("goal_cents") val goalCents: Long = 0,
+    @SerialName("saved_cents") val savedCents: Long = 0,
+    @SerialName("monthly_cents") val monthlyCents: Long = 0,
+    val note: String = "",
+)
+
+/** 票据入账以草稿 [id] 去重，所有明细一并提交。 */
+@Serializable
+data class LifeEntries(val id: String, val entries: List<TransactionInput>)
+
+/** 当前配对与用户可见的服务端快照，未返回的授权和开关默认关闭。 */
+@Immutable @Serializable
+data class LifeState(
+    val enabled: Boolean = false,
+    val testing: Boolean = false,
+    val consent: Boolean = false,
+    @SerialName("partner_consent") val partnerConsent: Boolean = false,
+    val features: List<LifeQuota> = emptyList(),
+    val preview: String = "",
+    val token: String = "",
+    val message: String = "",
+    val drafts: List<LifeDraft> = emptyList(),
+    val sources: List<LifeSource> = emptyList(),
+)
+
+/** 单功能开关、限额和本周期剩余次数均以服务端为准。 */
+@Immutable @Serializable
+data class LifeQuota(
+    val feature: String, val label: String = "", val enabled: Boolean = false,
+    val limit: Int = 0, val window: String = "", val remaining: Int = 0,
+)
+
+/** 仅返回用户可选的来源索引，聊天正文由服务端在授权后预览。 */
+@Immutable @Serializable
+data class LifeSource(val id: String, val kind: String, val label: String = "")
+
+/** 已生成的草稿，时间为 Unix 秒。仅 [owner] 可以删除或主动共享。 */
+@Immutable @Serializable
+data class LifeDraft(
+    val id: String, val feature: String, val title: String = "", val body: String = "",
+    @SerialName("created_at") val createdAt: Long = 0,
+    val period: String = "",
+    val items: List<LifeItem> = emptyList(),
+    val photos: List<String> = emptyList(),
+    val shared: Boolean = false,
+    val owner: Boolean = false,
+    @SerialName("goal_cents") val goalCents: Long = 0,
+    @SerialName("saved_cents") val savedCents: Long = 0,
+    @SerialName("monthly_cents") val monthlyCents: Long = 0,
+    val note: String = "",
+    val posted: Boolean = false,
+    val favorite: Boolean = false,
+)
+
+/** 结构化明细可以表示方案、章节、问题或记账候选项，金额单位为分。 */
+@Immutable @Serializable
+data class LifeItem(
+    val title: String = "", val body: String = "", val category: String = "",
+    val kind: String = "", val date: String = "", val currency: String = "", val cents: Long = 0,
+)

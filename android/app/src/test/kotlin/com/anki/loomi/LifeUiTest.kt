@@ -1,0 +1,113 @@
+package com.anki.loomi
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import com.anki.loomi.designsystem.Action
+import com.anki.loomi.designsystem.FluentGlassTheme
+import com.anki.loomi.designsystem.LocalLifeAI
+import com.anki.loomi.model.LifeDraft
+import org.koin.compose.KoinIsolatedContext
+import org.koin.core.module.dsl.viewModel
+import org.koin.dsl.module
+import org.koin.dsl.koinApplication
+import androidx.compose.runtime.DisposableEffect
+import com.anki.loomi.model.LifeQuota
+import com.anki.loomi.model.LifeRequest
+import com.anki.loomi.model.LifeState
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.Base64
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** 在本地虚拟界面验证输入与预览分隔以及图片重编码。 */
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class, qualifiers = "w390dp-h844dp")
+class LifeUiTest {
+    @get:Rule val ui = createComposeRule()
+
+    /** 功能页仅能请求预览，不可直接提交付费生成。 */
+    @Test fun inputCannotSkipPreview(): Unit {
+        val events = mutableListOf<LifeIntent>()
+        val state = LifePanel(session = "s", remote = LifeState(enabled = true,
+            features = listOf(LifeQuota("date", enabled = true, remaining = 1))),
+            form = LifeRequest("preview", "date"))
+        ui.setContent {
+            FluentGlassTheme {
+                LifeSheet(state, { events.add(it) }, {})
+            }
+        }
+        ui.onNodeWithTag("life.confirm").assertDoesNotExist()
+        ui.onNodeWithTag("life.preview").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(listOf(LifeIntent.Preview), events) }
+    }
+
+    /** 旋转前的原图和元数据不直接外发，预览和请求使用同一张压缩 JPEG。 */
+    @Test fun photoIsResizedAndReencoded(): Unit {
+        val source = Bitmap.createBitmap(2400, 800, Bitmap.Config.ARGB_8888)
+        val out = ByteArrayOutputStream()
+        source.compress(Bitmap.CompressFormat.PNG, 100, out)
+        source.recycle()
+        val raw = out.toByteArray()
+        val jpeg = Base64.getDecoder().decode(lifeJPEG { ByteArrayInputStream(raw) })
+        assertTrue(jpeg.size in 1..900 * 1024)
+        val image = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+        assertTrue(image.width in 1..1600)
+        assertEquals(3f, image.width.toFloat() / image.height, .02f)
+        image.recycle()
+    }
+
+    /** 总入口经过预览进入私有草稿。点击分享后仍可以取消，不会触发网络回写。 */
+    @Test fun menuPreviewAndPrivateDraft(): Unit {
+        val calls = mutableListOf<String>()
+        val state = LifeState(enabled = true, features = listOf(LifeQuota("date", enabled = true, remaining = 1)))
+        val bindings = module {
+            viewModel {
+                LifeModel { _, request ->
+                    calls.add(request?.action ?: "load")
+                    when (request?.action) {
+                        null -> state
+                        "preview" -> state.copy(token = "once", preview = "周末公园约会")
+                        "confirm" -> state.copy(drafts = listOf(LifeDraft("new", "date", title = "野餐", owner = true)))
+                        else -> error("禁止自动分享")
+                    }
+                }
+            }
+        }
+        // 隔离 Robolectric 同进程其他页面的全局 Koin，验证本次注册的生命周期。
+        val application = koinApplication { modules(bindings) }
+        ui.setContent {
+            DisposableEffect(application) { onDispose { application.close() } }
+            KoinIsolatedContext(application) {
+                FluentGlassTheme {
+                    LifeHost("session", {}) {
+                        val launcher = LocalLifeAI.current
+                        Action("打开", "open") { launcher?.open("") }
+                    }
+                }
+            }
+        }
+        fun tap(tag: String): Unit {
+            ui.waitUntil(5_000) { ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithTag(tag).performScrollTo().performClick()
+        }
+        ui.onNodeWithTag("open").performClick()
+        tap("life.tool.date")
+        tap("life.preview")
+        tap("life.confirm")
+        tap("life.share")
+        tap("life.cancel")
+        tap("life.result.back")
+        ui.onNodeWithTag("life.history.new").assertExists()
+        ui.runOnIdle { assertEquals(listOf("load", "preview", "confirm"), calls) }
+    }
+}

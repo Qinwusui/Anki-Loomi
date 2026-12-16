@@ -238,6 +238,9 @@ class MainActivity : ComponentActivity() {
                                 !member.paired -> UnpairedAccount(active)
                                 else -> DecisionHost(active.sessionId, member, call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle) {
                                     Dashboard(
+                                        lifeSession = active.sessionId.takeIf {
+                                            member.writable && !(call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle)
+                                        },
                                         onInChatChanged = chatAlerts::chatVisible,
                                         notificationTarget = chatTarget,
                                         onNotificationHandled = { chatTarget = null },
@@ -252,6 +255,8 @@ class MainActivity : ComponentActivity() {
                                         )
                                         Tab.Chat -> ChatRoute(
                                             dial, consumed, back,
+                                            pendingLifeText = links.pendingLifeText,
+                                            consumeLifeText = links.consumeLifeText,
                                             pendingQuestionQuote = links.pendingQuestionQuote,
                                             onPendingQuestionQuoteConsumed = links.consumeQuestionQuote,
                                             pendingPostQuote = links.pendingPostQuote,
@@ -359,6 +364,8 @@ internal data class CrossTabLinks(
     val pendingCycle: PendingCycleCard? = null,
     val consumeCycle: () -> Unit,
     val openCycle: (PendingCycleCard) -> Unit,
+    val pendingLifeText: String? = null,
+    val consumeLifeText: () -> Unit = {},
     val pendingQuestionQuote: QuotedQuestion? = null,
     val pendingPostQuote: QuotedPost? = null,
     val pendingTransactionQuote: QuotedTransaction? = null,
@@ -388,6 +395,7 @@ internal fun Dashboard(
     onInChatChanged: (Boolean) -> Unit = {},
     notificationTarget: String? = null,
     onNotificationHandled: () -> Unit = {},
+    lifeSession: String? = null,
     content: @Composable (Tab, () -> Unit, Boolean, () -> Unit, CrossTabLinks) -> Unit,
 ) {
     val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
@@ -396,6 +404,8 @@ internal fun Dashboard(
     var previousTab by rememberSaveable { mutableStateOf(Tab.Home) }
     var settings by rememberSaveable { mutableStateOf(false) }
     var dial by rememberSaveable { mutableStateOf(false) }
+    // 只在当前会话内交给聊天编辑器，不写入 SavedState，也不自动发送。
+    var pendingLifeText by remember(lifeSession) { mutableStateOf<String?>(null) }
     var pendingQuestionQuote by remember { mutableStateOf<QuotedQuestion?>(null) }
     var pendingPostQuote by remember { mutableStateOf<QuotedPost?>(null) }
     var pendingTransactionQuote by remember { mutableStateOf<QuotedTransaction?>(null) }
@@ -489,6 +499,8 @@ internal fun Dashboard(
             pendingCycle = card
             select(Tab.Chat)
         },
+        pendingLifeText = pendingLifeText,
+        consumeLifeText = { pendingLifeText = null },
         pendingQuestionQuote = pendingQuestionQuote,
         pendingPostQuote = pendingPostQuote,
         pendingTransactionQuote = pendingTransactionQuote,
@@ -512,6 +524,10 @@ internal fun Dashboard(
         openFinanceTransaction = ::openFinanceTransaction,
     )
 
+    LifeHost(lifeSession, onChatDraft = { text ->
+        pendingLifeText = text
+        select(Tab.Chat)
+    }) {
     CompositionLocalProvider(LocalTablet provides tablet, LocalOpenSettings provides { select(Tab.Settings) }) {
         Row(Modifier.fillMaxSize()) {
             if (tablet) TabletRail(stack.last(), ::select) { select(Tab.Chat); dial = true }
@@ -549,6 +565,7 @@ internal fun Dashboard(
                 }
             }
         }
+    }
     }
 }
 

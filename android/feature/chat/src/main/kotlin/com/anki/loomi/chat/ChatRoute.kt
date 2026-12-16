@@ -86,6 +86,16 @@ import kotlin.math.roundToInt
 val LocalStartCompanion: ProvidableCompositionLocal<(SessionMode, Boolean, Boolean) -> Unit> =
     staticCompositionLocalOf { { _, _, _ -> } }
 
+/** 宿主传递一次性聊天草稿，AI 操作端不能触发发送。 */
+val LocalLifeChatDraft: ProvidableCompositionLocal<((String) -> Unit)?> = compositionLocalOf { null }
+
+/** 追加候选回复，保留当前输入及内嵌图片占位。 */
+internal fun appendLifeText(draft: String, reply: String): String = when {
+    reply.isBlank() -> draft
+    draft.isEmpty() || draft.endsWith("\n") -> draft + reply.trim()
+    else -> draft + "\n" + reply.trim()
+}
+
 /** 仅路由层依赖 ViewModel。[pendingCycle] 只交接一次，投屏时由 [hideCycleCards] 阻断展示和刷新。 */
 @Composable
 fun ChatRoute(
@@ -105,6 +115,8 @@ fun ChatRoute(
     onPendingCycleConsumed: () -> Unit = {},
     hideCycleCards: Boolean = false,
     quoteMemory: ChatQuoteMemory? = null,
+    pendingLifeText: String? = null,
+    consumeLifeText: () -> Unit = {},
 ): Unit {
     val vm = koinViewModel<ChatViewModel>()
     val state by vm.state.collectAsStateWithLifecycle()
@@ -129,6 +141,12 @@ fun ChatRoute(
             vm.accept(Intent.VisibleCycles(emptyList()))
             vm.accept(Intent.ClearCycle)
         }
+    }
+    LaunchedEffect(vm, pendingLifeText, state.cycleSending) {
+        val text = pendingLifeText ?: return@LaunchedEffect
+        if (state.cycleSending) return@LaunchedEffect
+        vm.accept(Intent.Type(appendLifeText(vm.draft.value, text)))
+        consumeLifeText()
     }
     LaunchedEffect(vm, pendingCycle) {
         pendingCycle ?: return@LaunchedEffect
@@ -400,6 +418,7 @@ fun ChatScreen(
                         IconPill(Icons.Rounded.MoreVert, "更多", "chat.more", moreOpen) { moreOpen = true }
                         if (moreOpen) {
                             ChatMoreGlassPopover(
+                                draft = draft,
                                 searching = s.searching,
                                 mineFocus = s.mine,
                                 partnerFocus = s.partnerFocus != null,
@@ -1426,7 +1445,10 @@ private fun ChatBubbleRow(
                         Column(
                             Modifier.testTag("message." + (item.messageId.ifBlank { item.stableKey }))
                                 .then(if (standaloneCard) Modifier else Modifier.clip(shape).then(fill))
-                                .clickable(enabled = actionable || (item.status == MsgStatus.Failed && item.transfer == null)) {
+                                .combinedClickable(
+                                    enabled = actionable || (item.status == MsgStatus.Failed && item.transfer == null),
+                                    onLongClick = if (actionable) ({ menuOpen = true }) else null,
+                                ) {
                                     if (item.status == MsgStatus.Failed) onRetry(item.stableKey)
                                     else menuOpen = true
                                 }
@@ -1864,6 +1886,7 @@ private fun FullScreenComposerDialog(
 
 @Composable
 private fun ChatMoreGlassPopover(
+    draft: String,
     searching: Boolean,
     mineFocus: Boolean,
     partnerFocus: Boolean,
@@ -1927,6 +1950,19 @@ private fun ChatMoreGlassPopover(
                         HorizontalDivider(color = p.borderHighlight.copy(alpha = 0.28f))
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val life = LocalLifeAI.current
+                        if (writable && life != null) {
+                            GlassPopoverActionRow(
+                                icon = Icons.Rounded.AutoAwesome,
+                                label = if (draft.isBlank()) "AI 聊天助手" else "用 AI 编辑草稿",
+                                tone = p.primary,
+                                modifier = Modifier.testTag("chat.ai.draft"),
+                                onClick = {
+                                    onDismiss()
+                                    life.open("chat", text = draft)
+                                },
+                            )
+                        }
                         GlassPopoverActionRow(
                             icon = Icons.Rounded.Search,
                             label = if (searching) "关闭搜索" else "搜索消息",
@@ -2011,11 +2047,12 @@ private fun GlassPopoverActionRow(
     label: String,
     tone: Color,
     badge: String? = null,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val p = LocalFluentPalette.current
     Row(
-        Modifier.fillMaxWidth()
+        modifier.fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -2132,7 +2169,13 @@ private fun MessageGlassMenuPopup(
                     }
                 }
             }
+            val life = LocalLifeAI.current
             val showCopy = item.contentMd.isNotBlank()
+            // 只交接已发送文字的 ID，不转发引用卡片、撤回内容或本地附件。
+            val eligible = writable && showCopy && !item.isCycleCard && !item.recalled &&
+                item.status in listOf(MsgStatus.Sent, MsgStatus.Read) &&
+                item.msgType in listOf("markdown", "text") &&
+                item.messageId !in LocalDecisions.current?.invitations.orEmpty()
             val showQuote = item.messageId.isNotBlank()
             val showRecall = mine && item.messageId.isNotBlank()
             if (showCopy || showQuote || showRecall) {
@@ -2143,7 +2186,8 @@ private fun MessageGlassMenuPopup(
                     border = BorderStroke(1.dp, borderBrush),
                 ) {
                     Column(
-                        Modifier.widthIn(min = 172.dp, max = 216.dp).padding(6.dp),
+                        Modifier.widthIn(min = 172.dp, max = 216.dp)
+                            .verticalScroll(rememberScrollState()).padding(6.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         if (showCopy) {
@@ -2161,6 +2205,28 @@ private fun MessageGlassMenuPopup(
                                 tint = p.secondary,
                                 modifier = Modifier.testTag("quote." + item.messageId),
                                 onClick = onQuote,
+                            )
+                        }
+                        if (life != null && eligible && showQuote) {
+                            MessageGlassActionItem(
+                                icon = Icons.Rounded.AutoAwesome,
+                                label = "AI 聊天助手",
+                                tint = p.primary,
+                                modifier = Modifier.testTag("chat.ai." + item.messageId),
+                                onClick = {
+                                    onDismiss()
+                                    life.open("chat", ids = listOf(item.messageId))
+                                },
+                            )
+                            MessageGlassActionItem(
+                                icon = Icons.AutoMirrored.Rounded.ReceiptLong,
+                                label = "识别账单",
+                                tint = p.primary,
+                                modifier = Modifier.testTag("chat.receipt." + item.messageId),
+                                onClick = {
+                                    onDismiss()
+                                    life.open("receipt", ids = listOf(item.messageId))
+                                },
                             )
                         }
                         if (showRecall) {

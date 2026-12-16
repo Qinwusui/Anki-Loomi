@@ -120,8 +120,8 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
                 client.request("$base/api/v1/$path") {
                     method = verb
                     bearerAuth(token)
-                    // 合并生成包括个人、共同两次分析，超时只放宽该接口。
-                    if (path == "finance/analysis" && body != null) {
+                    // 仅为可能等待模型生成的请求放宽超时。
+                    if ((path == "finance/analysis" || path == "life-ai") && body != null) {
                         timeout { requestTimeoutMillis = 75_000; socketTimeoutMillis = 75_000 }
                     }
                     if (path == "presence" || path.startsWith("presence/")) header("X-Loomi-Location", "2")
@@ -133,6 +133,16 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
                 }
             })
         }
+
+    /** 读取可用来源或提交指定操作，登录切换后不再发送旧草稿。 */
+    suspend fun lifeAI(session: String, request: LifeRequest? = null): LifeState = withContext(io) {
+        // 最多四张图片的 Base64 编码和请求序列化均须避开主线程。
+        call("life-ai", request?.let { codec.encodeToString(it) }, expectedSessionId = session)
+    }
+
+    /** 收据经用户核对后，按草稿唯一标识原子入账。 */
+    suspend fun lifeEntries(session: String, id: String, entries: List<TransactionInput>): Accepted =
+        call("life-ai/entries", codec.encodeToString(LifeEntries(id, entries)), expectedSessionId = session)
 
     suspend fun devices(admin: Boolean = false): List<Device> = call(if (admin) "admin/devices" else "devices")
     suspend fun kick(id: String, admin: Boolean = false): Accepted =

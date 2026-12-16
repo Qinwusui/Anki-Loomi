@@ -12,6 +12,69 @@ import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 月存计划使用整数分，收藏状态在历史刷新时保留。 */
+    @Test fun lifeMonthlyPlanAndFavorite(): Unit = runTest {
+        val engine = MockEngine { request ->
+            val body = codec.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+            assertEquals(3800L, body.getValue("monthly_cents").jsonPrimitive.long)
+            respondOk("""{"drafts":[{"id":"d","feature":"date","monthly_cents":3800,"favorite":true}]}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            val draft = api.lifeAI("s", LifeRequest("save", id = "d", monthlyCents = 3800)).drafts.single()
+            assertTrue(draft.favorite)
+            assertEquals(3800L, draft.monthlyCents)
+        }
+    }
+
+    /** 识别草稿与多笔记录须随会话原子提交，金额使用整数分。 */
+    @Test fun lifeAIEntries(): Unit = runTest {
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/life-ai/entries", request.url.encodedPath)
+            assertEquals(HttpMethod.Post, request.method)
+            val body = codec.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+            assertEquals("draft", body.getValue("id").jsonPrimitive.content)
+            val first = body.getValue("entries").jsonArray.single().jsonObject
+            assertEquals(128L, first.getValue("amount_cents").jsonPrimitive.long)
+            respondOk("""{"ok":true}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            assertTrue(api.lifeEntries("s", "draft", listOf(TransactionInput(amountCents = 128))).ok)
+        }
+    }
+
+    /** 新会话不能复用上一位用户的预览，协议必须保留照片、来源和草稿归属。 */
+    @Test fun lifeAIPreview(): Unit = runTest {
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/life-ai", request.url.encodedPath)
+            assertEquals(HttpMethod.Post, request.method)
+            val raw = codec.parseToJsonElement(request.body.toByteArray().decodeToString())
+            assertEquals(codec.parseToJsonElement(
+                """{"action":"preview","feature":"memoir","ids":["p"],"images":["test"]}"""), raw)
+            respondOk("""{"enabled":true,"partner_consent":true,"preview":"摘要","token":"once",
+                "sources":[{"id":"p","kind":"photo","label":"春游"}],
+                "drafts":[{"id":"d","feature":"memoir","created_at":12,"owner":true,"photos":["p"]}]}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            val request = LifeRequest("preview", "memoir", ids = listOf("p"), images = listOf("test"))
+            val state = api.lifeAI("s", request)
+            assertTrue(state.partnerConsent && !state.consent)
+            assertTrue(state.drafts.single().owner)
+            assertEquals(12L, state.drafts.single().createdAt)
+            assertEquals("p", state.sources.single().id)
+            assertEquals("once", state.token)
+            try {
+                api.lifeAI("other", request)
+                fail("应拒绝跨会话请求")
+            } catch (failure: RequestFailure) {
+                assertEquals(401, failure.status)
+            }
+            assertEquals(1, engine.requestHistory.size)
+        }
+    }
+
     /** 敏感请求必须绑定最初会话，仅传确认过的参数，并兼容历史记录省略的字段。 */
     @Test fun billAnalysisBindsSessionAndSeparateConsent(): Unit = runTest {
         val engine = MockEngine { request ->

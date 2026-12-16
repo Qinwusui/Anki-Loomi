@@ -35,6 +35,7 @@ async function api(path,method='GET',data,signal){
  if(session)headers.Authorization='Bearer '+session.access_token;
  const r=await fetch('/api/v1'+path,{method,headers,body:JSON.stringify(data),signal});
  if(r.status===401){reset();throw Error(path==='/auth/login'?'邮箱或密码错误':'登录已失效，请重新登录')}
+ if(!r.ok&&path==='/admin/life-ai'&&r.status===400)throw Error('请检查功能和次数上限（1 至 100）');
  if(!r.ok&&path.startsWith('/admin/finance-ai')&&r.status===404)throw Error('账号不存在，请刷新后重试');
  if(!r.ok)throw Error(({400:'请检查填写内容及端口',403:'无权执行此操作',404:'设备已离线，请刷新',429:'尝试频繁，请稍后重试'})[r.status]||'服务暂不可用');
  return r.json();
@@ -72,6 +73,9 @@ let financeRequest;
 /** Remove account details and cancel pending requests on sign-out. */
 function clearFinance(){
  financeRequest?.abort();
+ $('lifeAI').hidden=true;
+ $('lifeStatus').textContent='';
+ $('lifeControls').replaceChildren();
  financeState=null;
  $('financeAI').hidden=true;
  $('financePaid').checked=false;
@@ -112,6 +116,67 @@ async function refreshFinance(){
  select.value=selected;
  $('financeAI').hidden=false;
  renderFinance();
+ const life=await api('/admin/life-ai','GET',undefined,signal);
+ if(!signal.aborted)renderLife(life,signal);
+}
+/** @typedef {{feature:string,label:string,window:string,enabled:boolean,limit:number,used:number,input_tokens:number,output_tokens:number}} LifePolicy */
+/** Render server policy and usage without inserting labels as HTML.
+ * @param {{enabled:boolean,features:LifePolicy[]}} data Full admin snapshot.
+ * @param {AbortSignal} signal Scoped to the current key and login.
+ */
+function renderLife(data,signal){
+ $('lifeStatus').textContent=data.enabled?'云分析已启用，按各项设置生效。':'云分析已关闭，可预先保存各项设置。';
+ const controls=$('lifeControls');
+ controls.replaceChildren();
+ for(const item of data.features){
+  const form=$('lifeFeature').content.querySelector('form').cloneNode(true);
+  form.id='life-'+item.feature;
+  form.querySelector('legend').textContent=item.label;
+  form.querySelector('.lifeWindow').textContent=item.window+'上限（次）';
+  form.querySelector('button').setAttribute('aria-label','保存'+item.label);
+  updateLife(form,item);
+  form.onsubmit=event=>{
+   event.preventDefault();
+   saveLife(form,item,signal);
+  };
+  controls.append(form);
+ }
+ $('lifeAI').hidden=false;
+}
+/** Populate one feature with the effective values returned by the server.
+ * @param {HTMLFormElement} form Target feature.
+ * @param {LifePolicy} item Saved policy and counters.
+ */
+function updateLife(form,item){
+ form.elements.enabled.checked=item.enabled;
+ form.elements.limit.value=item.limit;
+ form.querySelector('.lifeUsed').textContent=item.used.toLocaleString('zh-CN')+' 次';
+ form.querySelector('.lifeInput').textContent=item.input_tokens.toLocaleString('zh-CN');
+ form.querySelector('.lifeOutput').textContent=item.output_tokens.toLocaleString('zh-CN');
+}
+/** Submit a single feature, preserving unsaved edits in other cards.
+ * @param {HTMLFormElement} form Edited feature.
+ * @param {LifePolicy} item Server identity for the edited rule.
+ * @param {AbortSignal} signal Aborted on sign-out, key changes or reload.
+ */
+async function saveLife(form,item,signal){
+ const fields=form.querySelector('fieldset');
+ if(fields.disabled||signal.aborted)return;
+ const data={feature:item.feature,enabled:form.elements.enabled.checked,limit:form.elements.limit.valueAsNumber};
+ fields.disabled=true;
+ notice();
+ try{
+  const result=await api('/admin/life-ai','PUT',data,signal);
+  if(signal.aborted)return;
+  const saved=result.features.find(rule=>rule.feature===item.feature);
+  if(!saved)throw Error('功能列表已变更，请刷新后重试');
+  updateLife(form,saved);
+  notice('已保存'+item.label+'设置');
+ }catch(err){
+  if(!signal.aborted&&err.name!=='AbortError')notice(err.message,true);
+ }finally{
+  fields.disabled=false;
+ }
 }
 $('financePaid').onchange=$('financeAccount').onchange=renderFinance;
 /** Serialize edits from this console until the authoritative state has reloaded.
@@ -135,7 +200,7 @@ bind('financeToggle',async()=>{
 bind('financeTestToggle',async()=>{
  const user=financeState.accounts.find(item=>item.user_id===$('financeAccount').value);
  const test_mode=!user.test_mode;
- if(test_mode&&!confirm('为 '+user.email+' 开启不限次数的账单 AI 测试？模型调用仍会产生费用。'))return;
+ if(test_mode&&!confirm('为 '+user.email+' 开启不限次数的账单与生活 AI 测试？模型调用仍会产生费用。'))return;
  await editFinance('/admin/finance-ai/accounts/'+encodeURIComponent(user.user_id),{test_mode});
  notice(test_mode?'已开启测试模式':'已关闭测试模式，继续使用原有正式额度');
 },renderFinance);

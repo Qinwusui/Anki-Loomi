@@ -1,0 +1,135 @@
+// Package life defines the typed, preview-first contract for the couple's AI tools.
+package life
+
+import "context"
+
+// Feature names double as the persistent quota keys.
+type Feature string
+
+const (
+	Review   Feature = "review"
+	Receipt  Feature = "receipt"
+	Date     Feature = "date"
+	Daily    Feature = "daily"
+	Reflect  Feature = "reflect"
+	Memoir   Feature = "memoir"
+	Chat     Feature = "chat"
+	Surprise Feature = "surprise"
+	Wish     Feature = "wish"
+)
+
+// Item represents one editable suggestion. Money is integer minor units.
+type Item struct {
+	Title    string `json:"title"`
+	Body     string `json:"body"`
+	Category string `json:"category"`
+	Kind     string `json:"kind"`
+	Date     string `json:"date"`
+	Currency string `json:"currency"`
+	Cents    int64  `json:"cents"`
+}
+
+// Output carries only displayable content and aggregate billing counters.
+type Output struct {
+	Title        string `json:"title"`
+	Body         string `json:"body"`
+	Items        []Item `json:"items"`
+	InputTokens  int    `json:"-"`
+	OutputTokens int    `json:"-"`
+}
+
+// Generator receives the reviewed text and optional authorized JPEGs.
+type Generator interface {
+	Generate(context.Context, Feature, string, []string) (Output, error)
+}
+
+// PhotoLoader resolves an authorized album asset to a resized JPEG.
+type PhotoLoader func(context.Context, string) (string, error)
+
+// Request supplies a draft operation or a one-use generation consent.
+type Request struct {
+	Action       string   `json:"action"`
+	Feature      Feature  `json:"feature"`
+	Period       string   `json:"period"`
+	Text         string   `json:"text"`
+	Style        string   `json:"style"`
+	IDs          []string `json:"ids"`
+	Images       []string `json:"images"`
+	Token        string   `json:"token"`
+	ID           string   `json:"id"`
+	Agree        bool     `json:"agree"`
+	GoalCents    int64    `json:"goal_cents"`
+	SavedCents   int64    `json:"saved_cents"`
+	MonthlyCents int64    `json:"monthly_cents"`
+	Note         string   `json:"note"`
+}
+
+// Draft is private until explicitly shared with the current partner.
+type Draft struct {
+	Output
+	ID           string   `json:"id"`
+	Feature      Feature  `json:"feature"`
+	Period       string   `json:"period"`
+	CreatedAt    int64    `json:"created_at"`
+	Photos       []string `json:"photos"`
+	Shared       bool     `json:"shared"`
+	Owner        bool     `json:"owner"`
+	Favorite     bool     `json:"favorite"`
+	Posted       bool     `json:"posted"`
+	GoalCents    int64    `json:"goal_cents"`
+	SavedCents   int64    `json:"saved_cents"`
+	MonthlyCents int64    `json:"monthly_cents"`
+	Note         string   `json:"note"`
+}
+
+// Source labels are for local selection, never authoritative provider input.
+type Source struct {
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	Label string `json:"label"`
+}
+
+// Quota projects the effective per-user or per-pair policy.
+type Quota struct {
+	Feature   Feature `json:"feature"`
+	Label     string  `json:"label"`
+	Enabled   bool    `json:"enabled"`
+	Limit     int     `json:"limit"`
+	Window    string  `json:"window"`
+	Remaining int     `json:"remaining"`
+}
+
+// State never contains the other member's private drafts or future questions.
+type State struct {
+	Enabled        bool     `json:"enabled"`
+	Testing        bool     `json:"testing"`
+	Consent        bool     `json:"consent"`
+	PartnerConsent bool     `json:"partner_consent"`
+	Features       []Quota  `json:"features"`
+	Preview        string   `json:"preview,omitempty"`
+	Token          string   `json:"token,omitempty"`
+	Message        string   `json:"message,omitempty"`
+	Drafts         []Draft  `json:"drafts"`
+	Sources        []Source `json:"sources"`
+}
+
+// Policy is the administrator-editable part of a usage rule.
+type Policy struct {
+	Feature Feature `json:"feature"`
+	Enabled bool    `json:"enabled"`
+	Limit   int     `json:"limit"`
+}
+
+// Usage is aggregated without any user content.
+type Usage struct {
+	Quota
+	Used         int `json:"used"`
+	InputTokens  int `json:"input_tokens"`
+	OutputTokens int `json:"output_tokens"`
+}
+
+// Settings returns effective access and current Beijing week usage.
+type Settings struct {
+	Enabled  bool    `json:"enabled"`
+	Features []Usage `json:"features"`
+}

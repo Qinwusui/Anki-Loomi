@@ -95,6 +95,7 @@ fun HomeScreen(
 ): Unit {
     val member = LocalMember.current
     val write = member.writable
+    val assistant = LocalLifeAI.current?.takeIf { write }
     var panel by rememberSaveable { mutableStateOf<Panel?>(null) }
     var expandedMap by rememberSaveable(member.key, write) { mutableStateOf(false) }
     var questionId by rememberSaveable { mutableStateOf("") }
@@ -156,7 +157,16 @@ fun HomeScreen(
             IconPill(Icons.Rounded.Refresh, "刷新", "home.refresh") { send(Intent.Refresh) }
         }
     }, listState = listState, master = {
-        item { Partner(s, write, onOpenChat, send) }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Partner(s, write, onOpenChat, send)
+                if (assistant != null) Actions {
+                    FluentButton("生活助手", ButtonStyle.Primary, Modifier.testTag("life.home")) { assistant.open("") }
+                    Action("恋爱周报", "life.review") { assistant.open("review") }
+                    Action("计划约会", "life.date") { assistant.open("date") }
+                }
+            }
+        }
         item(key = "location") {
             LocationCard(s, write, mapInView && !expandedMap && panel == null,
                 onRefresh = { send(Intent.RefreshLocation) }, onExpand = { expandedMap = true })
@@ -206,6 +216,7 @@ fun HomeScreen(
                         panel = Panel.Ask
                     }
                 }
+                if (assistant != null) Action("生成 30 天话题", "life.daily") { assistant.open("daily") }
                 if (orderedQuestions.isEmpty()) Muted("写下今天想问对方的事，两人回答后解锁。")
                 val palette = LocalFluentPalette.current
                 visibleQuestions.forEach { q ->
@@ -236,6 +247,9 @@ fun HomeScreen(
                         }
                         Text("“${q.title}”")
                         q.answers.forEach { Muted((if (it.authorId == member.uid) "我：" else "${member.partnerName}：") + it.content.orEmpty()) }
+                        if (!locked && assistant != null) Action("一起看答案解读", "life.reflect." + q.id) {
+                            assistant.open("reflect", ids = listOf(q.id))
+                        }
                         if (locked && !q.mine) Muted("🔒 你回答后即可查看 ${member.partnerName} 的答案")
                         if (write && !q.mine) Action("回答", "answer.open." + q.id) {
                             if (questionId != q.id) send(Intent.Edit(s.draft.copy(answer = "")))
@@ -310,6 +324,7 @@ fun HomeScreen(
                         panel = Panel.Wish
                     }
                 }
+                if (assistant != null) Action("拆解心愿与储蓄目标", "life.wish") { assistant.open("wish") }
                 if (s.wishes.isEmpty()) Muted("还没有愿望")
                 s.wishes.forEach { wish ->
                     val done = wish.done == 1

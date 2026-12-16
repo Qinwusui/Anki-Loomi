@@ -79,6 +79,7 @@ fun FinanceScreen(
     send: (Intent) -> Unit,
 ): Unit {
     val member = LocalMember.current
+    val life = LocalLifeAI.current
     val p = LocalFluentPalette.current
     val f = s.form
     val context = LocalContext.current
@@ -194,8 +195,14 @@ fun FinanceScreen(
                     IconPill(Icons.Rounded.Refresh, "刷新", "finance.refresh") { send(Intent.Refresh) }
                 }
                 if (member.writable) {
-                    FluentButton("AI 账单分析", ButtonStyle.Tonal, Modifier.testTag("bill.open"),
-                        Icons.Rounded.AutoAwesome) { analysis = true }
+                    Actions {
+                        if (life != null) {
+                            FluentButton("智能记账", ButtonStyle.Primary, Modifier.testTag("receipt.open"),
+                                Icons.Rounded.AutoAwesome) { life.open("receipt") }
+                        }
+                        FluentButton("AI 账单分析", ButtonStyle.Tonal, Modifier.testTag("bill.open"),
+                            Icons.Rounded.AutoAwesome) { analysis = true }
+                    }
                 }
                 if (s.summary.isEmpty()) Muted("本月暂无流水")
                 s.summary.forEach { summary ->

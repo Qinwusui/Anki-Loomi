@@ -20,3 +20,13 @@ fieldset{border:0;min-width:0;align-content:start;border-radius:15px;background:
 #financePaidRow label{display:flex;align-items:flex-start}
 #financePaid{flex:none;accent-color:var(--primary);width:18px;height:18px;margin:3px 0}
 #financeControls span{font-size:14px}
+
+#lifeControls{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr));gap:14px}
+#lifeControls form,#lifeControls fieldset{grid-template-columns:minmax(0,1fr);min-width:0}
+#lifeControls fieldset{margin:0;gap:12px}
+.lifeToggle{display:flex;align-items:center}
+.lifeToggle input{accent-color:var(--primary);width:18px;height:18px;margin:0}
+#lifeControls dl{margin:0;border-top:1px solid #9485ab30;padding-top:8px;font-size:14px}
+#lifeControls dl div{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap}
+#lifeControls dt{color:var(--sub)}
+#lifeControls dd{margin:0;font-variant-numeric:tabular-nums}

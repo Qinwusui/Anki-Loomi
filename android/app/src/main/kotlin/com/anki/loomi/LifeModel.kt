@@ -1,0 +1,204 @@
+package com.anki.loomi
+
+import androidx.compose.runtime.Immutable
+import com.anki.loomi.model.*
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+/** 功能与可选来源的白名单。自动统计与共享设置由服务端单独核验。 */
+internal enum class LifeTool(
+    val key: String, val label: String, val hint: String,
+    val sources: List<String> = emptyList(), val styles: List<String> = emptyList(),
+) {
+    Review("review", "恋爱周报", "想回顾哪些时刻？默认仅汇总统计",
+        listOf("post", "wish", "footprint", "anniversary", "message"), listOf("温柔", "幽默", "简洁")),
+    Receipt("receipt", "智能记账", "例如，昨天午餐 58 元，地铁 6 元", listOf("message")),
+    Date("date", "约会规划", "城市、预算、兴趣或时间安排",
+        listOf("wish", "anniversary", "footprint"), listOf("轻松", "浪漫", "探索")),
+    Daily("daily", "每日一问", "想聊的话题与希望避开的内容", styles = listOf("轻松", "走心", "趣味")),
+    Reflect("reflect", "答案解读", "选一道双方已回答的问题，补充你想了解的方面", listOf("question")),
+    Memoir("memoir", "恋爱回忆录", "写下我们的故事，或选择共同回忆",
+        listOf("post", "wish", "footprint", "anniversary", "message", "photo"), listOf("散文", "书信", "时间线")),
+    Chat("chat", "聊天助手", "写下想表达的话，或选择已授权的消息",
+        listOf("message"), listOf("回复", "润色", "道歉", "情书", "总结", "提炼待办", "提取约定日期")),
+    Surprise("surprise", "纪念日惊喜", "纪念日、预算和对方的喜好",
+        listOf("anniversary", "wish", "post"), listOf("温馨", "浪漫", "创意")),
+    Wish("wish", "心愿规划", "想一起实现什么？可写下期限和预算", listOf("wish"));
+
+    /** 入口和手动切换共用空白表单，防止跨功能夹带旧照片。 */
+    fun form(): LifeRequest = LifeRequest("preview", key,
+        period = if (this == Review) "week" else "", style = styles.firstOrNull().orEmpty())
+}
+
+/** 服务端快照、当前编辑内容及一次性预览仅在所属面板存活期间保留。 */
+@Immutable
+internal data class LifePanel(
+    val session: String = "",
+    val form: LifeRequest = LifeRequest("preview"),
+    val remote: LifeState = LifeState(),
+    val selected: String = "",
+    val busy: Boolean = false,
+    val error: String = "",
+) {
+    val tool: LifeTool? get() = LifeTool.entries.find { it.key == form.feature }
+    val quota: LifeQuota? get() = remote.features.find { it.feature == form.feature }
+    val draft: LifeDraft? get() = remote.drafts.find { it.id == selected }
+    val canShare: Boolean get() = !remote.testing && draft?.let {
+        it.owner && !it.shared && it.feature != "receipt" && it.feature != "surprise"
+    } == true
+    val bothAgree: Boolean get() = remote.consent && remote.partnerConsent
+    val photoIds: List<String> get() = remote.sources.filter { it.kind == "photo" && it.id in form.ids }.map { it.id }
+    val imageCount: Int get() = photoIds.size + form.images.size
+    val canPreview: Boolean get() {
+        val feature = tool ?: return false
+        val rule = quota ?: return false
+        if (busy || !remote.enabled || !rule.enabled || (!remote.testing && rule.remaining <= 0)) return false
+        if (form.ids.size > 12 || imageCount > 4 || form.ids.any { !allowed(it) }) return false
+        if (form.text.codePointCount(0, form.text.length) > 2000) return false
+        return when (feature) {
+            LifeTool.Reflect -> form.ids.size == 1
+            LifeTool.Receipt, LifeTool.Chat -> form.text.isNotBlank() || form.ids.isNotEmpty() || form.images.isNotEmpty()
+            LifeTool.Review, LifeTool.Date, LifeTool.Daily, LifeTool.Memoir, LifeTool.Surprise, LifeTool.Wish -> true
+        }
+    }
+
+    /** 外部带入的 ID 同样必须在当前会话的授权清单内。 */
+    fun allowed(id: String): Boolean {
+        val source = remote.sources.find { it.id == id } ?: return false
+        val feature = tool ?: return false
+        return source.kind in feature.sources && (source.kind != "message" || bothAgree)
+    }
+}
+
+/** 所有请求从明确的面板意图发起。 */
+internal sealed interface LifeIntent {
+    data class Open(val session: String, val feature: String, val text: String = "", val ids: List<String> = emptyList()) : LifeIntent
+    data class Select(val feature: String) : LifeIntent
+    data class Text(val value: String) : LifeIntent
+    data class Style(val value: String) : LifeIntent
+    data class Period(val value: String) : LifeIntent
+    data class Source(val id: String) : LifeIntent
+    data class Attach(val load: suspend () -> List<String>) : LifeIntent
+    data class Remove(val index: Int) : LifeIntent
+    data class View(val id: String) : LifeIntent
+    data class Consent(val agree: Boolean) : LifeIntent
+    data object Preview : LifeIntent
+    data object Edit : LifeIntent
+    data object Confirm : LifeIntent
+    data object Favorite : LifeIntent
+    data object Share : LifeIntent
+    data object Delete : LifeIntent
+    data object Refresh : LifeIntent
+    data object Close : LifeIntent
+}
+
+/** 同时至多处理一个请求，关闭或切换会话同步取消底层 Ktor 调用。 */
+internal class LifeModel(private val request: suspend (String, LifeRequest?) -> LifeState) :
+    ScreenModel<LifePanel, LifeIntent>(LifePanel()) {
+    private var job: Job? = null
+
+    /** 编辑任一字段都移除之前的确认凭据。 */
+    private fun edit(next: LifeRequest): Unit = reduce {
+        copy(form = next, selected = "", error = "", remote = remote.copy(preview = "", token = "", message = ""))
+    }
+
+    override fun accept(intent: LifeIntent): Unit {
+        val s = state.value
+        val input = s.form
+        if (s.busy && intent != LifeIntent.Close && intent !is LifeIntent.Open) return
+        when (intent) {
+            LifeIntent.Close -> {
+                job?.cancel()
+                job = null
+                reduce { LifePanel() }
+            }
+            is LifeIntent.Open -> {
+                job?.cancel()
+                val tool = LifeTool.entries.find { it.key == intent.feature }
+                val form = tool?.form()?.copy(text = intent.text, ids = intent.ids.distinct()) ?: LifeRequest("preview")
+                reduce { LifePanel(intent.session, form) }
+                fetch()
+            }
+            is LifeIntent.Select -> edit(LifeTool.entries.find { it.key == intent.feature }?.form() ?: LifeRequest("preview"))
+            is LifeIntent.Text -> edit(input.copy(text = intent.value))
+            is LifeIntent.Style -> edit(input.copy(style = intent.value))
+            is LifeIntent.Period -> edit(input.copy(period = intent.value))
+            is LifeIntent.Source -> {
+                val ids = when {
+                    intent.id in input.ids -> input.ids - intent.id
+                    !s.allowed(intent.id) -> return
+                    s.tool == LifeTool.Reflect -> listOf(intent.id)
+                    input.ids.size >= 12 -> return emit("最多选择 12 条来源")
+                    intent.id in s.remote.sources.filter { it.kind == "photo" }.map { it.id } && s.imageCount >= 4 ->
+                        return emit("最多选择 4 张图片")
+                    else -> input.ids + intent.id
+                }
+                edit(input.copy(ids = ids))
+            }
+            is LifeIntent.Attach -> if (s.tool == LifeTool.Receipt || s.tool == LifeTool.Memoir) {
+                work {
+                    val images = intent.load()
+                    currentCoroutineContext().ensureActive()
+                    if (images.size + s.imageCount > 4) emit("最多选择 4 张图片")
+                    else edit(input.copy(images = input.images + images))
+                }
+            }
+            is LifeIntent.Remove -> edit(input.copy(images = input.images.filterIndexed { i, _ -> i != intent.index }))
+            is LifeIntent.View -> {
+                edit(input)
+                reduce { copy(selected = intent.id) }
+            }
+            is LifeIntent.Consent -> fetch(LifeRequest("consent", agree = intent.agree))
+            LifeIntent.Preview -> if (s.canPreview) fetch(input)
+            LifeIntent.Edit -> edit(input)
+            LifeIntent.Confirm -> if (s.canPreview && s.remote.token.isNotBlank() && s.remote.preview.isNotBlank()) {
+                fetch(input.copy(action = "confirm", token = s.remote.token))
+            }
+            LifeIntent.Delete -> if (s.draft?.owner == true) fetch(LifeRequest("delete", id = s.selected))
+            LifeIntent.Favorite -> s.draft?.takeIf { it.owner }?.let {
+                fetch(LifeRequest("favorite", id = it.id, agree = !it.favorite))
+            }
+            LifeIntent.Share -> if (s.canShare)
+                fetch(LifeRequest("share", id = s.selected))
+            LifeIntent.Refresh -> fetch()
+        }
+    }
+
+    /** 网络错误后清除旧令牌，保留输入供用户检查后重新预览。 */
+    private fun work(block: suspend () -> Unit): Unit {
+        reduce { copy(busy = true, error = "") }
+        job = perform {
+            var complete = false
+            try {
+                block()
+                complete = true
+            } finally {
+                ensureActive()
+                reduce {
+                    if (complete) copy(busy = false)
+                    else copy(busy = false, error = "操作未完成，请检查网络与输入后刷新",
+                        remote = remote.copy(preview = "", token = ""))
+                }
+            }
+        }
+    }
+
+    /** 请求完成后用整份可见快照替换旧数据，撤销权限不会遗留旧历史或消息。 */
+    private fun fetch(command: LifeRequest? = null): Unit = work {
+        val before = state.value
+        val result = request(before.session, command)
+        // 非协作式回调可能在旧会话销毁后才返回，任何写入前再检查一次。
+        currentCoroutineContext().ensureActive()
+        reduce {
+            val generated = command?.action == "confirm" && result.message.isBlank()
+            val shown = if (generated) result.drafts.firstOrNull { it.owner && it.feature == form.feature }?.id.orEmpty()
+                else selected.takeIf { id -> result.drafts.any { it.id == id } }.orEmpty()
+            val snapshot = if (command?.action == "preview") result else result.copy(preview = "", token = "")
+            // 同组保持服务端倒序，收藏信息仅用于自己的草稿。
+            val history = snapshot.drafts.sortedByDescending { it.owner && it.favorite }
+            copy(remote = snapshot.copy(drafts = history), selected = shown,
+                form = if (generated) tool?.form() ?: form else form)
+        }
+    }
+}

@@ -28,6 +28,17 @@ import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.*
 import org.koin.compose.viewmodel.koinViewModel
 
+/** 把候选方案交给原有邀请编辑页，发送与替换邀请均由用户确认。 */
+val LocalDateDecision: ProvidableCompositionLocal<((List<String>) -> Unit)?> = compositionLocalOf { null }
+
+/** 为三个候选标号，截短相似标题后仍能区分，避免拆分代理对。 */
+internal fun dateTopic(options: List<String>): Topic = Topic(
+    "去哪里", "这次约会选哪个方案？", options.mapIndexed { i, label ->
+        val short = label.trim().take(21).dropLastWhile { it.isHighSurrogate() }
+        "${i + 1} ·$short"
+    },
+)
+
 /** One stream drives the home entry, profile history, invitations and modal sheet. */
 @Composable
 fun DecisionHost(session: String, member: Membership, hidden: Boolean, content: @Composable () -> Unit): Unit {
@@ -63,7 +74,10 @@ fun DecisionHost(session: String, member: Membership, hidden: Boolean, content: 
             },
         )
     }
-    CompositionLocalProvider(LocalDecisions provides slots) { content() }
+    val dateEditor: ((List<String>) -> Unit)? = remember(active, send) {
+        if (!active) null else { options -> send(Event.Edit(dateTopic(options))) }
+    }
+    CompositionLocalProvider(LocalDecisions provides slots, LocalDateDecision provides dateEditor) { content() }
     if (active && state.page != Page.Closed) DecisionStyle { Panel(state, send) }
 }
 

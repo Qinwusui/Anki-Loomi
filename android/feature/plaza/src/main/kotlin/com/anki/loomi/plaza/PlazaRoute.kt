@@ -250,6 +250,10 @@ fun PlazaScreen(
                 )
             }
             item(key = "qzone.tabs") {
+                val assistant = LocalLifeAI.current
+                if (member.writable && assistant != null) {
+                    Action("用相册和动态写回忆录", "life.memoir") { assistant.open("memoir") }
+                }
                 FluentSegmentedControl(
                     options = PlazaTab.entries.map { it.label },
                     selected = PlazaTab.entries.indexOf(s.tab),

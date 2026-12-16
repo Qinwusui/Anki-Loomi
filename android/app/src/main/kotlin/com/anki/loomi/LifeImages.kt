@@ -1,0 +1,134 @@
+package com.anki.loomi
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.anki.loomi.designsystem.*
+import com.anki.loomi.model.RequestFailure
+import com.anki.loomi.network.Api
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.util.Base64
+import kotlinx.coroutines.*
+import org.koin.compose.koinInject
+
+/** 输入流按需重开，限制解码像素并应用 EXIF 方向，重新编码不会保留定位信息。 */
+internal fun lifeJPEG(open: () -> InputStream): String {
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    open().use { BitmapFactory.decodeStream(it, null, options) }
+    require(options.outWidth in 1..65535 && options.outHeight in 1..65535)
+    options.inJustDecodeBounds = false
+    while (maxOf(options.outWidth, options.outHeight) > 1600 * options.inSampleSize.coerceAtLeast(1)) {
+        options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
+    }
+    val orientation = try {
+        open().use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) }
+    } catch (_: IOException) { 1 }
+    val transform = Matrix()
+    when (orientation) {
+        2 -> transform.setScale(-1f, 1f)
+        3 -> transform.setRotate(180f)
+        4 -> transform.setScale(1f, -1f)
+        5, 6 -> transform.setRotate(90f)
+        7, 8 -> transform.setRotate(-90f)
+    }
+    if (orientation == 5 || orientation == 7) transform.postScale(-1f, 1f)
+    val raw = requireNotNull(open().use { BitmapFactory.decodeStream(it, null, options) })
+    val image = try {
+        Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, transform, true)
+    } catch (e: IllegalArgumentException) {
+        raw.recycle()
+        throw e
+    }
+    if (image !== raw) raw.recycle()
+    try {
+        ByteArrayOutputStream().use { buffer ->
+            for (quality in 88 downTo 28 step 10) {
+                buffer.reset()
+                if (image.compress(Bitmap.CompressFormat.JPEG, quality, buffer) && buffer.size() in 1..900 * 1024) {
+                    return Base64.getEncoder().encodeToString(buffer.toByteArray())
+                }
+            }
+        }
+        throw RequestFailure(400, "图片过大，请裁剪后重试")
+    } finally { image.recycle() }
+}
+
+/** 系统照片选择器只读取本次所选项，拒绝把过量选择静默裁掉。 */
+@Composable
+internal fun LifePicker(count: Int, send: (LifeIntent) -> Unit): Unit {
+    val io = koinInject<CoroutineDispatcher>()
+    val resolver = LocalContext.current.applicationContext.contentResolver
+    val picker = rememberLauncherForActivityResult(PickMultipleVisualMedia(4)) { uris ->
+        if (uris.isNotEmpty()) send(LifeIntent.Attach {
+            if (uris.size + count > 4) throw RequestFailure(400, "最多选择 4 张图片")
+            withContext(io) {
+                uris.map { uri ->
+                    ensureActive()
+                    lifeJPEG { requireNotNull(resolver.openInputStream(uri)) }
+                }
+            }
+        })
+    }
+    Action("添加图片 · $count / 4", "life.images", count < 4) {
+        picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
+    }
+}
+
+/** 本机照片显示实际压缩数据，共享照片通过已有媒体鉴权链路加载。 */
+@Composable
+internal fun LifePhotos(ids: List<String>, images: List<String>, remove: ((Int) -> Unit)? = null): Unit {
+    if (ids.isEmpty() && images.isEmpty()) return
+    val io = koinInject<CoroutineDispatcher>()
+    val api = koinInject<Api>()
+    val dir = File(LocalContext.current.cacheDir, "life-images")
+    Actions {
+        ids.forEach { id ->
+            val file by produceState<File?>(null, id) {
+                if (id.matches(Regex("[a-zA-Z0-9_-]+"))) {
+                    try { value = withContext(io) { api.cachedMedia(id, dir) } }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { value = null }
+                }
+            }
+            file?.let { LifePhoto(it, "life.photo.$id") } ?: Muted("照片暂不可见")
+        }
+        images.forEachIndexed { index, encoded ->
+            key(index, encoded) {
+                val source by produceState<ByteArray?>(null, encoded) {
+                    value = withContext(io) { Base64.getDecoder().decode(encoded) }
+                }
+                Column {
+                    source?.let { LifePhoto(it, "life.image.$index") }
+                    if (remove != null) Action("移除", "life.remove.$index") { remove(index) }
+                }
+            }
+        }
+    }
+}
+
+/** 点击缩略图检查完整内容。 */
+@Composable
+private fun LifePhoto(source: Any, tag: String): Unit {
+    var enlarged by remember(source) { mutableStateOf(false) }
+    LoomiImage(source, "查看已选照片", Modifier.size(100.dp).testTag(tag).clip(RoundedCornerShape(14.dp))
+        .clickable { enlarged = true }, ContentScale.Crop)
+    if (enlarged) FullscreenImageDialog(source) { enlarged = false }
+}

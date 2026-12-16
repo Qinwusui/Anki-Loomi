@@ -23,6 +23,7 @@ import org.koin.android.ext.android.inject
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
 import org.koin.dsl.module
+import org.koin.core.module.dsl.viewModel
 import java.util.ServiceLoader
 import java.io.File
 
@@ -50,6 +51,8 @@ class Loomi : Application(), SingletonImageLoader.Factory {
                 single<CoroutineDispatcher> { Dispatchers.IO }
                 single<CoroutineScope> { scope }
                 single { ChatAlerts(this@Loomi) }
+                // 每个登录和配对组合使用独立的助手状态。
+                viewModel { LifeModel(get<Api>()::lifeAI) }
             })
         }
         // 先订阅提醒，再启动同步，避免漏掉刚连上时补回的新消息。

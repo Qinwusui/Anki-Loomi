@@ -1,6 +1,8 @@
 plugins {
     alias(libs.plugins.library)
     alias(libs.plugins.compose)
+    // 聊天草稿中的文字和插图元数据需要生成序列化器。
+    alias(libs.plugins.serialization)
 }
 
 android {

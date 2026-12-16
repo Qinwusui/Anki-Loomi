@@ -89,4 +89,5 @@ dependencies {
     androidTestImplementation(libs.testrunner)
     androidTestImplementation(libs.cortest)
     testImplementation(libs.cortest)
+    testImplementation(libs.ktormock)
 }

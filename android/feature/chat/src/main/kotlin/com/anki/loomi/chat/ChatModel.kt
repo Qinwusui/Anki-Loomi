@@ -1006,10 +1006,11 @@ class ChatViewModel(
                     text += "$token "
                     images.add(DraftInlineImage(token, file, pick = pick.copy(token = token)))
                 }
+                draftSaveJob?.cancel()
+                // 保存成功后再公布草稿，失败时清理的副本不会残留在编辑器中。
+                persistDraft(text, images)
                 _draft.value = text
                 reduce { copy(draftImages = images.toList()) }
-                draftSaveJob?.cancel()
-                persistDraft(text, images)
                 adopted = true
             } catch (_: MediaPreparationException) {
                 emit("图片读取失败，请选择可用且不超过 64 MiB 的图片")

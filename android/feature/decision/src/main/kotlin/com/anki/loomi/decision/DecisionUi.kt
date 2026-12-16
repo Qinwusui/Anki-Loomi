@@ -40,7 +40,8 @@ fun DecisionHost(session: String, member: Membership, hidden: Boolean, content: 
         onPauseOrDispose { send(Event.Stop) }
     }
     Notices(vm.effects)
-    val slots = remember(active, state, send) {
+    // Drawer navigation and draft edits must not invalidate the chat's decision subscription.
+    val slots = remember(active, state.snap, state.ready, state.busy, state.error, send) {
         val s = state
         val current = s.current
         val cards = (s.snap.history + listOfNotNull(current)).associateBy { it.invite }
@@ -93,7 +94,6 @@ private fun EntryTitle(send: (Event) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
         Icon(Icons.Rounded.Casino, null, tint = LocalFluentPalette.current.primary)
         Heading("一起决定", Modifier.weight(1f))
-        Action("模拟", "decision.demo") { send(Event.Show(Page.Demo)) }
         Action("历史", "decision.history") { send(Event.Show(Page.History)) }
     }
 }
@@ -341,7 +341,7 @@ private fun Ballot(r: DecisionRound, s: Screen, send: (Event) -> Unit) {
         if (it.length <= 180) send(Event.Fill(vote.copy(note = it)))
     }
     if (s.snap.available) {
-        Muted("双方提交后，补充想法自动交由 Google 评估。仅发送本轮问题、未被排除的选项和补充想法；留空或调用失败时只按勾选评分。")
+        Muted("双方提交后由AI进行决策。仅发送本轮问题、未被排除的选项和补充想法；留空或调用失败时只按勾选评分。")
     } else Muted("当前只按勾选评分，文字不发送给 Google。")
 }
 

@@ -1344,10 +1344,14 @@ private fun ChatBubbleRow(
     val density = LocalDensity.current
 
     val mine = item.mine
+    val decision = LocalDecisions.current
+    // 独立附件和共同决定卡片自行展示内容，消息外层只承载交互、时间和发送状态。
+    val standaloneCard = !item.recalled && (item.msgType in listOf("image", "video", "file") ||
+        decision != null && item.messageId in decision.invitations)
     val radius = config.bubble.dp
     val tail = minOf(radius, 5.dp)
     val shape = RoundedCornerShape(radius, radius, if (mine) tail else radius, if (mine) radius else tail)
-    val ink = if (mine && !item.stickerOnly) Color.White else p.textPrimary
+    val ink = if (mine && !item.stickerOnly && !standaloneCard) Color.White else p.textPrimary
     val fill = when {
         item.stickerOnly -> Modifier.background(p.acrylicSurface.copy(.42f)).border(1.dp, p.borderHighlight.copy(.35f), shape)
         mine -> Modifier.background(Brush.linearGradient(listOf(p.primary, p.secondary)))
@@ -1418,12 +1422,12 @@ private fun ChatBubbleRow(
                     Box {
                         Column(
                             Modifier.testTag("message." + (item.messageId.ifBlank { item.stableKey }))
-                                .clip(shape).then(fill)
+                                .then(if (standaloneCard) Modifier else Modifier.clip(shape).then(fill))
                                 .clickable(enabled = actionable || (item.status == MsgStatus.Failed && item.transfer == null)) {
                                     if (item.status == MsgStatus.Failed) onRetry(item.stableKey)
                                     else menuOpen = true
                                 }
-                                .padding(horizontal = 13.dp, vertical = 9.dp),
+                                .then(if (standaloneCard) Modifier else Modifier.padding(horizontal = 13.dp, vertical = 9.dp)),
                             verticalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                         if (item.recalled) {
@@ -1480,7 +1484,6 @@ private fun ChatBubbleRow(
                                     }
                                 }
                             }
-                            val decision = LocalDecisions.current
                             if (decision != null && item.messageId in decision.invitations) {
                                 decision.invitation(item.messageId)
                             } else if (item.contentMd.isNotEmpty()) {
@@ -1530,7 +1533,7 @@ private fun ChatBubbleRow(
                                     MsgStatus.Failed -> Icon(Icons.Rounded.ErrorOutline, "发送失败，点击重试", Modifier.size(13.dp), tint = p.danger)
                                     MsgStatus.Sent -> Icon(Icons.Rounded.Done, "已发送", Modifier.size(13.dp), tint = ink.copy(.82f))
                                     MsgStatus.Read -> Icon(Icons.Rounded.DoneAll, "已读", Modifier.size(13.dp),
-                                        tint = if (item.stickerOnly) p.primary else Color(0xFFA5F3FC))
+                                        tint = if (item.stickerOnly || standaloneCard) p.primary else Color(0xFFA5F3FC))
                                 }
                             }
                         }

@@ -187,8 +187,9 @@ private fun Retry(s: Screen, send: (Event) -> Unit) {
     }
 }
 
+/** Keep each sheet page's layout nodes and scroll state in the same composition group. */
 @Composable
-internal fun Panel(s: Screen, send: (Event) -> Unit) {
+internal fun Panel(s: Screen, send: (Event) -> Unit): Unit {
     val r = s.current
     val title = when {
         s.page != Page.Current || r == null -> s.page.title
@@ -198,46 +199,48 @@ internal fun Panel(s: Screen, send: (Event) -> Unit) {
         else -> "等待另一半"
     }
     FluentSheet(title, { send(Event.Show(Page.Closed)) }, Modifier.testTag("decision.panel"), sheetGesturesEnabled = false) {
-        val scroll = key(s.page, r?.id, r?.ready, r?.mine != null, r?.done) { rememberScrollState() }
-        Column(Modifier.weight(1f, fill = false).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            if (s.error.isNotBlank()) Retry(s, send)
-            when (s.page) {
-                Page.Closed -> Unit
-                Page.Demo -> DinnerDemo()
-                Page.Topics -> Categories(send)
-                Page.Create -> Editor(s.topic, send)
-                Page.Replace -> Muted("本轮尚未结束。发送新邀请将结束当前决定，并清除双方本轮填写的偏好。")
-                Page.Revise -> Muted("重新填写会清除当前推荐和确认，保留对方的选择，并取消本轮文字分析授权。")
-                Page.Current -> if (r != null) {
-                    Heading(r.title)
-                    when {
-                        r.ready -> Summary(r, s.busy, send)
-                        r.mine == null -> Ballot(r, s, send)
-                        else -> {
-                            Muted("你已填写 · 等待对方提交")
-                            Muted("对方看不到你填写的原文和逐项选择。")
-                            Action(if (r.reminded) "已提醒对方" else "提醒对方", "decision.remind", !r.reminded && !s.busy) {
-                                send(Event.Send("remind"))
+        key(s.page, r?.id, r?.ready, r?.mine != null, r?.done) {
+            val scroll = rememberScrollState()
+            Column(Modifier.weight(1f, fill = false).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (s.error.isNotBlank()) Retry(s, send)
+                when (s.page) {
+                    Page.Closed -> Unit
+                    Page.Demo -> DinnerDemo()
+                    Page.Topics -> Categories(send)
+                    Page.Create -> Editor(s.topic, send)
+                    Page.Replace -> Muted("本轮尚未结束。发送新邀请将结束当前决定，并清除双方本轮填写的偏好。")
+                    Page.Revise -> Muted("重新填写会清除当前推荐和确认，保留对方的选择，并取消本轮文字分析授权。")
+                    Page.Current -> if (r != null) {
+                        Heading(r.title)
+                        when {
+                            r.ready -> Summary(r, s.busy, send)
+                            r.mine == null -> Ballot(r, s, send)
+                            else -> {
+                                Muted("你已填写 · 等待对方提交")
+                                Muted("对方看不到你填写的原文和逐项选择。")
+                                Action(if (r.reminded) "已提醒对方" else "提醒对方", "decision.remind", !r.reminded && !s.busy) {
+                                    send(Event.Send("remind"))
+                                }
                             }
                         }
                     }
-                }
-                Page.History -> {
-                    Muted(if (s.snap.history.isEmpty()) "还没有共同确认的决定" else "最近确认的共同决定")
-                    s.snap.history.forEach { record ->
-                        GlassCard("", "decision.record." + record.id, Modifier.clickable { send(Event.Show(Page.Detail, record)) }) {
-                            Muted(record.title + " · " + Instant.ofEpochSecond(record.created)
-                                .atZone(ZoneId.systemDefault()).toLocalDate())
-                            Heading(record.selected)
+                    Page.History -> {
+                        Muted(if (s.snap.history.isEmpty()) "还没有共同确认的决定" else "最近确认的共同决定")
+                        s.snap.history.forEach { record ->
+                            GlassCard("", "decision.record." + record.id, Modifier.clickable { send(Event.Show(Page.Detail, record)) }) {
+                                Muted(record.title + " · " + Instant.ofEpochSecond(record.created)
+                                    .atZone(ZoneId.systemDefault()).toLocalDate())
+                                Heading(record.selected)
+                            }
                         }
                     }
-                }
-                Page.Detail -> s.record?.let { Heading(it.title); Summary(it, false, send) }
-                Page.Privacy -> {
-                    Heading(if (s.snap.available) "可选文字分析" else "当前仅按勾选评分")
-                    Muted("偏好只用于本轮，双方各自填写。对方仅能查看提交状态、共同得分和结果。分数可能反映彼此的偏好。")
-                    Muted("只有两人都明确同意，才向 Google 发送本轮问题、未被排除的选项和补充想法。不读取聊天、位置、账本或日历。")
-                    Muted("双方确认或替换邀请后，服务端清除本轮个人填写内容。决定和已发出的聊天消息仍会保留。")
+                    Page.Detail -> s.record?.let { Heading(it.title); Summary(it, false, send) }
+                    Page.Privacy -> {
+                        Heading(if (s.snap.available) "可选文字分析" else "当前仅按勾选评分")
+                        Muted("偏好只用于本轮，双方各自填写。对方仅能查看提交状态、共同得分和结果。分数可能反映彼此的偏好。")
+                        Muted("只有两人都明确同意，才向 Google 发送本轮问题、未被排除的选项和补充想法。不读取聊天、位置、账本或日历。")
+                        Muted("双方确认或替换邀请后，服务端清除本轮个人填写内容。决定和已发出的聊天消息仍会保留。")
+                    }
                 }
             }
         }

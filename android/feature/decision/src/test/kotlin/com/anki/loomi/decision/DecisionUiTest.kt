@@ -22,6 +22,25 @@ class DecisionUiTest {
     @get:Rule val ui = createComposeRule()
     private fun tap(tag: String) = ui.onNodeWithTag(tag).performScrollTo().performClick()
 
+    /** Opening a preset replaces the category grid without sending an invitation. */
+    @Test fun foodCategoryOpensEditorWithoutSending(): Unit {
+        var screen by mutableStateOf(Screen(page = Page.Topics, ready = true))
+        val sent = mutableListOf<Event.Send>()
+        ui.setContent { FluentGlassTheme {
+            Panel(screen) { event ->
+                if (event is Event.Edit) screen = screen.copy(page = Page.Create, topic = event.topic)
+                if (event is Event.Send) sent.add(event)
+            }
+        } }
+
+        tap("decision.topic.0")
+
+        ui.onNodeWithTag("decision.title").assertTextContains("今晚吃什么？")
+        ui.onNodeWithTag("decision.option.0").assertTextContains("椰子鸡")
+        ui.onNodeWithTag("decision.send").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(0, sent.size) }
+    }
+
     @Test fun demoChangesWithoutSending() {
         val events = mutableListOf<Event>()
         ui.setContent { FluentGlassTheme { Panel(Screen(page = Page.Demo)) { events.add(it) } } }

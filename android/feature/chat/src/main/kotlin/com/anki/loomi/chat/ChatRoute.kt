@@ -35,7 +35,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
@@ -45,6 +44,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -1376,15 +1376,18 @@ private fun ChatBubbleRow(
     Box(
         Modifier.fillMaxWidth().background(highlightColor).padding(top = topPad, bottom = 2.dp),
     ) {
-        // 左滑时在右侧露出快捷引用图标
-        val swipeFraction = (-swipePx.value / thresholdPx).coerceIn(0f, 1f)
-        if (swipeFraction > 0.08f) {
+        // 引用提示不参与消息测量。只在图层读取滑动进度，避免反复重组富文本。
+        if (actionable) {
             Box(
-                Modifier.align(Alignment.CenterEnd).padding(end = 8.dp).size(30.dp)
-                    .alpha(swipeFraction).clip(CircleShape).background(p.primary.copy(.18f)),
-                contentAlignment = Alignment.Center,
+                Modifier.matchParentSize().padding(end = 8.dp),
+                contentAlignment = Alignment.CenterEnd,
             ) {
-                Icon(Icons.AutoMirrored.Rounded.Reply, "引用", tint = p.primary, modifier = Modifier.size(18.dp))
+                Icon(
+                    Icons.AutoMirrored.Rounded.Reply, null, tint = p.primary,
+                    modifier = Modifier.size(30.dp).graphicsLayer {
+                        alpha = (-swipePx.value / thresholdPx).coerceIn(0f, 1f)
+                    }.background(p.primary.copy(.18f), CircleShape).padding(6.dp),
+                )
             }
         }
 

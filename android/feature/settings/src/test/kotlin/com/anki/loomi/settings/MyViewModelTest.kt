@@ -31,6 +31,7 @@ class MyViewModelTest {
         Dispatchers.setMain(main)
         `when`(api.events).thenReturn(events)
         `when`(api.online).thenReturn(MutableStateFlow(true))
+        `when`(api.cardOnline).thenReturn(MutableStateFlow(true))
         `when`(sync.member).thenReturn(MutableStateFlow(member))
         `when`(alerts.days("me")).thenReturn(flowOf(0))
     }

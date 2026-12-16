@@ -168,6 +168,9 @@ func (a *API) Router() *gin.Engine {
 	cycles.PUT("/share", route(a.shareCycle))
 	cycles.PUT("/share/preview", route(a.previewCycle))
 	cycles.GET("/partner", route(a.partnerCycle))
+	cycles.POST("/chat/preview", route(a.previewCycleCard))
+	cycles.POST("/chat/send", route(a.sendCycleCard))
+	cycles.POST("/chat/cards", route(a.cycleCards))
 	v.GET("/devices", route(a.devices))
 	v.DELETE("/devices/:id", route(a.devices))
 	admin := v.Group("/admin", func(c *gin.Context) {

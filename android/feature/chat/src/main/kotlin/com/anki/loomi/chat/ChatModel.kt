@@ -55,10 +55,13 @@ data class BubbleItem(
     val compactWithPrev: Boolean,
     val stickerOnly: Boolean,
     val createdAt: Long,
+    /** 只由服务端信封标志确定，不从文字推断。 */
+    val isCycleCard: Boolean = false,
 ) : ChatListItem {
     override val contentType: String
         get() = when {
             recalled -> "recalled"
+            isCycleCard -> "cycle"
             stickerOnly -> "sticker"
             msgType == "image" -> "image"
             msgType == "voice" -> "voice"
@@ -135,9 +138,29 @@ data class State(
     val jumpToMsgKey: String? = null,
     val draftImages: List<DraftInlineImage> = emptyList(),
     val reactions: Map<String, List<MessageReaction>> = emptyMap(),
+    /** 只在当前聊天页内存持有，重新核验期间隐藏预览。 */
+    val pendingCycle: PendingCycleCard? = null,
+    /** 原始预览已通过当前会话的在线核验。 */
+    val cycleReady: Boolean = false,
+    /** 已显式点击发送，等待服务端确认。 */
+    val cycleSending: Boolean = false,
+    /** 仅保留前台可见且仍获授权的消息投影。 */
+    val cycleCards: Map<String, CycleCard> = emptyMap(),
+    /** 正在按可见消息 ID 请求投影。 */
+    val cycleLoading: Boolean = false,
 )
 
 sealed interface Intent {
+    /** 接收日历选择，不触发实际发送。 */
+    data class AttachCycle(val pending: PendingCycleCard) : Intent
+    /** 只允许发送用户刚刚确认过的那张卡。 */
+    data class SendCycle(val token: String) : Intent
+    /** 移除卡片，保留普通文字。 */
+    data object ClearCycle : Intent
+    /** 聊天时间线中可见的日历卡片 ID。 */
+    data class VisibleCycles(val ids: List<String>) : Intent
+    /** 窗口暂停时立即隐藏健康资料。 */
+    data class CycleActive(val active: Boolean) : Intent
     data class Type(val text: String) : Intent
     data class Send(val sticker: String = "") : Intent
     data class Quote(val row: BubbleItem?) : Intent
@@ -187,6 +210,7 @@ private val QUOTE_RAW_URI_REGEX = Regex("loomi://media/[a-zA-Z0-9_-]+")
 /** 净化引用预览文本（绝不暴露 loomi:// 链接），并提取首张缩略图 mediaId。 */
 internal fun summarizeQuote(msg: Message?): Pair<String, String?> {
     if (msg == null || msg.recalledAt != null) return "引用消息" to null
+    if (msg.cycleCard == 1) return CYCLE_PLACEHOLDER to null
     val firstInlineId = QUOTE_MD_IMG_REGEX.find(msg.contentMd)?.groupValues?.getOrNull(1)
     val thumbId = msg.mediaId?.takeIf { msg.msgType == "image" || msg.msgType == "sticker" } ?: firstInlineId
     val cleaned = msg.contentMd
@@ -207,6 +231,7 @@ internal fun summarizeQuote(msg: Message?): Pair<String, String?> {
 /** 为输入框上方的引用栏生成净化摘要与可选缩略图。 */
 fun summarizeBubbleQuote(item: BubbleItem): Pair<String, String?> {
     if (item.recalled) return "引用消息" to null
+    if (item.isCycleCard) return CYCLE_PLACEHOLDER to null
     val firstInlineId = QUOTE_MD_IMG_REGEX.find(item.contentMd)?.groupValues?.getOrNull(1)
     val thumbId = item.mediaId?.takeIf { item.msgType == "image" || item.msgType == "sticker" } ?: firstInlineId
     val cleaned = item.contentMd
@@ -423,7 +448,8 @@ fun buildChatItems(
                 mine = m.senderId == myUid,
                 status = status,
                 msgType = m.msgType,
-                contentMd = m.contentMd,
+                contentMd = m.cycleCaption(),
+                isCycleCard = m.cycleCard == 1 && m.recalledAt == null,
                 mediaId = m.mediaId,
                 quoteMsgId = m.quoteMsgId,
                 quotePreview = qPreview,
@@ -486,6 +512,8 @@ class ChatViewModel(
     private val searchQuery = MutableStateFlow("")
     private var maxKnownSeq: Long = -1L
     private var nextInlineImgNo: Int = 1
+    /** 从选取图片到生成草稿块之间，卡片不能抢占先前的图片操作。 */
+    private var preparingImages: Int = 0
     private var lastTypingSentAtMs: Long = 0L
     private var typingActiveSent: Boolean = false
     private var typingIdleJob: Job? = null
@@ -496,9 +524,39 @@ class ChatViewModel(
     private val _draft = MutableStateFlow("")
     val draft: StateFlow<String> = _draft.asStateFlow()
 
+    /** 卡片不进入普通草稿、离线队列、加急信令及引用正文。 */
+    private val cycles = ChatCycles(
+        member = member,
+        state = { state.value },
+        reduce = ::reduce,
+        emit = ::emit,
+        launch = ::perform,
+        preview = api::previewCycleCard,
+        fetch = api::cycleCards,
+        send = api::sendCycleCard,
+        receive = { sync.receiveSentCard(member, it) },
+        clearSentText = { text ->
+            if (_draft.value == text && state.value.draftImages.isEmpty()) {
+                _draft.value = ""
+                scheduleDraftPersist("", emptyList())
+                notifyTyping("")
+            }
+        },
+    )
+
     init {
         restorePersistedDraft()
-        perform { api.online.collect { reduce { copy(online = it) } } }
+        perform { api.cardOnline.collect(cycles::connected) }
+        perform {
+            api.sessions.map { it?.takeIf { s -> s.user.id == member.uid }?.sessionId }
+                .distinctUntilChanged().collect(cycles::session)
+        }
+        perform { sync.member.collect(cycles::membership) }
+        perform {
+            api.events.filter { it.couple_id == member.pair.id }.collect { event ->
+                if (event.type == "cycle.changed" || event.type == "chat.recall") cycles.invalidate()
+            }
+        }
         perform {
             sync.member.collect { m ->
                 reduce { copy(partnerOnline = m.pair.partnerOnline) }
@@ -628,6 +686,7 @@ class ChatViewModel(
                     Triple(decoded, items, totalCount > decoded.size)
                 }
             }.collect { (decoded, items, hasMore) ->
+                cycles.reconcile(items)
                 val newestSeq = decoded.firstOrNull()?.seq ?: 0L
                 val prevMax = maxKnownSeq
                 if (prevMax < 0L) {
@@ -877,20 +936,37 @@ class ChatViewModel(
         }
     }
 
+    /** 切页时先保存最后一次输入，避免 250 毫秒防抖被页面销毁取消。 */
+    internal fun leaveComposer(memory: ChatQuoteMemory?) {
+        memory?.capture(member.key, state.value)
+        draftSaveJob?.cancel()
+        persistDraft(_draft.value, state.value.draftImages)
+    }
+
+    internal fun restoreReferences(memory: ChatQuoteMemory?) {
+        val restored = memory?.restore(member.key, state.value) ?: return
+        reduce { restored }
+    }
+
     private fun scheduleDraftPersist(text: String, blocks: List<DraftInlineImage>) {
         draftSaveJob?.cancel()
+        if (text.isBlank() && blocks.isEmpty()) return persistDraft(text, blocks)
+        draftSaveJob = launch {
+            delay(250)
+            persistDraft(text, blocks)
+        }
+    }
+
+    private fun persistDraft(text: String, blocks: List<DraftInlineImage>) {
         if (text.isBlank() && blocks.isEmpty()) {
             draftPrefs.edit().remove(member.key).apply()
             return
         }
-        draftSaveJob = launch {
-            delay(250)
-            val payload = PersistedDraft(
-                text = text,
-                images = blocks.map { PersistedImg(it.token, it.localFile.absolutePath, it.mediaId) },
-            )
-            draftPrefs.edit().putString(member.key, codec.encodeToString(payload)).apply()
-        }
+        val payload = PersistedDraft(
+            text = text,
+            images = blocks.map { PersistedImg(it.token, it.localFile.absolutePath, it.mediaId) },
+        )
+        draftPrefs.edit().putString(member.key, codec.encodeToString(payload)).apply()
     }
 
     private fun notifyTyping(text: String) {
@@ -919,9 +995,23 @@ class ChatViewModel(
         }
     }
 
-    override fun accept(intent: Intent) {
+    /** 保留卡片之外的原草稿，拒绝待发期间混用附件或普通发送。 */
+    override fun accept(intent: Intent): Unit {
         val s = state.value
+        if (s.cycleSending && (intent is Intent.Type || intent == Intent.ClearDraft)) return
+        if (s.pendingCycle != null && intent.conflictsWithCycle()) {
+            emit("请先移除或发送日历卡片")
+            return
+        }
         when (intent) {
+            is Intent.AttachCycle -> {
+                if (preparingImages > 0) emit("图片正在处理，请稍后重新选择卡片")
+                else cycles.attach(intent.pending)
+            }
+            is Intent.SendCycle -> cycles.submit(intent.token, _draft.value)
+            Intent.ClearCycle -> cycles.clear()
+            is Intent.VisibleCycles -> cycles.visible(intent.ids)
+            is Intent.CycleActive -> cycles.active(intent.active)
             is Intent.Type -> {
                 val (nextText, nextBlocks) = reconcileDraftBlocks(_draft.value, intent.text, s.draftImages)
                 _draft.value = nextText
@@ -1102,11 +1192,17 @@ class ChatViewModel(
             }
             is Intent.Recall -> perform {
                 api.recall(intent.messageId)
+                cycles.forget(intent.messageId)
                 sync.timeline().markRecalled(member.key, intent.messageId, now())
             }
             is Intent.Attach -> perform {
-                try { attach(intent.uri, intent.voice, intent.forcedKind) }
-                finally {
+                try {
+                    if (state.value.pendingCycle != null) {
+                        emit("请先移除或发送日历卡片")
+                        return@perform
+                    }
+                    attach(intent.uri, intent.voice, intent.forcedKind)
+                } finally {
                     if (intent.voice && intent.uri.scheme == "file") {
                         val file = File(requireNotNull(intent.uri.path))
                         if (file.parentFile == context.cacheDir && file.name.startsWith("voice-")) file.delete()
@@ -1114,7 +1210,8 @@ class ChatViewModel(
                 }
             }
             is Intent.InsertImageMd -> perform {
-                val file = prepareChatImage(intent.uri)
+                preparingImages++
+                val file = try { prepareChatImage(intent.uri) } finally { preparingImages-- }
                 val token = "[图片${nextInlineImgNo++}]"
                 val cur = _draft.value
                 val prefix = if (cur.isNotBlank() && !cur.endsWith("\n") && !cur.endsWith(" ")) "$cur " else cur

@@ -209,6 +209,8 @@ data class Message(
     @SerialName("quote_tx_occurred_at") val quoteTxOccurredAt: Long? = null,
     @SerialName("quote_tx_receipt_media_id") val quoteTxReceiptMediaId: String? = null,
     @SerialName("recalled_at") val recalledAt: Long? = null,
+    /** 仅保存消息类型标记，真实字段另经在线权限校验取回。 */
+    @SerialName("cycle_card") @Serializable(with = FlexIntSerializer::class) val cycleCard: Int = 0,
     @SerialName("read_at") val readAt: Long? = null,
     @SerialName("created_at") val createdAt: Long = 0L,
 )

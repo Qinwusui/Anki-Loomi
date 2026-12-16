@@ -25,6 +25,9 @@ data class MyState(
     val preview: PartnerCycle? = null,
     val previewing: Boolean = false,
     val previewError: String = "",
+    val preparingCard: Boolean = false,
+    val cardOnline: Boolean = false,
+    val cardError: String = "",
     val error: String = "",
     val reminderDays: Int = 0,
     val today: LocalDate = LocalDate.now(),
@@ -41,17 +44,25 @@ sealed interface MyIntent {
     ) : MyIntent
     data class Preview(val scope: CycleScope, val revision: Long? = null) : MyIntent
     data object ClearPreview : MyIntent
+    data class PrepareCard(val selection: CycleCardSelection) : MyIntent
     data class Reminder(val days: Int) : MyIntent
 }
 
 /** 进入时联网校验。页面不可见后不再保留伴侣日历。 */
 @Composable
-fun MyRoute(session: Session, onSettings: () -> Unit, back: (() -> Unit)? = null): Unit {
+fun MyRoute(session: Session, onSettings: () -> Unit, back: (() -> Unit)? = null,
+    onCard: ((PendingCycleCard) -> Unit)? = null): Unit {
     val vm = koinViewModel<MyViewModel>()
     val member = LocalMember.current
     val state by vm.state.collectAsStateWithLifecycle()
     val scope = session.sessionId
     val active = member.writable
+    val latestCard by rememberUpdatedState(onCard)
+    LaunchedEffect(vm, scope, member.key, active) {
+        if (active) vm.prepared.collect { card ->
+            if (card.selection.coupleId == member.pair.id) latestCard?.invoke(card)
+        }
+    }
     var ready by remember(scope, member.key, active) { mutableStateOf(false) }
     DisposableEffect(vm, scope, member.key, active) {
         onDispose { vm.close() }
@@ -78,6 +89,9 @@ internal class MyViewModel(
     private var writing: Job? = null
     private var partnerLoad: Job? = null
     private var previewJob: Job? = null
+    private var cardJob: Job? = null
+    private val cards = MutableSharedFlow<PendingCycleCard>()
+    val prepared: SharedFlow<PendingCycleCard> = cards.asSharedFlow()
 
     /** 更换身份或返回页面后重新读取，未配对也允许访问个人数据。 */
     fun open(user: User, sessionId: String, member: Membership): Unit {
@@ -92,6 +106,12 @@ internal class MyViewModel(
                 alerts.days(owner.id).collect { days -> reduce { copy(reminderDays = days) } }
             }
             if (owner.pair.isNotEmpty()) {
+                launch {
+                    api.cardOnline.collect { online ->
+                        if (!online) cardJob?.cancel()
+                        reduce { copy(cardOnline = online, preparingCard = online && preparingCard) }
+                    }
+                }
                 launch {
                     api.events.filter { it.couple_id == owner.pair }.collect { event ->
                         if (event.type == "cycle.changed") {
@@ -127,10 +147,11 @@ internal class MyViewModel(
     /** 系统弹窗与短暂切后台不销毁本人的编辑草稿，伴侣授权必须重新验证。 */
     fun pause(): Unit {
         clearPreview()
+        cardJob?.cancel()
         listeners?.cancel()
         loading?.cancel()
         partnerLoad?.cancel()
-        reduce { copy(partner = null) }
+        reduce { copy(partner = null, preparingCard = false, cardOnline = false, cardError = "") }
     }
 
     /** 离开页面清空身份，避免旧响应在新账号页面出现。 */
@@ -216,12 +237,50 @@ internal class MyViewModel(
         }
     }
 
+    /** 本人可以单次分享；伴侣只能挑选已授权且仍然可见的项目。最终值由服务器重新生成。 */
+    private fun prepareCard(owner: Owner, selection: CycleCardSelection) {
+        val member = sync.member.value
+        val mine = selection.ownerId == owner.id
+        val partner = state.value.partner
+        val allowed = if (mine) owner.female && state.value.book != null else
+            member.pair.partnerId == selection.ownerId && partner?.authorized == true &&
+                selection.fields.all { field -> partner.fields.any { it.wire == field } }
+        if (!state.value.cardOnline || !allowed || !selection.allowed() || !member.writable || member.uid != owner.id ||
+            member.pair.id != owner.pair || selection.coupleId != owner.pair) {
+            reduce { copy(cardError = "当前无法分享这些内容，请重新选择") }
+            return
+        }
+        reduce { copy(preparingCard = true, cardError = "") }
+        cardJob = launch {
+            try {
+                val pending = api.previewCycleCard(selection, owner.sessionId)
+                ensureActive()
+                val active = sync.member.value
+                if (current !== owner || !active.writable || active.key != member.key) return@launch
+                if (!pending.matches(selection) || pending.card.snapshot != mine)
+                    throw RequestFailure(409, "记录已变化")
+                cards.emit(pending)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (current !== owner) return@launch
+                val hint = if (e is RequestFailure && e.status in listOf(400, 403, 404, 409))
+                    "记录或共享权限已变化，请刷新后重新选择" else "暂时无法准备卡片，请联网后重新选择"
+                reduce { copy(cardError = hint) }
+                emit(hint)
+            } finally {
+                if (current === owner && isActive) reduce { copy(preparingCard = false) }
+            }
+        }
+    }
+
     override fun accept(intent: MyIntent): Unit {
         if (intent == MyIntent.ClearPreview) return clearPreview()
         val owner = current ?: return
-        if (state.value.busy) return
+        if (state.value.busy || state.value.preparingCard) return
+        if (intent is MyIntent.PrepareCard) return prepareCard(owner, intent.selection)
         if (intent == MyIntent.Refresh) {
-            reduce { copy(loading = true, error = "", today = LocalDate.now()) }
+            reduce { copy(loading = true, error = "", cardError = "", today = LocalDate.now()) }
             loadOwner(owner)
             loadPartner(owner, clear = true)
             return
@@ -263,7 +322,7 @@ internal class MyViewModel(
                         alerts.set(owner.id, owner.sessionId, intent.days)
                         before
                     }
-                    MyIntent.Refresh, MyIntent.ClearPreview, is MyIntent.Preview -> return@launch
+                    MyIntent.Refresh, MyIntent.ClearPreview, is MyIntent.Preview, is MyIntent.PrepareCard -> return@launch
                 }
                 ensureActive()
                 if (current !== owner) return@launch

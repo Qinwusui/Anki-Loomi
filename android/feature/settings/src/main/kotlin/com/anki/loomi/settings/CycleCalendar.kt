@@ -103,11 +103,12 @@ private fun monthMarks(month: YearMonth, today: LocalDate, book: CycleBook, stat
     })
 }
 
-/** 实际记录、日期推算和选中日操作集中在同一张卡片。 */
+/** 实际记录、推算和操作共用选中日 [selected]。仅有 [cards] 时提供发到私语入口。 */
 @Composable
 internal fun CycleCalendar(
     book: CycleBook, stats: CycleStats, today: LocalDate, selected: LocalDate, partner: Boolean,
-    select: (LocalDate) -> Unit, sharedView: PartnerCycle? = null, actions: @Composable () -> Unit,
+    select: (LocalDate) -> Unit, sharedView: PartnerCycle? = null, cards: CycleCardTarget?,
+    actions: @Composable () -> Unit,
 ): Unit {
     val p = LocalFluentPalette.current
     val month = YearMonth.from(selected)
@@ -154,6 +155,7 @@ internal fun CycleCalendar(
             })
         }
         actions()
+        if (cards != null) DayCardEntry(cards, book, selected, today, sharedView)
     }
 }
 

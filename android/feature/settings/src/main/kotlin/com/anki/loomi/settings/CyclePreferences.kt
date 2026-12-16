@@ -37,13 +37,13 @@ import com.anki.loomi.model.nextReminder
 import java.util.Locale
 
 /** 用一位小数显示样本平均值，没有完整记录时不显示 0 天。 */
-private fun Double?.averageDays(): String =
+internal fun Double?.averageDays(): String =
     if (this == null) "暂无" else String.format(Locale.CHINA, "%.1f 天", this)
 
-/** 仅本人可查看的统计和推算限制。 */
+/** 仅本人可查看的统计和推算限制。折叠详情时保留 [cards] 提供的发送入口。 */
 @Composable
 internal fun CycleInsights(
-    stats: CycleStats, paused: Boolean, enabled: Boolean, toggle: () -> Unit,
+    stats: CycleStats, paused: Boolean, enabled: Boolean, cards: CycleCardTarget?, toggle: () -> Unit,
 ): Unit {
     var expanded by rememberSaveable { mutableStateOf(false) }
     var details by remember { mutableStateOf(false) }
@@ -51,6 +51,7 @@ internal fun CycleInsights(
         PreferenceHeader("统计与推算", "cycle.stats.toggle", expanded) { expanded = !expanded }
         CycleText("平均月经周期  ${stats.averageLength.averageDays()}    平均经期  ${stats.averageDuration.averageDays()}")
         if (paused) Muted("已暂停推算和提醒")
+        if (cards != null) StatsCardEntry(cards, stats, null)
         if (!expanded) return@GlassCard
         if (stats.intervals.isNotEmpty()) {
             Muted("最近的开始日间隔（天）  ${stats.intervals.joinToString(" · ")}")

@@ -9,7 +9,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const messages = "SELECT id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,media_id,quote_msg_id,recalled_at,read_at,created_at,quote_question_id,quote_question_title,quote_question_answers_json,quote_post_id,quote_post_author_id,quote_post_title,quote_post_excerpt,quote_post_media_id,quote_tx_id,quote_tx_type,quote_tx_category,quote_tx_amount_cents,quote_tx_currency,quote_tx_account_name,quote_tx_to_account_name,quote_tx_operator_id,quote_tx_note,quote_tx_occurred_at,quote_tx_receipt_media_id FROM messages WHERE couple_id=?"
+const messages = "SELECT id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,media_id,quote_msg_id,recalled_at,read_at,created_at,quote_question_id,quote_question_title,quote_question_answers_json,quote_post_id,quote_post_author_id,quote_post_title,quote_post_excerpt,quote_post_media_id,quote_tx_id,quote_tx_type,quote_tx_category,quote_tx_amount_cents,quote_tx_currency,quote_tx_account_name,quote_tx_to_account_name,quote_tx_operator_id,quote_tx_note,quote_tx_occurred_at,quote_tx_receipt_media_id,EXISTS(SELECT 1 FROM cycle_chat_cards WHERE message_id=messages.id) AS cycle_card FROM messages WHERE couple_id=?"
 
 // History returns a bounded page. Clients continue from the last sequence.
 func (s *scope) History(ctx context.Context, after int64) (store.Rows, error) {
@@ -27,7 +27,7 @@ func (s *scope) Send(ctx context.Context, m store.Message) (store.Row, bool, err
 	}
 	old, e := one(list(ctx, s.t, messages+" AND client_msg_id=?", s.cid, m.ClientMsgID))
 	if e == nil {
-		if old["sender_id"] != s.uid {
+		if old["sender_id"] != s.uid || old["cycle_card"] == int64(1) {
 			return nil, false, store.Conflict
 		}
 		return old, false, nil
@@ -154,6 +154,7 @@ func (s *scope) quoteQuestionSnapshot(ctx context.Context, questionID string) (s
 	return title, string(encoded), nil
 }
 
+// Recall 清除引用和文字，数据库触发器在同一事务内清除相应的日历卡片。
 func (s *scope) Recall(ctx context.Context, mid string) error {
 	if !s.write {
 		return store.Forbidden

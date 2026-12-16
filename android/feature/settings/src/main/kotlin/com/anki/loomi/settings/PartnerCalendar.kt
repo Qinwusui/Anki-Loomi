@@ -19,8 +19,12 @@ import java.time.LocalDate
 
 /** 预览和伴侣共用同一只读界面。预测必须由服务端给出，不能从收到的日期补算。 */
 @Composable
-internal fun PartnerCalendar(view: PartnerCycle, today: LocalDate, preview: Boolean): Unit {
+internal fun PartnerCalendar(
+    view: PartnerCycle, today: LocalDate, preview: Boolean, cards: CycleCardTarget? = null,
+): Unit {
     if (!view.authorized) return
+    // 预览中只有共享设置草稿，还没有获得伴侣视图的发送权限。
+    val target = cards?.takeIf { !preview && it.partner }
     var selected by remember(today) { mutableStateOf(today) }
     val fields = view.fields
     val book = remember(view) {
@@ -47,8 +51,9 @@ internal fun PartnerCalendar(view: PartnerCycle, today: LocalDate, preview: Bool
             if (ranges.expected == null && ranges.ovulation == null && ranges.fertile == null)
                 Muted("暂无可见的推算结果")
             CycleText("推算不能确认排卵，也不能用于避孕。")
+            if (target != null) StatsCardEntry(target, ranges, view)
         }
-        CycleCalendar(book, ranges, today, selected, true, { selected = it }, view) {
+        CycleCalendar(book, ranges, today, selected, true, { selected = it }, view, target) {
             if (day != null) SharedDay(day, fields)
         }
     }

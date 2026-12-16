@@ -10,6 +10,7 @@ import (
 // CycleStore binds all operations to the authenticated user. A nonempty
 // returned pair identifies recipients of a content-free refresh signal.
 type CycleStore interface {
+	cycleChatStore
 	Cycle(context.Context, string) (store.CycleBook, error)
 	SaveCycleData(context.Context, string, int64, store.CycleData, bool) (store.CycleBook, store.Pair, error)
 	ShareCycle(context.Context, string, string, int64, bool) (store.CycleBook, store.Pair, error)

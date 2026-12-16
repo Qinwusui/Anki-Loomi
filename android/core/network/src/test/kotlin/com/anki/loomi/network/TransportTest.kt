@@ -97,6 +97,49 @@ class TransportTest {
         }
     }
 
+    @Test fun calendarPreviewSendsOnlySelectedKeysAndNeverQueuesDetails() = runTest {
+        val input = CycleCardSelection("pair", "u", "2026-05-10", listOf("pain"), 480)
+        val card = CycleCard("u", input.date, listOf(CycleCardItem("pain", "2 / 10")), true)
+        val paths = mutableListOf<String>()
+        val engine = MockEngine { req ->
+            val path = req.url.encodedPath.substringAfter("/cycle/chat/")
+            paths.add(path)
+            assertEquals(HttpMethod.Post, req.method)
+            assertEquals("Bearer old-access", req.headers[HttpHeaders.Authorization])
+            assertEquals("2", req.headers["X-Loomi-Cycle"])
+            val body = req.body.toByteArray().decodeToString()
+            assertFalse(body.contains("2 / 10"))
+            when (path) {
+                "preview" -> {
+                    assertEquals(input, codec.decodeFromString<CycleCardSelection>(body))
+                    respondOk(codec.encodeToString(PendingCycleCard(input, card, "example")))
+                }
+                "send" -> {
+                    assertEquals("", codec.decodeFromString<CycleCardSend>(body).contentMd)
+                    respondOk("""{"cycle_card":1,"content_md":"[日历卡片]","id":"m"}""")
+                }
+                "cards" -> respondOk(codec.encodeToString(CycleCardBatch(mapOf("m" to card,
+                    "discard" to card, "bad" to card.copy(items = listOf(CycleCardItem("note", "x")))))))
+                else -> error("unexpected path")
+            }
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try {
+                api.previewCycleCard(input.copy(fields = listOf("note")), "s")
+                fail("notes cannot be sent")
+            } catch (_: IllegalArgumentException) { assertTrue(paths.isEmpty()) }
+            val pending = api.previewCycleCard(input, "s")
+            assertEquals(listOf("preview"), paths)
+            assertEquals(card, pending.card)
+            val msg = api.sendCycleCard(CycleCardSend(input, pending.token, messageKey(), ""), "s")
+            assertEquals(1, msg.cycleCard)
+            assertFalse(codec.encodeToString(msg).contains("2 / 10"))
+            val reply = api.cycleCards(CycleCardQuery("pair", listOf("m", "bad")), "s")
+            assertEquals(mapOf("m" to card), reply.cards)
+        }
+    }
+
     @Test fun basemapRequiresAuthenticatedRequestToLoomi() = runTest {
         val engine = MockEngine { request ->
             assertEquals(HttpMethod.Get, request.method)

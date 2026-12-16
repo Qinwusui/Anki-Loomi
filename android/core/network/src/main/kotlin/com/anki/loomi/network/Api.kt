@@ -48,12 +48,17 @@ private class BasemapCredential(val key: String)
 
 /** 统一认证和错误处理，严格限制携带 Bearer 的目标地址。 */
 class Api(private val vault: Vault, private val io: CoroutineDispatcher,
-    private val client: HttpClient = engine(), private val base: String = BASE) {
+    private val client: HttpClient = engine(), private val base: String = BASE,
+    phoneNetwork: Flow<Boolean> = flowOf(true)) {
     private val rotation = Rotation(vault) { rawAuth<Session>("refresh", it) }
     private val mutableEvents = MutableSharedFlow<Envelope>(extraBufferCapacity = 64)
     val events: SharedFlow<Envelope> = mutableEvents.asSharedFlow()
     private val connection = MutableStateFlow<DefaultClientWebSocketSession?>(null)
     val online: Flow<Boolean> = connection.map { it != null }.distinctUntilChanged()
+    /** 卡片额外要求系统确认联网，保留其他业务的原有连接语义。 */
+    val cardOnline: Flow<Boolean> = combine(online, phoneNetwork) { connected, network ->
+        connected && network
+    }.distinctUntilChanged()
     val sessions: Flow<Session?> = vault.session.flowOn(io)
 
     private suspend inline fun <reified T> decode(response: HttpResponse): T {
@@ -161,6 +166,29 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun previewCycle(value: ShareCycle, sessionId: String): PartnerCycle =
         call("cycle/share/preview", codec.encodeToString(value), HttpMethod.Put, sessionId)
     suspend fun partnerCycle(sessionId: String): PartnerCycle = call("cycle/partner", expectedSessionId = sessionId)
+
+    /** 本次分享独立于日历授权。请求只带选项，不发本地记录原文。 */
+    suspend fun previewCycleCard(selection: CycleCardSelection, sessionId: String): PendingCycleCard {
+        require(selection.allowed())
+        val preview = call<PendingCycleCard>("cycle/chat/preview", codec.encodeToString(selection),
+            expectedSessionId = sessionId)
+        if (!preview.matches(selection)) throw RequestFailure(409, "记录已更新，请重新选择")
+        return preview
+    }
+
+    /** 在线发送，服务端再次比较内容与配对；不进入离线发件箱。 */
+    suspend fun sendCycleCard(value: CycleCardSend, sessionId: String): Message {
+        require(value.selection.allowed() && value.token.isNotBlank())
+        return call("cycle/chat/send", codec.encodeToString(value), expectedSessionId = sessionId)
+    }
+
+    /** 只接收当前批次可见消息的已授权字段。 */
+    suspend fun cycleCards(query: CycleCardQuery, sessionId: String): CycleCardBatch {
+        require(query.ids.size in 1..50 && query.coupleId.isNotBlank())
+        val result = call<CycleCardBatch>("cycle/chat/cards", codec.encodeToString(query),
+            expectedSessionId = sessionId)
+        return CycleCardBatch(result.cards.filter { (id, value) -> id in query.ids && value.allowed() })
+    }
     suspend fun invite(date: String): Couple = call("couple/invite", codec.encodeToString(PairInput(loveStartDate = date)))
     suspend fun join(code: String): Couple = call("couple/join", codec.encodeToString(PairInput(inviteCode = code)))
     suspend fun unbind(cancel: Boolean): Couple = call(if (cancel) "couple/unbind/cancel" else "couple/unbind", "{}")

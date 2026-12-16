@@ -150,6 +150,14 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     }
 
     suspend fun archive(): ArchiveDao = storage.open().archive()
+    /** 保存在线回执中的日历卡片占位消息。只允许当前发送者，发现序号空洞后补拉。 */
+    suspend fun receiveSentCard(member: Membership, message: Message): Unit {
+        if (current.value.key != member.key || !current.value.writable || message.coupleId != member.pair.id ||
+            message.senderId != member.uid || message.cycleCard != 1) return
+        val dao = timeline()
+        dao.receive(member.key, listOf(message))
+        if ((dao.last(member.key) ?: 0) < message.seq) safely { catchUp(current.value) }
+    }
     suspend fun timeline(): TimelineDao = storage.open().timeline()
     suspend fun setFocus(value: EntryInput?) { activeFocus.value = api.focus(value) }
 

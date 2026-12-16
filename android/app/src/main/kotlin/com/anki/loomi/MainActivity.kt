@@ -59,6 +59,7 @@ import com.anki.loomi.auth.GenderGate
 import com.anki.loomi.settings.MyRoute
 import com.anki.loomi.home.HomeRoute
 import com.anki.loomi.chat.ChatRoute
+import com.anki.loomi.chat.ChatQuoteMemory
 import com.anki.loomi.chat.LocalStartCompanion
 import com.anki.loomi.plaza.PlazaRoute
 import com.anki.loomi.finance.FinanceRoute
@@ -190,7 +191,7 @@ class MainActivity : ComponentActivity() {
                                 null
                             } else {
                                 lastMsgToastAt = nowMs
-                                "收到一条私语"
+                                if (msg?.cycleCard == 1) "收到一张日历卡片" else "收到一条私语"
                             }
                         }
                         else -> null
@@ -223,6 +224,7 @@ class MainActivity : ComponentActivity() {
                             Text("24 小时冷静期 · 记录只读，可在设置中撤销", Modifier.statusBarsPadding().padding(12.dp))
                         val active = session
                         key(active?.sessionId, member.key) {
+                            val quotes = remember(member.writable) { ChatQuoteMemory() }
                             when {
                                 active == null -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { AuthRoute {} }
                                 !active.user.hasGender -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
@@ -250,6 +252,10 @@ class MainActivity : ComponentActivity() {
                                             onOpenDailyQuestion = links.openDailyQuestion,
                                             onOpenPlazaPost = links.openPlazaPost,
                                             onOpenFinanceTransaction = links.openFinanceTransaction,
+                                            pendingCycle = links.pendingCycle,
+                                            onPendingCycleConsumed = links.consumeCycle,
+                                            hideCycleCards = call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle,
+                                            quoteMemory = quotes,
                                         )
                                         Tab.Plaza -> PlazaRoute(
                                             targetPostId = links.plazaTargetId,
@@ -270,7 +276,7 @@ class MainActivity : ComponentActivity() {
                                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                                     Muted("正在共享屏幕，结束共享后可查看「我的」")
                                                 }
-                                            } else MyRoute(active, LocalOpenSettings.current)
+                                            } else MyRoute(active, LocalOpenSettings.current, onCard = links.openCycle)
                                         }
                                         Tab.Settings -> SettingsRoute(back)
                                     }
@@ -340,6 +346,9 @@ internal fun destinations(active: Tab, settings: Boolean): List<Tab> = buildList
 /** [openChat] 直接进入聊天，各引用入口另行传递引用内容和回跳位置。 */
 internal data class CrossTabLinks(
     val openChat: () -> Unit,
+    val pendingCycle: PendingCycleCard? = null,
+    val consumeCycle: () -> Unit,
+    val openCycle: (PendingCycleCard) -> Unit,
     val pendingQuestionQuote: QuotedQuestion? = null,
     val pendingPostQuote: QuotedPost? = null,
     val pendingTransactionQuote: QuotedTransaction? = null,
@@ -378,6 +387,8 @@ internal fun Dashboard(
     var pendingQuestionQuote by remember { mutableStateOf<QuotedQuestion?>(null) }
     var pendingPostQuote by remember { mutableStateOf<QuotedPost?>(null) }
     var pendingTransactionQuote by remember { mutableStateOf<QuotedTransaction?>(null) }
+    // 只做页面间的一次性交接。卡片和预览凭据绝不写入 SavedState。
+    var pendingCycle by remember { mutableStateOf<PendingCycleCard?>(null) }
     var dailyTargetId by remember { mutableStateOf<String?>(null) }
     var dailyTargetTick by remember { mutableIntStateOf(0) }
     var plazaTargetId by remember { mutableStateOf<String?>(null) }
@@ -394,6 +405,7 @@ internal fun Dashboard(
 
     // 在聊天输入框移出组合前结束系统编辑会话，保留 ViewModel 中的草稿。
     fun select(tab: Tab) {
+        if (tab != Tab.Chat) pendingCycle = null
         if (stack.last() == Tab.Chat && tab != Tab.Chat) {
             focus.clearFocus(force = true)
             toolbar.hide()
@@ -446,6 +458,12 @@ internal fun Dashboard(
     }
     val links = CrossTabLinks(
         openChat = { select(Tab.Chat) },
+        pendingCycle = pendingCycle,
+        consumeCycle = { pendingCycle = null },
+        openCycle = { card ->
+            pendingCycle = card
+            select(Tab.Chat)
+        },
         pendingQuestionQuote = pendingQuestionQuote,
         pendingPostQuote = pendingPostQuote,
         pendingTransactionQuote = pendingTransactionQuote,

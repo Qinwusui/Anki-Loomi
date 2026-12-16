@@ -50,6 +50,8 @@ interface TimelineDao {
     @Query("SELECT * FROM StoredMessage WHERE owner=:owner AND payload LIKE '%' || :token || '%' LIMIT 5")
     suspend fun findByToken(owner: String, token: String): List<StoredMessage>
     @Upsert suspend fun put(row: StoredMessage)
+    @Query("SELECT payload FROM StoredMessage WHERE owner=:owner AND seq=:seq")
+    suspend fun storedPayload(owner: String, seq: Long): String?
     @Upsert suspend fun advance(row: Cursor)
 
     /** 局部更新已读回执，避免触发全量历史重拉。 */
@@ -70,7 +72,7 @@ interface TimelineDao {
             val msg = codec.decodeFromString<Message>(row.payload)
             if (msg.id == msgId && msg.recalledAt == null) {
                 put(StoredMessage(owner, msg.seq, codec.encodeToString(
-                    msg.copy(recalledAt = recalledAt, contentMd = "", mediaId = null, quoteMsgId = null)
+                    msg.copy(recalledAt = recalledAt, contentMd = "", mediaId = null, quoteMsgId = null, cycleCard = 0)
                 )))
                 break
             }
@@ -82,7 +84,15 @@ interface TimelineDao {
     suspend fun receive(owner: String, messages: List<Message>) {
         var seq = last(owner) ?: 0
         for (message in messages) {
-            put(StoredMessage(owner, message.seq, codec.encodeToString(message)))
+            // 在线卡片的 HTTP 回执可能晚于推送、已读或撤回，不能让旧回执复活消息。
+            val previous = if (message.cycleCard == 1) storedPayload(owner, message.seq)?.let {
+                codec.decodeFromString<Message>(it)
+            } else null
+            if (previous?.recalledAt == null) {
+                val value = if (previous?.readAt != null && message.readAt == null)
+                    message.copy(readAt = previous.readAt) else message
+                put(StoredMessage(owner, message.seq, codec.encodeToString(value)))
+            }
             remove(message.clientMsgId)
             if (message.seq == seq + 1) seq++
         }

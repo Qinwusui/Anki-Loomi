@@ -47,6 +47,7 @@ import com.anki.loomi.model.CyclePeriod
 import com.anki.loomi.model.CycleStats
 import com.anki.loomi.model.User
 import com.anki.loomi.model.cycleStats
+import com.anki.loomi.model.hasGender
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
@@ -84,7 +85,16 @@ private fun MyContent(
     var selected by remember(shared, s.today) { mutableStateOf(s.today) }
     var editor by remember(shared) { mutableStateOf<CycleEdit?>(null) }
     var submitted by remember(shared) { mutableStateOf(false) }
-    val enabled = !s.busy && !s.loading
+    val enabled = !s.busy && !s.loading && !s.preparingCard
+    // 只允许在当前有效配对中选择卡片。本人的单次发送独立于长期共享设置。
+    val cards = remember(member, user.id, user.gender, shared, enabled, s.cardOnline, send) {
+        if (user.hasGender && member.writable && member.uid == user.id && member.pair.id.isNotBlank()) {
+            val ownerId = if (shared) member.pair.partnerId.takeUnless { it == user.id }.orEmpty() else user.id
+            CycleCardTarget(member.pair.id, ownerId, shared, enabled && s.cardOnline) {
+                send(MyIntent.PrepareCard(it))
+            }
+        } else null
+    }
     val reminderChoice = if (owner) rememberReminderChoice(enabled && s.book != null) {
         send(MyIntent.Reminder(it))
     } else null
@@ -108,6 +118,15 @@ private fun MyContent(
         })
     }, master = {
         item { ProfileCard(user) }
+        if (cards != null && !s.cardOnline) item {
+            Muted("联网后可以发送日历卡片", Modifier.testTag("cycle.card.offline"))
+        }
+        if (cards != null && (s.preparingCard || s.cardError.isNotBlank())) item {
+            GlassCard("", "cycle.card.status") {
+                Muted(if (s.preparingCard) "正在核对日历卡片…" else s.cardError)
+                if (!s.preparingCard) Action("刷新日历", "cycle.card.refresh", enabled) { send(MyIntent.Refresh) }
+            }
+        }
         if (s.loading || s.busy || s.error.isNotBlank()) item {
             GlassCard("", "cycle.status") {
                 when {
@@ -128,18 +147,18 @@ private fun MyContent(
                 }
             }
         }
-        if (shared && partner != null) item(key = "shared") {
-            PartnerCalendar(partner, s.today, preview = false)
+        if (shared) item(key = "shared") {
+            PartnerCalendar(partner, s.today, preview = false, cards = cards)
         }
         if (book != null && stats != null) item(key = "today") {
-            TodayCard(book, stats, s.today, enabled, s.sharingUnknown,
+            TodayCard(book, stats, s.today, enabled, cards, s.sharingUnknown,
                 stopSharing = { send(MyIntent.Share(false)) }, edit = { editor = it }) {
                 selected = s.today
                 send(MyIntent.Save(it))
             }
         }
         if (book != null && stats != null) item(key = "calendar") {
-            CycleCalendar(book, stats, s.today, selected, false, { selected = it }) {
+            CycleCalendar(book, stats, s.today, selected, false, { selected = it }, cards = cards) {
                 CycleActions(book, selected, s.today, enabled, { editor = it })
             }
         }
@@ -153,7 +172,11 @@ private fun MyContent(
             }
         } else if (reminderChoice != null && book != null && stats != null) {
             item { CyclePreferences(book, s, enabled, reminderChoice, send) }
-            item { CycleInsights(stats, book.paused, enabled) { send(MyIntent.Save(book.copy(paused = !book.paused))) } }
+            item {
+                CycleInsights(stats, book.paused, enabled, cards) {
+                    send(MyIntent.Save(book.copy(paused = !book.paused)))
+                }
+            }
         }
     })
     if (!shared && owner && book != null) editor?.let { edit ->
@@ -164,11 +187,11 @@ private fun MyContent(
     }
 }
 
-/** 今天的操作固定使用本地当天，与月历选中的历史日期无关。 */
+/** 今天的操作和 [cards] 入口固定使用本地当天，与月历选中的历史日期无关。 */
 @Composable
 private fun TodayCard(
     book: CycleBook, stats: CycleStats, today: LocalDate, enabled: Boolean,
-    sharingUnknown: Boolean, stopSharing: () -> Unit,
+    cards: CycleCardTarget?, sharingUnknown: Boolean, stopSharing: () -> Unit,
     edit: (CycleEdit) -> Unit, save: (CycleBook) -> Unit,
 ) {
     val current = remember(book, today) { book.periodAt(today, today) }
@@ -191,6 +214,7 @@ private fun TodayCard(
         }
         CycleText(status)
         TodayActions(book, today, enabled, edit, save)
+        if (cards != null) DayCardEntry(cards, book, today, today, null, quick = true)
         if (LocalMember.current.writable && (book.sharing || sharingUnknown)) {
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                 val scope = book.scope

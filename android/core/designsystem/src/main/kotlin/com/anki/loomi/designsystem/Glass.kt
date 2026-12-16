@@ -50,6 +50,9 @@ import kotlin.random.Random
 val LocalTheme: ProvidableCompositionLocal<ThemeConfig> = compositionLocalOf { ThemeConfig() }
 val LocalMember: ProvidableCompositionLocal<Membership> = compositionLocalOf { Membership() }
 val LocalMediaLoader: ProvidableCompositionLocal<(String) -> File?> = compositionLocalOf { { null } }
+/** 聊天图片列表只取缩略图，点击时交给消息宿主按原始 ID 加载大图。 */
+val LocalInlineMediaOpen: ProvidableCompositionLocal<((String) -> Unit)?> = compositionLocalOf { null }
+val LocalInlineProgress: ProvidableCompositionLocal<Map<String, Int>> = compositionLocalOf { emptyMap() }
 val LocalMyAvatarFile: ProvidableCompositionLocal<File?> = compositionLocalOf { null }
 val LocalPartnerAvatarFile: ProvidableCompositionLocal<File?> = compositionLocalOf { null }
 private val LocalGlass = staticCompositionLocalOf { HazeState() }
@@ -288,14 +291,21 @@ fun Action(label: String, tag: String, enabled: Boolean = true, onClick: () -> U
 
 /** 简短纯文本同步排版，避免异步解析时气泡和表态按钮跳位。支持内嵌 loomi://media/<id> 图文混排与点击放大。 */
 private val plainText = Regex("[\\p{L}\\p{N} ，。？！、！]+")
-private val mdMediaPattern = Regex("!\\[([^\\]]*)\\]\\(loomi://media/([a-zA-Z0-9_-]+)\\)")
+private val mdMediaPattern = Regex("""!\[([^\]]*)\]\(loomi://media/([a-zA-Z0-9_-]+|local:\[图片[0-9]+\])\)""")
 
 @Composable
 fun LoomiMarkdown(text: String, tag: String): Unit {
     var expanded by remember(text) { mutableStateOf(false) }
     var previewFile by remember { mutableStateOf<Any?>(null) }
     val loader = LocalMediaLoader.current
-    val displayText = if (expanded || text.length <= 400) text else text.take(400) + "…"
+    val open = LocalInlineMediaOpen.current
+    val downloads = LocalInlineProgress.current
+    val displayText = remember(text, expanded) {
+        if (expanded || text.length <= 400) text else {
+            val cut = mdMediaPattern.findAll(text).firstOrNull { 400 in it.range }?.range?.first ?: 400
+            text.take(cut) + "…"
+        }
+    }
     val matches = remember(displayText) { mdMediaPattern.findAll(displayText).toList() }
 
     Column(Modifier.testTag(tag), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -312,13 +322,23 @@ fun LoomiMarkdown(text: String, tag: String): Unit {
                 if (chunk.isNotEmpty()) Markdown(chunk, modifier = Modifier.heightIn(min = 18.dp))
                 val mid = m.groupValues[2]
                 val file = loader(mid)
+                val remote = open != null && !mid.startsWith("local:")
+                val progress = downloads[mid]
                 if (file != null) {
-                    LoomiImage(file, m.groupValues[1].ifBlank { "图片" },
-                        Modifier.fillMaxWidth().heightIn(max = 220.dp).clip(RoundedCornerShape(12.dp))
-                            .clickable { previewFile = file },
-                        contentScale = ContentScale.Crop)
+                    Box(contentAlignment = Alignment.Center) {
+                        LoomiImage(file, m.groupValues[1].ifBlank { "图片" },
+                            Modifier.fillMaxWidth().heightIn(max = 220.dp).clip(RoundedCornerShape(12.dp))
+                                .testTag("inline.$mid").clickable(enabled = progress == null) {
+                                    if (remote) open?.invoke(mid) else previewFile = file
+                                }, contentScale = ContentScale.Crop)
+                        if (progress != null) PillBadge("下载 $progress%", Tone.Primary,
+                            Modifier.testTag("inline.download.$mid"))
+                    }
+                } else if (remote) {
+                    Action(if (progress == null) "查看图片" else "下载 $progress%", "inline.$mid",
+                        enabled = progress == null) { open?.invoke(mid) }
                 } else {
-                    PillBadge("加载图片中…", Tone.Primary)
+                    PillBadge(if (mid.startsWith("local:")) "正在准备图片…" else "加载图片中…", Tone.Primary)
                 }
                 cursor = m.range.last + 1
             }

@@ -75,11 +75,25 @@ data class ThemeConfig(
 /** 默认为最小共享范围。围栏中心只保存在本机。 */
 @Serializable @Immutable
 data class Privacy(
-    val location: Boolean = false, val weather: Boolean = false, val battery: Boolean = false,
+    val weather: Boolean = false, val battery: Boolean = false,
     val dnd: Boolean = false, val fence: Boolean = false, val city: String = "",
     val latitude: Double? = null, val longitude: Double? = null, val radius: Int = 200,
     val night: Long = 0, val keepAlive: Boolean = false,
-)
+    val sharing: SharingMode = SharingMode.Off,
+    val sharingKey: String = "",
+    val sharingRevision: Long = 0,
+    val pendingRevoke: Boolean = false,
+) {
+    /** 旧版本 location 布尔值不授予精确位置权限。 */
+    val location: Boolean get() = sharing != SharingMode.Off
+}
+
+/** 老会话缺少性别，必须先完成在线补选才能进入业务。 */
+val User.hasGender: Boolean get() = gender == "male" || gender == "female"
+
+/** 当前手机的个人提醒选项。0 表示不提醒。 */
+@Serializable
+data class ReminderChoice(val owner: String = "", val days: Int = 0, val lastDay: Long? = null)
 
 interface Vault {
     val session: Flow<Session?>

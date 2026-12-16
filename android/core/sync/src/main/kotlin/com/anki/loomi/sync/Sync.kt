@@ -26,17 +26,23 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     private val io: CoroutineDispatcher) {
     private val current = MutableStateFlow(Membership())
     val member: StateFlow<Membership> = current.asStateFlow()
+    private val delivered = MutableSharedFlow<Message>(extraBufferCapacity = 16)
+    /** 消费实时回执和断线补拉。即使 HTTP 回包丢失也能完成对应的上传任务。 */
+    val deliveredMedia: SharedFlow<Message> = delivered.asSharedFlow()
     private val activeFocus = MutableStateFlow<List<Entry>>(emptyList())
     val focus: StateFlow<List<Entry>> = activeFocus.asStateFlow()
     private val lastBatteryAlertAt = MutableStateFlow(0L)
     private val lastFenceLabel = MutableStateFlow("")
+    /** 桌面只接收当前关系的城市和天气。撤回、解绑和过期时立即刷新。 */
+    private val latestCity = MutableStateFlow<Presence?>(null)
+    val widgetCity: StateFlow<Presence?> = latestCity.asStateFlow()
     private val gate = Mutex()
     private val flushing = Mutex()
     private val historyLock = Mutex()
 
     suspend fun refresh(): Membership = gate.withLock {
         val session = api.sessions.first()
-        val next = if (session == null) Membership() else Membership(session.user.id, api.couple())
+        val next = if (session?.user?.hasGender != true) Membership() else Membership(session.user.id, api.couple())
         if (session?.sessionId == api.sessions.first()?.sessionId) {
             current.value = next
             saveWidgetMeta(next)
@@ -46,8 +52,18 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
 
     /** 在应用进程作用域中启动。轮询弥补配对状态没有 WS 事件的问题。 */
     suspend fun run(): Unit = coroutineScope {
+        launch { safely { archive().clearPresence() } }
         launch {
-            api.sessions.map { it?.sessionId }.distinctUntilChanged().collectLatest { sid ->
+            latestCity.collectLatest { status ->
+                if (status != null) {
+                    delay((status.sampledAt + 900 - now()).coerceAtLeast(0) * 1000)
+                    latestCity.compareAndSet(status, null)
+                }
+            }
+        }
+        launch {
+            // 同一会话补选成功后立即启动配对查询；补选前不启动位置、通话或情侣连接。
+            api.sessions.map { it?.takeIf { s -> s.user.hasGender }?.sessionId }.distinctUntilChanged().collectLatest { sid ->
                 current.value = Membership()
                 if (sid == null) return@collectLatest
                 while (isActive) {
@@ -59,6 +75,12 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         launch {
             member.collectLatest { identity ->
                 activeFocus.value = emptyList()
+                if (!identity.writable || latestCity.value?.coupleId != identity.pair.id) {
+                    latestCity.value = null
+                    lastFenceLabel.value = ""
+                    context.getSystemService(NotificationManager::class.java).cancel(9102)
+                }
+                saveWidgetMeta(identity)
                 if (!identity.paired) {
                     // 未配对设备也必须接收 session.kick，不能等到下一次轮询。
                     if (identity.uid.isBlank()) return@collectLatest
@@ -77,6 +99,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                                 "chat.message" -> {
                                     val row = codec.decodeFromJsonElement<Message>(event.data)
                                     dao.receive(identity.key, listOf(row))
+                                    if (row.senderId == identity.uid && !row.attachmentsJson.isNullOrBlank()) delivered.emit(row)
                                     if ((dao.last(identity.key) ?: 0) < row.seq) catchUp(identity)
                                 }
                                 "chat.recall" -> {
@@ -90,9 +113,10 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                                 }
                                 "chat.focus" -> activeFocus.value = codec.decodeFromJsonElement(event.data)
                                 "couple.meta" -> safely { refresh() }
-                                "presence.status" -> if (event.user_id != identity.uid) {
+                                "presence.status", "presence.location" -> if (identity.writable && event.user_id == identity.pair.partnerId) {
                                     val p = codec.decodeFromJsonElement<Presence>(event.data)
-                                    handlePartnerPresence(identity, p)
+                                    if (p.coupleId == identity.pair.id && p.userId == event.user_id)
+                                        handlePartnerPresence(identity, p.visibleLocation())
                                 }
                             }
                         }
@@ -124,17 +148,42 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             if (rows.isEmpty()) break
             if (rows.any { it.coupleId != identity.pair.id }) break
             dao.receive(identity.key, rows)
+            rows.filter { it.senderId == identity.uid && !it.attachmentsJson.isNullOrBlank() }
+                .forEach { delivered.emit(it) }
             seq = rows.last().seq
             if (rows.size < 100) break
         }
     }
 
     suspend fun archive(): ArchiveDao = storage.open().archive()
+    /** 保存在线回执中的日历卡片占位消息。只允许当前发送者，发现序号空洞后补拉。 */
+    suspend fun receiveSentCard(member: Membership, message: Message): Unit {
+        if (message.cycleCard == 1) receiveSentMedia(member, message)
+    }
+
+    /** 线上回执可能早于实时推送；按当前配对写入，缺少中间消息时补拉。 */
+    suspend fun receiveSentMedia(member: Membership, message: Message): Unit {
+        if (current.value.key != member.key || !current.value.writable || message.coupleId != member.pair.id ||
+            message.senderId != member.uid) return
+        val dao = timeline()
+        dao.receive(member.key, listOf(message))
+        if ((dao.last(member.key) ?: 0) < message.seq) safely { catchUp(current.value) }
+    }
     suspend fun timeline(): TimelineDao = storage.open().timeline()
+    /** 只核对本账号、原配对以及相同幂等键，撤回的已送达消息也不能重发。 */
+    suspend fun mediaDelivered(member: Membership, clientId: String): Boolean =
+        timeline().findByToken(member.key, clientId).any { row ->
+            val message = codec.decodeFromString<Message>(row.payload)
+            message.clientMsgId == clientId && message.senderId == member.uid &&
+                message.coupleId == member.pair.id && (message.recalledAt != null || !message.attachmentsJson.isNullOrBlank())
+        }
     suspend fun setFocus(value: EntryInput?) { activeFocus.value = api.focus(value) }
 
     private fun saveWidgetMeta(identity: Membership) {
-        context.getSharedPreferences("loomi_widget", Context.MODE_PRIVATE).edit {
+        val widget = context.getSharedPreferences("loomi_widget", Context.MODE_PRIVATE)
+        widget.edit {
+            if (!identity.writable || widget.getString("owner", null) != identity.key) clear()
+            putString("owner", identity.key)
             putString("love_start_date", identity.pair.loveStartDate)
             putString("next_meeting_date", identity.pair.nextMeetingDate)
             putString("next_meeting_note", identity.pair.nextMeetingNote)
@@ -143,10 +192,11 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     }
 
     private fun handlePartnerPresence(identity: Membership, p: Presence) {
+        latestCity.value = if (p.locationMode == "off") null else Presence(
+            coupleId = identity.pair.id, city = p.city, weatherSummary = p.weatherSummary,
+            tempC = p.tempC, sampledAt = p.sampledAt, locationMode = "city",
+        )
         context.getSharedPreferences("loomi_widget", Context.MODE_PRIVATE).edit {
-            putString("partner_city", p.city)
-            putString("partner_weather", p.weatherSummary)
-            putFloat("partner_temp", p.tempC.toFloat())
             putInt("partner_battery", p.batteryPct)
             putBoolean("partner_dnd", p.dndEnabled == 1)
         }
@@ -165,11 +215,15 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                 .setVisibility(Notification.VISIBILITY_PRIVATE).build()
             manager.notify(9101, n)
         }
-        if (p.geofenceLabel.isNotBlank() && p.geofenceLabel != lastFenceLabel.value) {
+        if (p.geofenceLabel.isBlank() || ts - p.sampledAt >= 120) {
+            lastFenceLabel.value = ""
+            manager.cancel(9102)
+        } else if (p.geofenceLabel != lastFenceLabel.value) {
             lastFenceLabel.value = p.geofenceLabel
             val n = Notification.Builder(context, "guard")
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation)
                 .setContentTitle("安全守护 · $name")
+                .setTimeoutAfter((p.sampledAt + 120 - ts).coerceIn(1L, 120L) * 1000)
                 .setContentText(p.geofenceLabel)
                 .setVisibility(Notification.VISIBILITY_PRIVATE).build()
             manager.notify(9102, n)
@@ -241,7 +295,7 @@ abstract class LoomiWorker(context: Context, params: WorkerParameters) :
     protected val api: Api by inject()
     abstract suspend fun execute()
     final override suspend fun doWork(): Result = try {
-        if (api.sessions.first() != null) execute()
+        if (api.sessions.first()?.user?.hasGender == true) execute()
         Result.success()
     } catch (e: CancellationException) { throw e }
     catch (e: Exception) { LoomiLogger.warn(e); Result.retry() }

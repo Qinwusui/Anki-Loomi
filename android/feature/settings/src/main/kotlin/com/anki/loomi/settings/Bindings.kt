@@ -7,6 +7,7 @@ import org.koin.core.module.dsl.viewModel
 /** 注册本模块的构造器及作用域。 */
 class SettingsBindings : KoinModuleProvider {
     override val bindings: Module = module {
+        viewModel { MyViewModel(get(), get(), get()) }
         viewModel { SettingsViewModel(get(), get(), get(), get(), get(), get()) }
     }
 }

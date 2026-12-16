@@ -50,6 +50,8 @@ interface TimelineDao {
     @Query("SELECT * FROM StoredMessage WHERE owner=:owner AND payload LIKE '%' || :token || '%' LIMIT 5")
     suspend fun findByToken(owner: String, token: String): List<StoredMessage>
     @Upsert suspend fun put(row: StoredMessage)
+    @Query("SELECT payload FROM StoredMessage WHERE owner=:owner AND seq=:seq")
+    suspend fun storedPayload(owner: String, seq: Long): String?
     @Upsert suspend fun advance(row: Cursor)
 
     /** 局部更新已读回执，避免触发全量历史重拉。 */
@@ -70,7 +72,8 @@ interface TimelineDao {
             val msg = codec.decodeFromString<Message>(row.payload)
             if (msg.id == msgId && msg.recalledAt == null) {
                 put(StoredMessage(owner, msg.seq, codec.encodeToString(
-                    msg.copy(recalledAt = recalledAt, contentMd = "", mediaId = null, quoteMsgId = null)
+                    msg.copy(recalledAt = recalledAt, contentMd = "", mediaId = null, quoteMsgId = null,
+                        cycleCard = 0, attachmentsJson = null)
                 )))
                 break
             }
@@ -82,7 +85,15 @@ interface TimelineDao {
     suspend fun receive(owner: String, messages: List<Message>) {
         var seq = last(owner) ?: 0
         for (message in messages) {
-            put(StoredMessage(owner, message.seq, codec.encodeToString(message)))
+            // 在线卡片的 HTTP 回执可能晚于推送、已读或撤回，不能让旧回执复活消息。
+            val previous = if (message.cycleCard == 1 || !message.attachmentsJson.isNullOrEmpty()) storedPayload(owner, message.seq)?.let {
+                codec.decodeFromString<Message>(it)
+            } else null
+            if (previous?.recalledAt == null) {
+                val value = if (previous?.readAt != null && message.readAt == null)
+                    message.copy(readAt = previous.readAt) else message
+                put(StoredMessage(owner, message.seq, codec.encodeToString(value)))
+            }
             remove(message.clientMsgId)
             if (message.seq == seq + 1) seq++
         }
@@ -121,11 +132,9 @@ interface ArchiveDao {
         read(key, "anniversaries")?.let { codec.decodeFromString<List<Entry>>(it) }
     suspend fun saveAnniversaries(key: String, value: List<Entry>): Unit =
         put(Snapshot(key, "anniversaries", codec.encodeToString(value)))
-    /** presence 的最近一次同步结果。 */
-    suspend fun presence(key: String): Presence? =
-        read(key, "presence")?.let { codec.decodeFromString<Presence>(it) }
-    suspend fun savePresence(key: String, value: Presence): Unit =
-        put(Snapshot(key, "presence", codec.encodeToString(value)))
+    /** 升级后删除旧位置快照，避免离线重放已撤回的信息。 */
+    @Query("DELETE FROM Snapshot WHERE section='presence'")
+    suspend fun clearPresence(): Unit
     /** capsules 的最近一次同步结果。 */
     suspend fun capsules(key: String): List<Entry>? =
         read(key, "capsules")?.let { codec.decodeFromString<List<Entry>>(it) }

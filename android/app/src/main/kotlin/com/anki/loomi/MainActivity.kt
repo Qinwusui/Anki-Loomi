@@ -30,8 +30,6 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.core.view.WindowCompat
 import android.Manifest
 import android.content.Intent
@@ -43,6 +41,7 @@ import android.widget.Toast
 import kotlinx.serialization.json.decodeFromJsonElement
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -56,8 +55,11 @@ import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDe
 import androidx.navigation3.runtime.*
 import androidx.navigation3.ui.NavDisplay
 import com.anki.loomi.auth.AuthRoute
+import com.anki.loomi.auth.GenderGate
+import com.anki.loomi.settings.MyRoute
 import com.anki.loomi.home.HomeRoute
 import com.anki.loomi.chat.ChatRoute
+import com.anki.loomi.chat.ChatQuoteMemory
 import com.anki.loomi.chat.LocalStartCompanion
 import com.anki.loomi.plaza.PlazaRoute
 import com.anki.loomi.finance.FinanceRoute
@@ -65,6 +67,7 @@ import com.anki.loomi.anniversary.AnniversaryRoute
 import com.anki.loomi.settings.SettingsRoute
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.Reporter
 import com.anki.loomi.webrtc.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -75,6 +78,7 @@ import java.io.File
 class MainActivity : ComponentActivity() {
     private val prefs: PreferencesStore by inject()
     private val sync: Sync by inject()
+    private val reporter: Reporter by inject()
     private val api: Api by inject()
     private val calls: Calls by inject()
 
@@ -160,6 +164,10 @@ class MainActivity : ComponentActivity() {
                 pendingUrgent = urgent
                 companionMicPerm.launch(Manifest.permission.RECORD_AUDIO)
             }
+            LifecycleResumeEffect(reporter) {
+                reporter.foreground(true)
+                onPauseOrDispose { reporter.foreground(false) }
+            }
             LifecycleResumeEffect(privacy.keepAlive, member.paired) {
                 if (privacy.keepAlive && member.paired)
                     startForegroundService(Intent(this@MainActivity, KeepAliveService::class.java))
@@ -183,7 +191,7 @@ class MainActivity : ComponentActivity() {
                                 null
                             } else {
                                 lastMsgToastAt = nowMs
-                                "收到一条私语"
+                                if (msg?.cycleCard == 1) "收到一张日历卡片" else "收到一条私语"
                             }
                         }
                         else -> null
@@ -214,11 +222,16 @@ class MainActivity : ComponentActivity() {
                     Column(Modifier.fillMaxSize()) {
                         if (member.pair.status == "cooling_off")
                             Text("24 小时冷静期 · 记录只读，可在设置中撤销", Modifier.statusBarsPadding().padding(12.dp))
-                        key(session?.sessionId, member.key) {
+                        val active = session
+                        key(active?.sessionId, member.key) {
+                            val quotes = remember(member.writable) { ChatQuoteMemory() }
                             when {
-                                session == null -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { AuthRoute() }
-                                member.uid != session?.user?.id -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { Connecting(api::logout) }
-                                !member.paired -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { AuthRoute() }
+                                active == null -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { AuthRoute {} }
+                                !active.user.hasGender -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+                                    GenderGate(active.sessionId)
+                                }
+                                member.uid != active.user.id -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { Connecting(api::logout) }
+                                !member.paired -> UnpairedAccount(active)
                                 else -> Dashboard(onInChatChanged = { inChat = it }) { tab, back, dial, consumed, links ->
                                     when (tab) {
                                         Tab.Home -> HomeRoute(
@@ -239,6 +252,10 @@ class MainActivity : ComponentActivity() {
                                             onOpenDailyQuestion = links.openDailyQuestion,
                                             onOpenPlazaPost = links.openPlazaPost,
                                             onOpenFinanceTransaction = links.openFinanceTransaction,
+                                            pendingCycle = links.pendingCycle,
+                                            onPendingCycleConsumed = links.consumeCycle,
+                                            hideCycleCards = call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle,
+                                            quoteMemory = quotes,
                                         )
                                         Tab.Plaza -> PlazaRoute(
                                             targetPostId = links.plazaTargetId,
@@ -253,6 +270,14 @@ class MainActivity : ComponentActivity() {
                                             onQuoteToChat = links.openTransactionQuote,
                                         )
                                         Tab.Anniversary -> AnniversaryRoute()
+                                        Tab.Me -> {
+                                            // 一起看可以最小化，投屏发起方不能把私人日历和编辑弹窗投给对方。
+                                            if (call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle) {
+                                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                    Muted("正在共享屏幕，结束共享后可查看「我的」")
+                                                }
+                                            } else MyRoute(active, LocalOpenSettings.current, onCard = links.openCycle)
+                                        }
                                         Tab.Settings -> SettingsRoute(back)
                                     }
                                 }
@@ -262,6 +287,26 @@ class MainActivity : ComponentActivity() {
                     if (call.phase != Phase.Idle || call.error.isNotEmpty()) {
                         CallPanel(call, calls, minimizedCall) { minimizedCall = it }
                     }
+                }
+            }
+        }
+    }
+}
+
+/** 未配对也能管理自己的资料和日历。返回顺序为设置、我的、配对页。 */
+@Composable
+private fun UnpairedAccount(session: Session) {
+    var page by rememberSaveable(session.sessionId) { mutableStateOf<Tab?>(null) }
+    val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
+    fun back() { page = if (page == Tab.Settings) Tab.Me else null }
+    BackHandler(page != null) { back() }
+    CompositionLocalProvider(LocalTablet provides (width >= 720.dp)) {
+        MicaBackdrop(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+                when {
+                    page == Tab.Me -> MyRoute(session, { page = Tab.Settings }, ::back)
+                    page == Tab.Settings -> SettingsRoute(::back)
+                    else -> AuthRoute { page = Tab.Me }
                 }
             }
         }
@@ -285,11 +330,12 @@ private fun Connecting(logout: suspend () -> Unit) {
 internal enum class Tab(val label: String, val icon: ImageVector) {
     Home("此刻", Icons.Rounded.Home), Chat("聊天", Icons.Rounded.ChatBubble),
     Plaza("广场", Icons.Rounded.AutoAwesome), Finance("账本", Icons.Rounded.AccountBalanceWallet),
-    Anniversary("纪念", Icons.Rounded.Favorite), Settings("设置", Icons.Rounded.Settings)
+    Anniversary("纪念", Icons.Rounded.Favorite), Me("我的", Icons.Rounded.Person),
+    Settings("设置", Icons.Rounded.Settings)
 }
 
-/** 手机底栏与平板侧栏共用四个入口，聊天和设置仍可作为独立页面打开。 */
-internal val mainTabs = listOf(Tab.Home, Tab.Plaza, Tab.Finance, Tab.Anniversary)
+/** 手机底栏与平板侧栏共用五项，聊天和设置仍为独立页面。 */
+internal val mainTabs = listOf(Tab.Home, Tab.Plaza, Tab.Finance, Tab.Anniversary, Tab.Me)
 
 internal fun destinations(active: Tab, settings: Boolean): List<Tab> = buildList {
     add(Tab.Home)
@@ -300,6 +346,9 @@ internal fun destinations(active: Tab, settings: Boolean): List<Tab> = buildList
 /** [openChat] 直接进入聊天，各引用入口另行传递引用内容和回跳位置。 */
 internal data class CrossTabLinks(
     val openChat: () -> Unit,
+    val pendingCycle: PendingCycleCard? = null,
+    val consumeCycle: () -> Unit,
+    val openCycle: (PendingCycleCard) -> Unit,
     val pendingQuestionQuote: QuotedQuestion? = null,
     val pendingPostQuote: QuotedPost? = null,
     val pendingTransactionQuote: QuotedTransaction? = null,
@@ -338,6 +387,8 @@ internal fun Dashboard(
     var pendingQuestionQuote by remember { mutableStateOf<QuotedQuestion?>(null) }
     var pendingPostQuote by remember { mutableStateOf<QuotedPost?>(null) }
     var pendingTransactionQuote by remember { mutableStateOf<QuotedTransaction?>(null) }
+    // 只做页面间的一次性交接。卡片和预览凭据绝不写入 SavedState。
+    var pendingCycle by remember { mutableStateOf<PendingCycleCard?>(null) }
     var dailyTargetId by remember { mutableStateOf<String?>(null) }
     var dailyTargetTick by remember { mutableIntStateOf(0) }
     var plazaTargetId by remember { mutableStateOf<String?>(null) }
@@ -354,6 +405,7 @@ internal fun Dashboard(
 
     // 在聊天输入框移出组合前结束系统编辑会话，保留 ViewModel 中的草稿。
     fun select(tab: Tab) {
+        if (tab != Tab.Chat) pendingCycle = null
         if (stack.last() == Tab.Chat && tab != Tab.Chat) {
             focus.clearFocus(force = true)
             toolbar.hide()
@@ -406,6 +458,12 @@ internal fun Dashboard(
     }
     val links = CrossTabLinks(
         openChat = { select(Tab.Chat) },
+        pendingCycle = pendingCycle,
+        consumeCycle = { pendingCycle = null },
+        openCycle = { card ->
+            pendingCycle = card
+            select(Tab.Chat)
+        },
         pendingQuestionQuote = pendingQuestionQuote,
         pendingPostQuote = pendingPostQuote,
         pendingTransactionQuote = pendingTransactionQuote,
@@ -475,9 +533,6 @@ private fun TabletRail(current: Tab, select: (Tab) -> Unit, call: () -> Unit) {
     GlassSurface(Modifier.safeDrawingPadding().padding(start = 10.dp, top = 10.dp, bottom = 10.dp)
         .width(80.dp).fillMaxHeight().testTag("nav.rail")) {
         Column(Modifier.fillMaxSize().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            GradientAvatar(LocalUserName.current, 40.dp,
-                Modifier.testTag("rail.avatar").semantics { contentDescription = "打开设置" }, LocalOpenSettings.current,
-                image = LocalMyAvatarFile.current)
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
                 Arrangement.spacedBy(6.dp)) {
                 mainTabs.forEach { tab ->
@@ -485,7 +540,6 @@ private fun TabletRail(current: Tab, select: (Tab) -> Unit, call: () -> Unit) {
                 }
             }
             IconPill(Icons.Rounded.Call, "通话", "nav.Call", onClick = call)
-            Destination(Tab.Settings, current == Tab.Settings, Modifier.width(62.dp).height(56.dp)) { select(Tab.Settings) }
         }
     }
 }

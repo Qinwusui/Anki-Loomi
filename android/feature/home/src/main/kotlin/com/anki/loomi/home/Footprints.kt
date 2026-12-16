@@ -26,6 +26,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.anki.loomi.designsystem.LocalFluentPalette
+import com.anki.loomi.designsystem.Action
+import com.anki.loomi.designsystem.Muted
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.tooling.preview.Preview
+import com.anki.loomi.designsystem.FluentGlassTheme
+import org.koin.compose.viewmodel.koinViewModel
 import com.anki.loomi.model.Entry
 import org.maplibre.android.MapLibre
 import org.maplibre.android.maps.MapView
@@ -105,7 +111,8 @@ internal fun ArcFootprintPreview(
 internal fun Footprints(points: List<Entry>) {
     val context = LocalContext.current
     val tint = MaterialTheme.colorScheme.primary.toArgb()
-    key(points, tint) {
+    val dark = LocalFluentPalette.current.dark
+    key(points, tint, dark) {
         val view = remember {
             MapLibre.getInstance(context)
             MapView(context).apply { onCreate(null) }
@@ -113,7 +120,7 @@ internal fun Footprints(points: List<Entry>) {
         DisposableEffect(view) {
             var active = true
             view.getMapAsync { map ->
-                if (active) map.setStyle(Style.Builder().fromJson(CARTO_LIGHT)) { style ->
+                if (active) map.setStyle(Style.Builder().fromJson(cartoStyle(dark))) { style ->
                     if (active) {
                         val pins = points.map { Feature.fromGeometry(Point.fromLngLat(it.longitude, it.latitude)) }
                         style.addSource(GeoJsonSource("pins", FeatureCollection.fromFeatures(pins)))
@@ -129,10 +136,54 @@ internal fun Footprints(points: List<Entry>) {
             view.onResume()
             onPauseOrDispose { view.onPause(); view.onStop() }
         }
-        Box(Modifier.fillMaxWidth().height(340.dp).background(Color(0xFFF3F6FA))) {
+        Box(Modifier.fillMaxSize().background(LocalFluentPalette.current.cardSurface)) {
             AndroidView({ view }, Modifier.fillMaxSize())
         }
     }
 }
 
-private const val CARTO_LIGHT = """{"version":8,"sources":{"carto":{"type":"raster","tiles":["https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png"],"tileSize":256,"attribution":"© CARTO & OSM"}},"layers":[{"id":"base","type":"raster","source":"carto"}]}"""
+/** 必须先初始化 SDK 的应用环境，再安装 HTTP 客户端，最后创建地图视图。 */
+@Composable
+internal fun CartoBasemap(modifier: Modifier = Modifier, content: @Composable () -> Unit): Unit {
+    val context = LocalContext.current
+    remember(context) { MapLibre.getInstance(context) }
+    val vm = koinViewModel<BasemapViewModel>()
+    val state by vm.state.collectAsStateWithLifecycle()
+    BasemapFrame(state, modifier, { vm.accept(BasemapIntent.Retry) }, content)
+}
+
+/** 两处地图共用加载提示和可见署名。配置失败时不请求无密钥瓦片。 */
+@Composable
+private fun BasemapFrame(
+    state: BasemapState, modifier: Modifier = Modifier, retry: () -> Unit, content: @Composable () -> Unit,
+) {
+    val palette = LocalFluentPalette.current
+    Box(modifier, contentAlignment = Alignment.Center) {
+        when (state) {
+            BasemapState.Loading -> Muted("正在加载底图…")
+            BasemapState.Ready -> {
+                content()
+                Text(
+                    "© OpenStreetMap contributors, © CARTO",
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .background(palette.cardSurface.copy(.92f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                    color = palette.textPrimary, fontSize = 10.sp, lineHeight = 14.sp,
+                )
+            }
+            BasemapState.Missing, BasemapState.Failed -> Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Muted(if (state == BasemapState.Missing) "服务器尚未配置地图服务" else "地图服务暂不可用")
+                Action("重新加载", "basemap.retry", onClick = retry)
+            }
+        }
+    }
+}
+
+@Preview @Composable
+private fun BasemapPreview() {
+    FluentGlassTheme { BasemapFrame(BasemapState.Failed, Modifier.size(300.dp, 180.dp), {}) {} }
+}

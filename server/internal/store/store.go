@@ -19,7 +19,20 @@ var (
 // Row is restricted to columns explicitly selected by the repository.
 type Row map[string]any
 type Rows []Row
+
+// Gender is empty only until a legacy or seeded account completes its profile.
+type Gender string
+
+const (
+	Male   Gender = "male"
+	Female Gender = "female"
+)
+
+// Valid reports whether a choice can be persisted during registration or completion.
+func (g Gender) Valid() bool { return g == Male || g == Female }
+
 type User struct {
+	Gender    Gender `json:"gender"`
 	ID        string `json:"id"`
 	Email     string `json:"email"`
 	Role      string `json:"role"`
@@ -35,7 +48,7 @@ type Session struct {
 type Auth interface {
 	Credentials(context.Context, string) (User, string, error)
 	SaveCode(context.Context, string, string, string) error
-	Redeem(context.Context, string, string, string, string, string) (string, error)
+	Redeem(context.Context, string, string, string, string, string, Gender) (string, error)
 	Login(context.Context, Session, string) (string, error)
 	Rotate(context.Context, string, string, string) (Session, error)
 	Authenticate(context.Context, string, string, string) (User, error)
@@ -69,16 +82,19 @@ type Pair struct {
 // Couples resolves membership inside the transaction that performs the operation.
 type Couples interface {
 	Pair(context.Context, string, string, string) (Pair, error)
+	ChangeLocationShare(context.Context, string, LocationShare) (Pair, LocationShare, error)
 	UpdateMeta(context.Context, string, string, string, string) (Pair, error)
 	UpdateSpace(context.Context, string, string, string) (Pair, error)
 	Within(context.Context, string, bool, func(Group) error) error
 	Ping(context.Context) error
 }
 type Group struct {
-	Pair    Pair
-	Chat    Chat
-	Social  Social
-	Finance Finance
+	Attachments Attachments
+	Pair        Pair
+	Chat        Chat
+	Social      Social
+	Location    Location
+	Finance     Finance
 }
 type Message struct {
 	ClientMsgID              string `json:"client_msg_id"`
@@ -160,6 +176,7 @@ type Reaction struct {
 	Content      string `json:"content"`
 }
 
+// Presence accepts legacy location fields for compatibility but never stores them.
 type Presence struct {
 	Latitude          *float64 `json:"latitude"`
 	Longitude         *float64 `json:"longitude"`

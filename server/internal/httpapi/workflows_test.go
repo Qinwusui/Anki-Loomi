@@ -130,7 +130,7 @@ func TestOwnKickResetAndCodeReuse(t *testing.T) {
 	s := setup(t)
 	a := s.login("a")
 	email := "a@example.org"
-	s.request("POST", "/auth/register", "", obj{"email": email, "password": s.pw, "code": s.mail.code}, 400)
+	s.request("POST", "/auth/register", "", obj{"email": email, "password": s.pw, "code": s.mail.code, "gender": "male"}, 400)
 	tablet := s.request("POST", "/auth/login", "", obj{"email": email, "password": s.pw, "device_id": "tablet"}, 200)
 	s.request("DELETE", "/devices/"+tablet["session_id"].(string), token(a), nil, 200)
 	s.request("GET", "/devices", token(tablet), nil, 401)

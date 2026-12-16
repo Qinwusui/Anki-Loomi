@@ -6,17 +6,208 @@ import com.anki.loomi.model.*
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
+import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 按 Go 解析顺序核对真实 multipart 字节，验证进度、文件名和首次分片序号。 */
+    @Test fun attachmentMultipartSendsMetaThumbnailThenOriginal() = runTest {
+        val attachment = ChatAttachment("media", "thumb", "file", "文档.pdf", "application/pdf", 4096)
+        val dir = kotlin.io.path.createTempDirectory().toFile()
+        val key = messageKey()
+        val source = File(dir, "local.bin").apply { writeBytes(ByteArray(4096) { 65 }) }
+        val thumb = File(dir, "small.jpg").apply { writeText("sample-thumb") }
+        val pick = PreparedMedia(source.path, thumb.path, attachment.name, attachment.mime, "file", source.length())
+        val calls = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            val path = request.url.encodedPath.removePrefix("/api/v1/")
+            calls.add(path)
+            assertEquals("Bearer old-access", request.headers[HttpHeaders.Authorization])
+            val raw = request.body.toByteArray().decodeToString()
+            when (path) {
+                "chat/media" -> {
+                    val tags = listOf("name=meta", "name=thumb", "name=file").map { raw.replace("\"", "").indexOf(it) }
+                    assertTrue(tags.first() >= 0 && tags[0] < tags[1] && tags[1] < tags[2])
+                    assertTrue(raw.contains("\"part_index\":0") && raw.contains("文档.pdf"))
+                    assertTrue(raw.contains("sample-thumb") && raw.contains("A".repeat(4096)))
+                    assertFalse(raw.contains(source.path))
+                    respondOk(codec.encodeToString(attachment))
+                }
+                "chat/media/send" -> {
+                    val json = codec.parseToJsonElement(raw).jsonObject
+                    assertEquals("media", json.getValue("media_ids").jsonArray.single().jsonPrimitive.content)
+                    assertEquals(key, json.getValue("message").jsonObject.getValue("client_msg_id").jsonPrimitive.content)
+                    respondOk(codec.encodeToString(Message(id = "id", msgType = "markdown",
+                        attachmentsJson = codec.encodeToString(listOf(attachment)))))
+                }
+                "chat/media/cancel" -> respondOk("""{"ok":true}""")
+                "media/sign/media" -> respondOk("""{"url":"/api/v1/media/download/media?signature=test","expires_at":1}""")
+                "media/download/media" -> respondOk("A".repeat(4096))
+                else -> error("unexpected request")
+            }
+        }
+        try {
+            HttpClient(engine).use { client ->
+                val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+                val progress = mutableListOf<Int>()
+                val uploaded = api.uploadAttachment(pick, "pair", key, 0, "s") { progress.add(it) }
+                assertEquals(100, progress.last())
+                val msg = api.sendAttachments("pair", Outgoing(key, "file", mediaId = uploaded.mediaId),
+                    listOf(uploaded.mediaId), "s")
+                assertEquals(listOf(attachment), msg.chatAttachments())
+                assertEquals(listOf("chat/media", "chat/media/send"), calls)
+                val target = File(dir, "received.bin")
+                api.downloadAttachment(uploaded.mediaId, target, "s") { progress.add(it) }
+                assertArrayEquals(source.readBytes(), target.readBytes())
+                assertEquals(100, progress.last())
+                api.cancelAttachments("pair", messageKey(), "s")
+                assertEquals("chat/media/cancel", calls.last())
+            }
+        } finally { dir.deleteRecursively() }
+    }
+
     private val initial = Session(User("u"), "s", "old-access", "old-refresh", Long.MAX_VALUE)
     private val storage = object : Vault {
         override val session = MutableStateFlow<Session?>(initial)
         override suspend fun save(session: Session?) { this.session.value = session }
         override suspend fun passphrase(): ByteArray = error("unused")
         override suspend fun deviceId(): String = "device"
+    }
+
+    @Test fun healthInvalidationIsBoundToActiveConnectionAndCarriesNoPayload() {
+        val member = Membership("me", Couple(id = "pair", status = "active"))
+        val change = codec.decodeFromString<Envelope>("""{"type":"cycle.changed"}""")
+        assertEquals(Envelope("cycle.changed", couple_id = "pair"), change.forConnection(member))
+        assertEquals(change, change.forConnection(Membership()))
+        val foreign = change.copy(couple_id = "another")
+        assertEquals(foreign, foreign.forConnection(member))
+        val chat = Envelope("chat.message")
+        assertEquals(chat, chat.forConnection(member))
+    }
+
+    @Test fun profileAndHealthWritesAreBoundToTheCurrentSession() = runTest {
+        val engine = MockEngine { request ->
+            assertEquals("Bearer old-access", request.headers[HttpHeaders.Authorization])
+            val body = request.body.toByteArray().decodeToString()
+            when (request.url.encodedPath) {
+                "/api/v1/profile/gender" -> {
+                    assertEquals("""{"gender":"female"}""", body)
+                    respondOk("""{"id":"u","gender":"female"}""")
+                }
+                "/api/v1/cycle" -> {
+                    val data = codec.parseToJsonElement(body).jsonObject
+                    assertEquals(setOf("owner_id","revision","periods","days","paused"), data.keys)
+                    respondOk("""{"revision":1,"periods":[],"days":[],"paused":false,"sharing":false}""")
+                }
+                else -> error("Unexpected endpoint")
+            }
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try {
+                api.setGender("male", "old-session")
+                fail("must not send a stale confirmation")
+            } catch (e: RequestFailure) { assertEquals(401, e.status) }
+            assertTrue(engine.requestHistory.isEmpty())
+            api.setGender("female", initial.sessionId)
+            assertEquals("female", storage.session.value?.user?.gender)
+            val result = api.saveCycle(CycleUpdate("u", 0, emptyList(), emptyList(), false), initial.sessionId)
+            assertEquals(1L, result.revision)
+        }
+    }
+
+    @Test fun cyclePreviewIsSeparateFromConsentAndUsesScopedContract() = runTest {
+        val scope = CycleScope(listOf(CycleField.Note, CycleField.Pain), CycleHistory.Last3, "", 480)
+        val signed = ShareCycle("u", "pair", 8, true, scope)
+        val paths = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            assertEquals("2", request.headers["X-Loomi-Cycle"])
+            val path = request.url.encodedPath.removePrefix("/api/v1/")
+            paths.add(path)
+            val json = """{"authorized":true,"periods":[],"fields":["pain","note"],"days":[{"date":"2026-02-28","pain":0,"note":"示例"}],"visible_from":"2026-02-01","clipped_start":false}"""
+            when (path) {
+                "cycle/share/preview" -> {
+                    assertEquals(HttpMethod.Put, request.method)
+                    val data = codec.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+                    assertFalse(data.containsKey("notes_confirmed"))
+                    assertEquals("", data.getValue("scope").jsonObject.getValue("start").jsonPrimitive.content)
+                    respondOk(json)
+                }
+                "cycle/share" -> {
+                    assertTrue(codec.parseToJsonElement(request.body.toByteArray().decodeToString())
+                        .jsonObject.getValue("notes_confirmed").jsonPrimitive.boolean)
+                    respondOk(codec.encodeToString(CycleBook(revision = 9, sharing = true, scope = scope)))
+                }
+                "cycle/partner" -> respondOk(json)
+                else -> error("unexpected endpoint")
+            }
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            val preview = api.previewCycle(signed, "s")
+            assertEquals(listOf("cycle/share/preview"), paths)
+            assertEquals(0, preview.days.single().pain)
+            assertEquals(scope, api.shareCycle(signed.copy(notesConfirmed = true), "s").scope)
+            assertEquals(preview, api.partnerCycle("s"))
+        }
+    }
+
+    @Test fun calendarPreviewSendsOnlySelectedKeysAndNeverQueuesDetails() = runTest {
+        val input = CycleCardSelection("pair", "u", "2026-05-10", listOf("pain"), 480)
+        val card = CycleCard("u", input.date, listOf(CycleCardItem("pain", "2 / 10")), true)
+        val paths = mutableListOf<String>()
+        val engine = MockEngine { req ->
+            val path = req.url.encodedPath.substringAfter("/cycle/chat/")
+            paths.add(path)
+            assertEquals(HttpMethod.Post, req.method)
+            assertEquals("Bearer old-access", req.headers[HttpHeaders.Authorization])
+            assertEquals("2", req.headers["X-Loomi-Cycle"])
+            val body = req.body.toByteArray().decodeToString()
+            assertFalse(body.contains("2 / 10"))
+            when (path) {
+                "preview" -> {
+                    assertEquals(input, codec.decodeFromString<CycleCardSelection>(body))
+                    respondOk(codec.encodeToString(PendingCycleCard(input, card, "example")))
+                }
+                "send" -> {
+                    assertEquals("", codec.decodeFromString<CycleCardSend>(body).contentMd)
+                    respondOk("""{"cycle_card":1,"content_md":"[日历卡片]","id":"m"}""")
+                }
+                "cards" -> respondOk(codec.encodeToString(CycleCardBatch(mapOf("m" to card,
+                    "discard" to card, "bad" to card.copy(items = listOf(CycleCardItem("note", "x")))))))
+                else -> error("unexpected path")
+            }
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try {
+                api.previewCycleCard(input.copy(fields = listOf("note")), "s")
+                fail("notes cannot be sent")
+            } catch (_: IllegalArgumentException) { assertTrue(paths.isEmpty()) }
+            val pending = api.previewCycleCard(input, "s")
+            assertEquals(listOf("preview"), paths)
+            assertEquals(card, pending.card)
+            val msg = api.sendCycleCard(CycleCardSend(input, pending.token, messageKey(), ""), "s")
+            assertEquals(1, msg.cycleCard)
+            assertFalse(codec.encodeToString(msg).contains("2 / 10"))
+            val reply = api.cycleCards(CycleCardQuery("pair", listOf("m", "bad")), "s")
+            assertEquals(mapOf("m" to card), reply.cards)
+        }
+    }
+
+    @Test fun basemapRequiresAuthenticatedRequestToLoomi() = runTest {
+        val engine = MockEngine { request ->
+            assertEquals(HttpMethod.Get, request.method)
+            assertEquals("$BASE/api/v1/meta/basemap", request.url.toString())
+            assertEquals("Bearer old-access", request.headers[HttpHeaders.Authorization])
+            respondOk("""{"key":"test-tile-value"}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            assertEquals("test-tile-value", api.basemapKey())
+        }
     }
 
     @Test fun bearer401RotatesOnceAndReplaysOnlyOriginalWrite() = runTest {
@@ -56,7 +247,10 @@ class TransportTest {
             assertEquals("Bearer old-access", request.headers[HttpHeaders.Authorization])
             when (request.url.encodedPath) {
                 "/api/v1/couple" -> respond("{}", HttpStatusCode.NotFound)
-                "/api/v1/presence/partner" -> respondOk("""{"user_id":"p","dnd_enabled":1,"is_charging":0,"latitude":null}""")
+                "/api/v1/presence/partner" -> {
+                    assertEquals("2", request.headers["X-Loomi-Location"])
+                    respondOk("""{"user_id":"p","dnd_enabled":1,"is_charging":0,"latitude":null}""")
+                }
                 "/api/v1/chat/messages" -> {
                     assertEquals("94", request.url.parameters["after_seq"])
                     respondOk("[]")

@@ -7,6 +7,6 @@ import org.koin.core.module.dsl.viewModel
 /** 注册本模块的构造器及作用域。 */
 class NetworkBindings : KoinModuleProvider {
     override val bindings: Module = module {
-        single { Api(get(), get()) }
+        single { Api(get(), get(), phoneNetwork = phoneNetwork(get())) }
     }
 }

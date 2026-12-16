@@ -10,6 +10,9 @@ import com.anki.loomi.home.HomeScreen
 import com.anki.loomi.home.State as Home
 import com.anki.loomi.model.Couple
 import com.anki.loomi.model.Membership
+import com.anki.loomi.model.User
+import com.anki.loomi.settings.MyScreen
+import com.anki.loomi.settings.MyState
 import com.anki.loomi.settings.SettingsScreen
 import com.anki.loomi.settings.State as Settings
 import org.junit.Rule
@@ -28,6 +31,8 @@ class FluentUiTest {
                 CompositionLocalProvider(LocalMember provides member) {
                     Dashboard { tab, back, _, _, links ->
                         if (tab == Tab.Settings) SettingsScreen(Settings(), back) {}
+                        else if (tab == Tab.Me) MyScreen(User("mine", gender = "male"),
+                            MyState(loading = false), LocalOpenSettings.current, null) {}
                         else HomeScreen(Home(), onOpenChat = links.openChat) {}
                     }
                 }
@@ -40,9 +45,12 @@ class FluentUiTest {
         ui.onNodeWithTag("pin").assertIsEnabled()
         ui.onNodeWithTag("sheet.close").performClick()
         ui.onNodeWithTag("place").assertDoesNotExist()
-        ui.onNodeWithTag("avatar").performClick()
-        ui.onNodeWithTag("studio").assertIsDisplayed()
+        ui.onNodeWithTag("nav.Me").performClick()
+        ui.onNodeWithTag("me.settings").performClick()
+        ui.onNodeWithTag("profile").assertIsDisplayed()
         ui.runOnUiThread { ui.activity.onBackPressedDispatcher.onBackPressed() }
+        ui.onNodeWithTag("nav.Me").assertIsSelected()
+        ui.onNodeWithTag("nav.Home").performClick()
         ui.onNodeWithTag("nav.Home").assertIsSelected()
         ui.onNodeWithTag("home").assertIsDisplayed()
     }

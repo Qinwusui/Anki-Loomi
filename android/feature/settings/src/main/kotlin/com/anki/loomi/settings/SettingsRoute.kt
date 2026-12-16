@@ -48,8 +48,15 @@ fun SettingsRoute(back: () -> Unit): Unit {
 fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
     val p = s.privacy
     val member = LocalMember.current
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (it.values.any { granted -> granted }) send(Intent.Share(p.copy(location = true)))
+    var requested by rememberSaveable(member.key) { mutableStateOf(SharingMode.Off) }
+    var denied by rememberSaveable(member.key) { mutableStateOf(false) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        if (requested != SharingMode.Off && member.writable) {
+            denied = if (requested == SharingMode.Precise) grants[Manifest.permission.ACCESS_FINE_LOCATION] != true
+                else grants.values.none { it }
+            if (!denied) send(Intent.LocationMode(requested))
+        }
+        requested = SharingMode.Off
     }
     val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) send(Intent.Share(p.copy(keepAlive = true)))
@@ -91,10 +98,34 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
         item {
             GlassCard("隐私权限", "privacy") {
                 PillBadge("SQLCipher AES-256", Tone.Success, icon = Icons.Rounded.Lock)
-                Toggle("共享位置和城市", "location", p.location) {
-                    if (it) permission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION,
-                        Manifest.permission.ACCESS_FINE_LOCATION))
-                    else share(p.copy(location = false, weather = false, fence = false))
+                Heading("位置共享")
+                Muted("仅城市会先模糊坐标。精确位置会把经纬度发给伴侣。退到后台停止定位，最后位置最多保留显示 15 分钟。")
+                if (member.writable) {
+                    FluentSegmentedControl(
+                        options = remember { SharingMode.entries.map { it.label } },
+                        selected = p.sharing.ordinal,
+                        modifier = Modifier.fillMaxWidth().testTag("privacy.location"),
+                        tags = remember { SharingMode.entries.map { "location." + it.wire } },
+                    ) { index ->
+                        val mode = SharingMode.entries[index]
+                        denied = false
+                        requested = mode
+                        when (mode) {
+                            SharingMode.Off -> send(Intent.LocationMode(mode))
+                            SharingMode.City -> permission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION))
+                            SharingMode.Precise -> permission.launch(arrayOf(
+                                Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+                        }
+                    }
+                    Muted("选择关闭会撤回所有设备的位置。重新配对后需再次授权。")
+                } else if (member.paired) Muted("冷静期内已停止共享，恢复关系后需要重新授权。")
+                else Muted("配对后可设置位置共享。")
+                if (denied) Muted("未获相应权限，请在系统设置中授权或选择仅城市。")
+                if (p.pendingRevoke) {
+                    Muted("本机已停止，全部设备撤回待同步")
+                    Action("重试撤回", "location.retry") { send(Intent.LocationMode(SharingMode.Off)) }
+                } else if (s.locationNotice.isNotBlank()) {
+                    Muted(s.locationNotice, Modifier.testTag("location.notice"))
                 }
                 if (p.location) {
                     Muted("城市 · " + s.myCity.ifBlank { "城市未知" } + "（自动定位）", Modifier.testTag("city.auto"))
@@ -104,8 +135,11 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
                         val weatherSource = if (source.weatherSource == "qweather") "和风天气" else "Open-Meteo"
                         Muted("城市数据：$citySource · 天气数据：$weatherSource", Modifier.testTag("data.attribution"))
                     }
-                    Action("以当前位置设为安全区", "fence.set") { send(Intent.Fence) }
-                    if (p.latitude != null) {
+                    if (p.sharing == SharingMode.Precise) {
+                        Muted("仅在前台获取新位置时判断安全区，定位误差过大时不会提醒到达。")
+                        Action("以当前位置设为安全区", "fence.set") { send(Intent.Fence) }
+                    }
+                    if (p.sharing == SharingMode.Precise && p.latitude != null) {
                         Toggle("安全区状态", "fence", p.fence) { share(p.copy(fence = it)) }
                         Range("围栏半径 · 米", "radius", p.radius.toFloat(), 100f..2000f) {
                             share(p.copy(radius = it.roundToInt()))
@@ -143,7 +177,8 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
                         FluentButton(if (s.confirm) "确认解除" else "解除配对", ButtonStyle.Danger, Modifier.testTag("unbind")) { send(Intent.Unbind) }
                         if (s.confirm) Action("再想想", "dismiss") { send(Intent.Dismiss) }
                     }
-                } else Action("撤销解除配对", "cancel") { send(Intent.Cancel) }
+                } else if (member.paired) Action("撤销解除配对", "cancel") { send(Intent.Cancel) }
+                else Muted("尚未配对，可返回配对页创建或填写邀请码。")
             }
         }
     })

@@ -35,7 +35,7 @@ fun distanceMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Doub
 /** 城市展示：缺失坐标视为未共享，有坐标但反查失败明确显示城市未知。 */
 fun cityLabel(presence: Presence?): String = when {
     presence == null -> "未共享"
-    presence.latitude == null || presence.longitude == null -> "未共享"
+    presence.locationMode != "city" && (presence.latitude == null || presence.longitude == null) -> "未共享"
     presence.city.isBlank() -> "城市未知"
     else -> presence.city
 }

@@ -8,16 +8,18 @@ import com.anki.loomi.sync.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.serialization.json.decodeFromJsonElement
 import java.io.File
 
 data class State(val theme: ThemeConfig = ThemeConfig(), val privacy: Privacy = Privacy(),
     val devices: List<Device> = emptyList(), val sid: String = "", val confirm: Boolean = false,
     val nickname: String = "", val email: String = "", val avatarUrl: String = "", val avatarFile: File? = null,
-    val myCity: String = "", val sources: Sources? = null)
+    val myCity: String = "", val sources: Sources? = null, val locationNotice: String = "")
 
 sealed interface Intent {
     data class Style(val config: ThemeConfig) : Intent
     data class Share(val privacy: Privacy) : Intent
+    data class LocationMode(val mode: SharingMode) : Intent
     data class Kick(val id: String) : Intent
     data class Profile(val nickname: String) : Intent
     data class Avatar(val uri: Uri) : Intent
@@ -38,12 +40,11 @@ class SettingsViewModel(private val api: Api, private val sync: Sync, private va
     init {
         perform {
             val theme = prefs.theme.first()
-            val privacy = prefs.privacy.first()
             val session = api.sessions.first()
             val sid = session?.sessionId.orEmpty()
             val user = session?.user
             reduce {
-                copy(theme = theme, privacy = privacy, sid = sid,
+                copy(theme = theme, sid = sid,
                     nickname = user?.nickname.orEmpty(), email = user?.email.orEmpty(), avatarUrl = user?.avatarUrl.orEmpty())
             }
             if (!user?.avatarUrl.isNullOrBlank()) {
@@ -52,7 +53,6 @@ class SettingsViewModel(private val api: Api, private val sync: Sync, private va
                     reduce { copy(avatarFile = file) }
                 }
             }
-            if (privacy.location) safely { loadMyCity() }
             safely {
                 val sources = api.sources()
                 reduce { copy(sources = sources) }
@@ -60,11 +60,29 @@ class SettingsViewModel(private val api: Api, private val sync: Sync, private va
             for (value in styles) prefs.changeTheme(value)
         }
         perform {
+            reporter.locationNotice.collect { reduce { copy(locationNotice = it) } }
+        }
+        perform {
+            combine(prefs.privacy, sync.member) { privacy, member -> privacy.forMember(member) }
+                .distinctUntilChanged().collectLatest { p ->
+                    reduce { copy(privacy = p, myCity = if (p.location) myCity else "") }
+                    if (p.location) safely { loadMyCity() }
+                }
+        }
+        perform {
+            api.events.filter { it.type == "presence.location" && it.user_id == sync.member.value.uid }
+                .collect { event ->
+                    val member = sync.member.value
+                    if (member.writable && event.couple_id == member.pair.id) safely {
+                        val p = codec.decodeFromJsonElement<Presence>(event.data).visibleLocation()
+                        reduce { copy(myCity = if (privacy.location && privacy.sharingRevision == p.locationRevision) p.city else "") }
+                    }
+                }
+        }
+        perform {
             for (value in sharing) {
-                prefs.changePrivacy(value)
+                reporter.editPrivacy(value)
                 if (sync.member.value.writable) safely { reporter.report() }
-                if (!value.location) reduce { copy(myCity = "") }
-                else safely { loadMyCity() }
             }
         }
         accept(Intent.Reload)
@@ -72,6 +90,7 @@ class SettingsViewModel(private val api: Api, private val sync: Sync, private va
 
     override fun accept(intent: Intent) {
         when (intent) {
+            is Intent.LocationMode -> reporter.selectSharing(intent.mode)
             is Intent.Style -> {
                 reduce { copy(theme = intent.config) }
                 styles.trySend(intent.config)
@@ -113,7 +132,10 @@ class SettingsViewModel(private val api: Api, private val sync: Sync, private va
                 }
             }
             Intent.Fence -> perform {
+                if (state.value.privacy.sharing != SharingMode.Precise) return@perform
                 val point = reporter.location() ?: throw RequestFailure(400, "暂时没有近期定位")
+                if (point.accuracy > state.value.privacy.radius)
+                    throw RequestFailure(400, "定位精度不足，请到开阔处重新设置安全区")
                 accept(Intent.Share(state.value.privacy.copy(latitude = point.latitude, longitude = point.longitude, fence = true)))
             }
             Intent.Logout -> perform { api.logout() }
@@ -132,6 +154,7 @@ class SettingsViewModel(private val api: Api, private val sync: Sync, private va
         val presence = try { api.myPresence() }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) { LoomiLogger.warn(e); null }
-        reduce { copy(myCity = presence?.city.orEmpty()) }
+        reduce { copy(myCity = if (privacy.location && presence?.locationRevision == privacy.sharingRevision)
+            presence.visibleLocation().city else "") }
     }
 }

@@ -44,6 +44,8 @@ data class User(
     val role: String = "",
     val nickname: String = "",
     @SerialName("avatar_url") val avatarUrl: String = "",
+    /** male 或 female。旧会话缺少此字段时，需在线核对资料。 */
+    val gender: String = "",
 )
 
 /** ProfileInput 的不可变协议快照，时间戳采用 Unix 秒。 */
@@ -77,6 +79,8 @@ data class Credentials(
     @SerialName("device_name") val deviceName: String = "",
     @SerialName("device_os") val deviceOs: String = "",
     @SerialName("refresh_token") val refreshToken: String = "",
+    /** 仅注册时发送，其他请求沿用默认空值，序列化时省略。 */
+    val gender: String = "",
 )
 
 /** Accepted 的不可变协议快照，时间戳采用 Unix 秒。 */
@@ -205,6 +209,10 @@ data class Message(
     @SerialName("quote_tx_occurred_at") val quoteTxOccurredAt: Long? = null,
     @SerialName("quote_tx_receipt_media_id") val quoteTxReceiptMediaId: String? = null,
     @SerialName("recalled_at") val recalledAt: Long? = null,
+    /** 仅保存消息类型标记，真实字段另经在线权限校验取回。 */
+    @SerialName("cycle_card") @Serializable(with = FlexIntSerializer::class) val cycleCard: Int = 0,
+    /** 完成上传并确认消息后才会出现的附件列表。 */
+    @SerialName("attachments_json") val attachmentsJson: String? = null,
     @SerialName("read_at") val readAt: Long? = null,
     @SerialName("created_at") val createdAt: Long = 0L,
 )
@@ -401,6 +409,9 @@ data class PresenceInput(
 /** Presence 的不可变协议快照，时间戳采用 Unix 秒。 */
 @Immutable @Serializable
 data class Presence(
+    @SerialName("location_mode") val locationMode: String = "off",
+    @SerialName("location_revision") val locationRevision: Long = 0,
+    @SerialName("sampled_at") val sampledAt: Long = 0,
     @SerialName("user_id") val userId: String = "",
     @SerialName("couple_id") val coupleId: String = "",
     val latitude: Double? = null,

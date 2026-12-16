@@ -11,7 +11,11 @@ func TestLoadAndRejectInvalidEnvironment(t *testing.T) {
 	}
 	t.Setenv("APP_MASTER_KEY", strings.Repeat("a", 64))
 	t.Setenv("JWT_SECRET", strings.Repeat("b", 32))
+	t.Setenv("MAP_API_KEY", "  fake-tile-credential  ")
 	c, e := Load()
+	if c.BasemapKey != "fake-tile-credential" || c.Defaults.MapKey != "" {
+		t.Fatal("unexpected basemap key source")
+	}
 	if e != nil || c.Port != "8080" || c.Defaults.TURNPort != 3478 || len(c.Master) != 32 {
 		t.Fatal("defaults", e)
 	}

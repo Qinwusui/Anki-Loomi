@@ -11,6 +11,7 @@ import io.ktor.client.request.forms.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.utils.io.jvm.javaio.*
+import io.ktor.utils.io.readAvailable
 import kotlinx.io.asSource
 import kotlinx.io.buffered
 import io.ktor.websocket.*
@@ -29,6 +30,12 @@ const val SOCKET: String = "wss://n2nserver.liusui.xyz:10443/ws"
 data class Envelope(val type: String, val user_id: String = "", val couple_id: String = "",
     val data: JsonElement = JsonNull)
 
+/** 服务端只发无内容的日历失效通知。绑定接收连接的配对，不能据此授予读取权限。 */
+internal fun Envelope.forConnection(member: Membership): Envelope {
+    if (type != "cycle.changed" || couple_id.isNotEmpty() || !member.writable) return this
+    return Envelope(type, couple_id = member.pair.id)
+}
+
 internal fun engine(): HttpClient = HttpClient(OkHttp) {
     followRedirects = false
     engine { config { retryOnConnectionFailure(false) } }
@@ -36,14 +43,23 @@ internal fun engine(): HttpClient = HttpClient(OkHttp) {
     install(WebSockets) { pingInterval = 20.seconds }
 }
 
+/** 单独解码客户端底图凭据，避免数据类自动生成的字符串包含密钥。 */
+@Serializable
+private class BasemapCredential(val key: String)
+
 /** 统一认证和错误处理，严格限制携带 Bearer 的目标地址。 */
 class Api(private val vault: Vault, private val io: CoroutineDispatcher,
-    private val client: HttpClient = engine(), private val base: String = BASE) {
+    private val client: HttpClient = engine(), private val base: String = BASE,
+    phoneNetwork: Flow<Boolean> = flowOf(true)) {
     private val rotation = Rotation(vault) { rawAuth<Session>("refresh", it) }
     private val mutableEvents = MutableSharedFlow<Envelope>(extraBufferCapacity = 64)
     val events: SharedFlow<Envelope> = mutableEvents.asSharedFlow()
     private val connection = MutableStateFlow<DefaultClientWebSocketSession?>(null)
     val online: Flow<Boolean> = connection.map { it != null }.distinctUntilChanged()
+    /** 卡片额外要求系统确认联网，保留其他业务的原有连接语义。 */
+    val cardOnline: Flow<Boolean> = combine(online, phoneNetwork) { connected, network ->
+        connected && network
+    }.distinctUntilChanged()
     val sessions: Flow<Session?> = vault.session.flowOn(io)
 
     private suspend inline fun <reified T> decode(response: HttpResponse): T {
@@ -84,20 +100,28 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         try { kick(id) } finally { withContext(NonCancellable) { rotation.kick(id) } }
     }
 
-    private suspend fun authorized(request: suspend (String) -> HttpResponse): HttpResponse {
+    /** 健康资料和不可逆的首次选择必须绑定发起操作的登录会话。 */
+    private suspend fun authorized(expectedSessionId: String? = null, request: suspend (String) -> HttpResponse): HttpResponse {
         val session = rotation.token()
+        if (expectedSessionId != null && session.sessionId != expectedSessionId)
+            throw RequestFailure(401, "登录状态已变更，请重新进入")
         val response = request(session.accessToken)
         if (response.status.value != 401) return response
-        return request(rotation.token(session).accessToken)
+        val refreshed = rotation.token(session)
+        if (refreshed.sessionId != session.sessionId) throw RequestFailure(401, "登录状态已变更")
+        return request(refreshed.accessToken)
     }
 
     private suspend inline fun <reified T> call(path: String, body: String? = null,
-        verb: HttpMethod = if (body == null) HttpMethod.Get else HttpMethod.Post): T =
+        verb: HttpMethod = if (body == null) HttpMethod.Get else HttpMethod.Post,
+        expectedSessionId: String? = null): T =
         withContext(io) {
-            decode<T>(authorized { token ->
+            decode<T>(authorized(expectedSessionId) { token ->
                 client.request("$base/api/v1/$path") {
                     method = verb
                     bearerAuth(token)
+                    if (path == "presence" || path.startsWith("presence/")) header("X-Loomi-Location", "2")
+                    if (path == "cycle" || path.startsWith("cycle/")) header("X-Loomi-Cycle", "2")
                     if (body != null) {
                         contentType(ContentType.Application.Json)
                         setBody(body)
@@ -122,12 +146,66 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun updateProfile(value: ProfileInput): User = call<User>("profile", codec.encodeToString(value), HttpMethod.Put).also {
         rotation.updateUser(it)
     }
+    /** 已在其他设备补选的账号通过资料同步直接恢复。 */
+    suspend fun refreshProfile(expectedSessionId: String): User =
+        call<User>("profile", expectedSessionId = expectedSessionId).also { rotation.updateUser(it, expectedSessionId) }
+
+    /** 只提交性别，不触碰可能为空的旧昵称和头像。 */
+    suspend fun setGender(gender: String, expectedSessionId: String): User {
+        require(gender == "female" || gender == "male")
+        val body = buildJsonObject { put("gender", gender) }
+        return call<User>("profile/gender", body.toString(), HttpMethod.Put, expectedSessionId).also {
+            rotation.updateUser(it, expectedSessionId)
+        }
+    }
+
+    /** 本人记录与伴侣日期使用不同响应类型，避免将私密字段带入只读日历。 */
+    suspend fun cycle(sessionId: String): CycleBook = call("cycle", expectedSessionId = sessionId)
+    suspend fun saveCycle(value: CycleUpdate, sessionId: String): CycleBook =
+        call("cycle", codec.encodeToString(value), HttpMethod.Put, sessionId)
+    suspend fun shareCycle(value: ShareCycle, sessionId: String): CycleBook =
+        call("cycle/share", codec.encodeToString(value), HttpMethod.Put, sessionId)
+    /** 与伴侣读取走同一字段过滤逻辑，预览不写入授权。 */
+    suspend fun previewCycle(value: ShareCycle, sessionId: String): PartnerCycle =
+        call("cycle/share/preview", codec.encodeToString(value), HttpMethod.Put, sessionId)
+    suspend fun partnerCycle(sessionId: String): PartnerCycle = call("cycle/partner", expectedSessionId = sessionId)
+
+    /** 本次分享独立于日历授权。请求只带选项，不发本地记录原文。 */
+    suspend fun previewCycleCard(selection: CycleCardSelection, sessionId: String): PendingCycleCard {
+        require(selection.allowed())
+        val preview = call<PendingCycleCard>("cycle/chat/preview", codec.encodeToString(selection),
+            expectedSessionId = sessionId)
+        if (!preview.matches(selection)) throw RequestFailure(409, "记录已更新，请重新选择")
+        return preview
+    }
+
+    /** 在线发送，服务端再次比较内容与配对；不进入离线发件箱。 */
+    suspend fun sendCycleCard(value: CycleCardSend, sessionId: String): Message {
+        require(value.selection.allowed() && value.token.isNotBlank())
+        return call("cycle/chat/send", codec.encodeToString(value), expectedSessionId = sessionId)
+    }
+
+    /** 只接收当前批次可见消息的已授权字段。 */
+    suspend fun cycleCards(query: CycleCardQuery, sessionId: String): CycleCardBatch {
+        require(query.ids.size in 1..50 && query.coupleId.isNotBlank())
+        val result = call<CycleCardBatch>("cycle/chat/cards", codec.encodeToString(query),
+            expectedSessionId = sessionId)
+        return CycleCardBatch(result.cards.filter { (id, value) -> id in query.ids && value.allowed() })
+    }
     suspend fun invite(date: String): Couple = call("couple/invite", codec.encodeToString(PairInput(loveStartDate = date)))
     suspend fun join(code: String): Couple = call("couple/join", codec.encodeToString(PairInput(inviteCode = code)))
     suspend fun unbind(cancel: Boolean): Couple = call(if (cancel) "couple/unbind/cancel" else "couple/unbind", "{}")
     suspend fun ice(): IceConfig = call("webrtc/ice-servers")
     suspend fun weather(lat: Double, lon: Double): Weather = call("weather?latitude=$lat&longitude=$lon")
     suspend fun sources(): Sources = call("meta/sources")
+    /** 仅在地图打开时获取，不写入偏好、数据库或界面状态。 */
+    suspend fun basemapKey(): String = call<BasemapCredential>("meta/basemap").key
+    /** 只有配对和授权版本匹配时才允许发送位置。 */
+    suspend fun sharing(): LocationShare = call("location/share")
+    suspend fun changeSharing(value: LocationShare): LocationShare =
+        call("location/share", codec.encodeToString(value), HttpMethod.Put)
+    suspend fun sendFix(value: LocationFix): Presence =
+        call("location/fix", codec.encodeToString(value), HttpMethod.Put)
     suspend fun presence(value: PresenceInput): Presence = call("presence", codec.encodeToString(value), HttpMethod.Put)
     suspend fun myPresence(): Presence? = try { call<Presence>("presence/me") }
         catch (e: RequestFailure) { if (e.status == 404) null else throw e }
@@ -223,6 +301,109 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     }
 
     suspend fun sign(id: String): Signed = call("media/sign/$id")
+
+    /** 仅发送展示元数据、可选小图与原件。每次鉴权重试都重新打开流。 */
+    suspend fun uploadAttachment(
+        pick: PreparedMedia, coupleId: String, clientId: String, index: Int,
+        sessionId: String, progress: (Int) -> Unit,
+    ): ChatAttachment = withContext(io) {
+        val file = File(pick.path)
+        val thumb = pick.thumbPath.takeIf { it.isNotEmpty() }?.let(::File)
+        require(index in 0..8 && file.isFile && file.length() == pick.sizeBytes && pick.sizeBytes in 1..67_108_864L)
+        require(thumb == null || thumb.isFile && thumb.length() in 1..524_288L)
+        val meta = buildJsonObject {
+            put("couple_id", coupleId)
+            put("client_msg_id", clientId)
+            put("part_index", index)
+            put("kind", pick.kind)
+            put("name", safeAttachmentName(pick.name))
+            put("mime", pick.mime)
+            put("duration_ms", pick.durationMs)
+        }
+        var last = -1
+        val uploaded = decode<ChatAttachment>(authorized(sessionId) { token ->
+            client.post("$base/api/v1/chat/media") {
+                bearerAuth(token)
+                timeout { requestTimeoutMillis = 195_000 }
+                val multipart = MultiPartFormDataContent(formData {
+                    append("meta", meta.toString())
+                    if (thumb != null) append("thumb",
+                        InputProvider(thumb.length()) { thumb.inputStream().asSource().buffered() },
+                        Headers.build {
+                            append(HttpHeaders.ContentDisposition, "filename=preview.jpg")
+                            append(HttpHeaders.ContentType, "image/jpeg")
+                        })
+                    append("file", InputProvider(pick.sizeBytes) { file.inputStream().asSource().buffered() },
+                        Headers.build { append(HttpHeaders.ContentDisposition, "filename=asset") })
+                })
+                onUpload { sent, total ->
+                    val percent = ((sent * 100) / (total ?: pick.sizeBytes).coerceAtLeast(1L)).coerceIn(0, 99).toInt()
+                    if (percent > last) { last = percent; progress(percent) }
+                }
+                setBody(multipart)
+            }
+        })
+        check(uploaded.mediaId.isNotBlank() && uploaded.sizeBytes == pick.sizeBytes && uploaded.kind == pick.kind)
+        progress(100)
+        uploaded
+    }
+
+    /** 只有所有分片上传成功才提交一条聊天消息，保留原来的消息标识。 */
+    suspend fun sendAttachments(
+        coupleId: String, message: Outgoing, ids: List<String>, sessionId: String,
+    ): Message {
+        require(ids.size in 1..9 && ids.distinct().size == ids.size)
+        val body = buildJsonObject {
+            put("couple_id", coupleId)
+            put("message", codec.encodeToJsonElement(message))
+            put("media_ids", codec.encodeToJsonElement(ids))
+        }
+        return call("chat/media/send", body.toString(), expectedSessionId = sessionId)
+    }
+
+    /** 仅取消同一会话的待发附件。已送达时由服务端明确返回冲突。 */
+    suspend fun cancelAttachments(coupleId: String, clientId: String, sessionId: String): Unit {
+        val body = buildJsonObject { put("couple_id", coupleId); put("client_msg_id", clientId) }
+        call<Accepted>("chat/media/cancel", body.toString(), expectedSessionId = sessionId)
+    }
+
+    /** 选中后才获取签名和原件。调用者提供独占的临时路径，完整读完后才报告完成。 */
+    suspend fun downloadAttachment(
+        id: String, file: File, sessionId: String, progress: (Int) -> Unit,
+    ): Unit = withContext(io) {
+        require(id.matches(Regex("[A-Za-z0-9_-]{1,128}")))
+        val path = call<Signed>("media/sign/$id", expectedSessionId = sessionId).url
+        require(path.startsWith("/api/v1/media/download/$id?"))
+        val session = rotation.token()
+        if (session.sessionId != sessionId) throw RequestFailure(401, "登录状态已变更")
+        client.prepareGet(base + path) {
+            bearerAuth(session.accessToken)
+            timeout { requestTimeoutMillis = 180_000 }
+        }.execute { response ->
+            if (!response.status.isSuccess()) throw RequestFailure(response.status.value, "附件暂不可用或已撤回")
+            val length = response.contentLength()
+            val input = response.bodyAsChannel()
+            val buffer = ByteArray(64 * 1024)
+            var received = 0L
+            var last = -1
+            file.outputStream().use { output ->
+                while (true) {
+                    ensureActive()
+                    val n = input.readAvailable(buffer, 0, buffer.size)
+                    if (n < 0) break
+                    received += n
+                    check(received <= 67_108_864L)
+                    output.write(buffer, 0, n)
+                    if (length != null && length > 0L) {
+                        val percent = (received * 100 / length).coerceAtMost(99L).toInt()
+                        if (percent > last) { last = percent; progress(percent) }
+                    }
+                }
+            }
+            check(received > 0 && (length == null || length == received))
+            progress(100)
+        }
+    }
     suspend fun download(id: String, file: File): Unit = withContext(io) {
         val path = sign(id).url
         require(path.startsWith("/api/v1/media/download/$id?"))
@@ -248,12 +429,15 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun listen(member: Membership, last: Long) {
         val session = rotation.token()
         check(session.user.id == member.uid)
-        client.webSocket(urlString = "$SOCKET?last_seq=$last", request = { bearerAuth(session.accessToken) }) {
+        client.webSocket(urlString = "$SOCKET?last_seq=$last", request = {
+            bearerAuth(session.accessToken)
+            header("X-Loomi-Location", "2")
+        }) {
             connection.value = this
             try {
                 for (frame in incoming) {
                     if (frame !is Frame.Text) continue
-                    val event = codec.decodeFromString<Envelope>(frame.readText())
+                    val event = codec.decodeFromString<Envelope>(frame.readText()).forConnection(member)
                     if (event.type == "session.kick") {
                         rotation.kick(session.sessionId)
                         break

@@ -35,6 +35,7 @@ import com.anki.loomi.finance.FinanceScreen
 import com.anki.loomi.finance.State as Finance
 import com.anki.loomi.finance.Intent as FinanceIntent
 import com.anki.loomi.home.HomeScreen
+import com.anki.loomi.home.Intent as HomeIntent
 import com.anki.loomi.home.State as Home
 import com.anki.loomi.model.*
 import com.anki.loomi.webrtc.Call
@@ -44,6 +45,8 @@ import com.anki.loomi.plaza.State as Plaza
 import com.anki.loomi.plaza.Intent as PlazaIntent
 import com.anki.loomi.plaza.Thread as PostThread
 import com.anki.loomi.settings.SettingsScreen
+import com.anki.loomi.settings.MyScreen
+import com.anki.loomi.settings.MyState
 import com.anki.loomi.settings.State as Settings
 import org.junit.Assert.*
 import org.junit.Rule
@@ -71,7 +74,7 @@ class FluentHostTest {
         var state by mutableStateOf(Auth())
         ui.setContent {
             FluentGlassTheme {
-                AuthScreen(state) { if (it is AuthIntent.Edit) state = it.change(state) }
+                AuthScreen(state, {}) { if (it is AuthIntent.Edit) state = it.change(state) }
             }
         }
         node("code").assertDoesNotExist()
@@ -84,11 +87,17 @@ class FluentHostTest {
         ui.runOnIdle { assertEquals("", state.code) }
     }
 
+    @Composable
+    private fun personalPage() {
+        MyScreen(User("mine", gender = "male"), MyState(loading = false), LocalOpenSettings.current, null) {}
+    }
+
     @Test fun settingsReturnsToSelectedTabAndFormsStartClosed() {
         paired {
             Dashboard { tab, back, _, _, _ ->
                 when (tab) {
                     Tab.Home -> FluentTopBar("此刻", "异地空间站")
+                    Tab.Me -> personalPage()
                     Tab.Chat -> ChatScreen(Chat(), "", false, {}, back) {}
                     Tab.Plaza -> PlazaScreen(Plaza()) {}
                     Tab.Finance -> FinanceScreen(Finance()) {}
@@ -104,10 +113,12 @@ class FluentHostTest {
         node("create.open").performClick()
         node("account.name").assertIsDisplayed()
         node("sheet.close").performClick()
-        node("avatar").performClick()
+        node("avatar").assertDoesNotExist()
+        node("nav.Me").performClick()
+        node("me.settings").performClick()
         node("privacy").assertIsDisplayed()
         node("settings.back").performClick()
-        node("nav.Finance").assertIsSelected()
+        node("nav.Me").assertIsSelected()
         node("nav.Anniversary").performClick()
         node("dates.open").performClick()
         node("date.title").assertIsDisplayed()
@@ -123,6 +134,7 @@ class FluentHostTest {
                 Dashboard { tab, back, _, _, links ->
                     when (tab) {
                         Tab.Home -> HomeScreen(Home(), onOpenChat = links.openChat) {}
+                        Tab.Me -> personalPage()
                         Tab.Chat -> ChatScreen(chat, "", false, {}, back) {}
                         Tab.Plaza -> PlazaScreen(Plaza()) {}
                         Tab.Settings, Tab.Finance, Tab.Anniversary -> FluentTopBar(tab.label, "")
@@ -164,11 +176,12 @@ class FluentHostTest {
                 Dashboard { tab, _, _, _, _ ->
                     if (tab == Tab.Settings) {
                         GlassSurface(Modifier.fillMaxWidth().height(120.dp)) {}
-                    } else FluentTopBar("此刻", "")
+                    } else if (tab == Tab.Me) personalPage() else FluentTopBar("此刻", "")
                 }
             }
         }
-        node("avatar").performClick()
+        node("nav.Me").performClick()
+        node("me.settings").performClick()
         node("nav.capsule").assertDoesNotExist()
         fun samples(): List<Int> {
             val image = ui.onRoot().captureToImage().asAndroidBitmap()
@@ -222,6 +235,29 @@ class FluentHostTest {
         node("post.draft").assertDoesNotExist()
     }
 
+    /** 同一手势在足迹地图保持展开，普通打卡抽屉仍可下滑关闭。 */
+    @Test fun footprintSheetKeepsDownwardDragForMapOnly() {
+        paired {
+            CompositionLocalProvider(LocalInspectionMode provides true) {
+                HomeScreen(Home(), onOpenChat = {}) {}
+            }
+        }
+        val list = node("home.list")
+        list.performScrollToNode(hasTestTag("places.map"))
+        node("places.map").performClick()
+        node("home.sheet").assertIsDisplayed().performTouchInput { swipeDown() }
+        ui.waitForIdle()
+        node("home.sheet").assertIsDisplayed()
+        node("sheet.close").performClick()
+        node("home.sheet").assertDoesNotExist()
+
+        list.performScrollToNode(hasTestTag("pin.open"))
+        node("pin.open").performClick()
+        node("home.sheet").assertIsDisplayed().performTouchInput { swipeDown() }
+        ui.waitForIdle()
+        node("home.sheet").assertDoesNotExist()
+    }
+
     @Test fun homeAndReadOnlyState() {
         ui.setContent {
             FluentGlassTheme(ThemeConfig(mode = Mode.Dark)) {
@@ -254,9 +290,30 @@ class FluentHostTest {
         }
     }
 
+    /** 使用预览模式避免创建原生地图和访问瓦片，验证卡片、全屏和返回交互。 */
+    @Test fun liveLocationExpandsRefreshesAndClosesWithoutCoordinates() {
+        var refreshed = false
+        paired {
+            CompositionLocalProvider(LocalInspectionMode provides true) {
+                HomeScreen(Home(), onOpenChat = {}) {
+                    if (it == HomeIntent.RefreshLocation) refreshed = true
+                }
+            }
+        }
+        node("home.location").assertIsDisplayed()
+        node("home.location.expand").performClick()
+        node("location.fullscreen").assertIsDisplayed()
+        node("location.full.refresh").performClick()
+        ui.runOnIdle { assertTrue(refreshed) }
+        node("location.full.close").performClick()
+        node("location.fullscreen").assertDoesNotExist()
+    }
+
     @Test fun chatHeaderShowsBothSidesAndQuickNudgeButton() {
-        val mine = Presence(latitude = 31.0, longitude = 121.0, city = "上海", weatherSummary = "晴", tempC = 12.2)
-        val partner = Presence(latitude = 31.0, longitude = 121.0, city = "杭州", weatherSummary = "小雨", tempC = 15.4)
+        val mine = Presence(locationMode = "precise", sampledAt = now(),
+            latitude = 31.0, longitude = 121.0, city = "上海", weatherSummary = "晴", tempC = 12.2)
+        val partner = Presence(locationMode = "precise", sampledAt = now(),
+            latitude = 31.0, longitude = 121.0, city = "杭州", weatherSummary = "小雨", tempC = 15.4)
         var last: ChatIntent? = null
         paired {
             ChatScreen(Chat(myPresence = mine, partnerPresence = partner)) { last = it }
@@ -461,6 +518,7 @@ class FluentHostTest {
         paired {
             Dashboard { tab, back, _, _, _ ->
                 if (tab == Tab.Settings) SettingsScreen(Settings(), back) {}
+                else if (tab == Tab.Me) personalPage()
                 else if (tab == Tab.Finance) FinanceScreen(data) {} else FluentTopBar("此刻", "异地空间站")
             }
         }
@@ -469,8 +527,13 @@ class FluentHostTest {
         node("nav.capsule").assertDoesNotExist()
         node("finance.master").assertIsDisplayed()
         node("finance.detail").assertIsDisplayed()
-        node("rail.avatar").performClick()
+        node("rail.avatar").assertDoesNotExist()
+        node("nav.Settings").assertDoesNotExist()
+        node("nav.Me").performClick()
+        node("me.settings").performClick()
         node("settings.back").performClick()
+        node("nav.Me").assertIsSelected()
+        node("nav.Finance").performClick()
         node("edit.a").performClick()
         node("amount").assertIsDisplayed()
     }

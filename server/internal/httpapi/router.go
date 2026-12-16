@@ -26,7 +26,15 @@ import (
 type Mail interface {
 	Send(context.Context, string, string) error
 }
+
+// ProfileWriter completes a legacy account's profile once.
+type ProfileWriter interface {
+	SetGender(context.Context, string, store.Gender) (store.User, error)
+}
+
 type API struct {
+	Profiles   ProfileWriter
+	Cycles     CycleStore
 	Config     config.Config
 	Auth       store.Auth
 	Pairs      store.Couples
@@ -66,7 +74,12 @@ func fail(c *gin.Context, e error) {
 
 // decode rejects trailing JSON and unknown fields on mutation requests.
 func decode(c *gin.Context, v any) error {
-	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 65536))
+	return decodeLimit(c, v, 65536)
+}
+
+// decodeLimit keeps the common strict decoder while allowing a bounded full history.
+func decodeLimit(c *gin.Context, v any, limit int64) error {
+	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, limit))
 	d.DisallowUnknownFields()
 	if d.Decode(v) != nil || !errors.Is(d.Decode(new(any)), io.EOF) {
 		return store.Bad
@@ -81,6 +94,13 @@ func number(c *gin.Context, name string) (int64, error) {
 	return n, nil
 }
 func user(c *gin.Context) store.User { return c.MustGet("user").(store.User) }
+
+// locationV2 is a compatibility signal only. Pair membership and consent are still checked in storage.
+func locationV2(c *gin.Context) bool {
+	values := c.Request.Header.Values("X-Loomi-Location")
+	return len(values) == 1 && values[0] == "2"
+}
+
 func (a *API) authorized(c *gin.Context) {
 	token, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
 	if !ok {
@@ -137,10 +157,20 @@ func (a *API) Router() *gin.Engine {
 			return
 		}
 		cl := c.MustGet("claims").(crypto.Claims)
-		a.Hub.Serve(c.Writer, c.Request, ws.Identity{User: cl.Subject, Session: cl.Session, Device: cl.Device, Expiry: cl.ExpiresAt.Time}, last)
+		a.Hub.Serve(c.Writer, c.Request, ws.Identity{User: cl.Subject, Session: cl.Session, Device: cl.Device, Expiry: cl.ExpiresAt.Time, LocationV2: locationV2(c)}, last)
 	})
 	v.GET("/profile", route(a.profile))
 	v.PUT("/profile", route(a.profile))
+	v.PUT("/profile/gender", route(a.setGender))
+	cycles := v.Group("/cycle", cycleVersion)
+	cycles.GET("", route(a.cycle))
+	cycles.PUT("", route(a.saveCycle))
+	cycles.PUT("/share", route(a.shareCycle))
+	cycles.PUT("/share/preview", route(a.previewCycle))
+	cycles.GET("/partner", route(a.partnerCycle))
+	cycles.POST("/chat/preview", route(a.previewCycleCard))
+	cycles.POST("/chat/send", route(a.sendCycleCard))
+	cycles.POST("/chat/cards", route(a.cycleCards))
 	v.GET("/devices", route(a.devices))
 	v.DELETE("/devices/:id", route(a.devices))
 	admin := v.Group("/admin", func(c *gin.Context) {
@@ -156,6 +186,7 @@ func (a *API) Router() *gin.Engine {
 	v.GET("/webrtc/ice-servers", route(a.ice))
 	v.GET("/weather", route(a.weather))
 	v.GET("/meta/sources", route(a.sources))
+	v.GET("/meta/basemap", route(a.basemap))
 	a.shared(v)
 	return r
 }

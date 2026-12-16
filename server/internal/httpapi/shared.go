@@ -15,6 +15,19 @@ func (a *API) shared(v *gin.RouterGroup) {
 		v.POST("/couple/"+path, route(a.couple))
 	}
 	v.POST("/media/upload", route(a.upload))
+	// 限制同时写盘和解码缩略图的请求数量，避免慢上传占用数据库连接。
+	uploads := make(chan struct{}, 8)
+	v.POST("/chat/media", route(func(c *gin.Context) (any, error) {
+		select {
+		case uploads <- struct{}{}:
+			defer func() { <-uploads }()
+			return a.uploadAttachment(c)
+		default:
+			return nil, limited
+		}
+	}))
+	v.POST("/chat/media/send", route(a.sendAttachments))
+	v.POST("/chat/media/cancel", route(a.cancelAttachments))
 	v.GET("/media/sign/:id", route(a.sign))
 	v.GET("/media/download/:id", route(a.download))
 	for _, path := range []string{"chat/messages", "plaza/posts", "plaza/posts/:id/reactions", "plaza/albums", "plaza/albums/:id/photos", "plaza/guestbook", "finance/accounts", "finance/transactions", "anniversaries", "ldr/daily", "ldr/capsules", "ldr/footprints", "ldr/wishes", "ldr/cowatch"} {
@@ -38,6 +51,9 @@ func (a *API) shared(v *gin.RouterGroup) {
 	v.PUT("/presence", route(a.data))
 	v.GET("/presence/partner", route(a.data))
 	v.GET("/presence/me", route(a.data))
+	v.GET("/location/share", route(a.locationShare))
+	v.PUT("/location/share", route(a.locationShare))
+	v.PUT("/location/fix", route(a.locationFix))
 	v.GET("/finance/summary", route(a.data))
 	v.GET("/chat/reactions", route(a.data))
 	for _, path := range []string{"chat/messages/:id/recall", "chat/messages/:id/reactions", "chat/read", "focus/start", "focus/stop", "ldr/nudge"} {
@@ -70,6 +86,14 @@ func (a *API) couple(c *gin.Context) (any, error) {
 		action = "cancel"
 	}
 	pair, e := a.Pairs.Pair(c.Request.Context(), user(c).ID, action, arg)
+	if e == nil && action == "unbind" {
+		// Every unbind invalidates both screens, even when neither user shared.
+		// Uniform delivery reveals nothing about either user's history or grants.
+		a.Hub.Publish(pair, "", "cycle.changed", nil)
+		// Both consent revisions were invalidated in the same transaction as cooling.
+		a.Hub.Publish(pair, pair.A, "presence.location", nil)
+		a.Hub.Publish(pair, pair.B, "presence.location", nil)
+	}
 	if e == nil && pair.PartnerID != "" {
 		pair.PartnerOnline = a.Hub.IsOnline(pair.PartnerID)
 	}
@@ -180,18 +204,6 @@ func (a *API) data(c *gin.Context) (any, error) {
 		x, e := body[store.Presence](c, true)
 		if e != nil {
 			return nil, e
-		}
-		x.City = ""
-		if x.Latitude != nil && x.Longitude != nil && *x.Latitude >= -90 && *x.Latitude <= 90 &&
-			*x.Longitude >= -180 && *x.Longitude <= 180 && a.Geo != nil {
-			settings, loadErr := a.Settings.Load(ctx)
-			if loadErr != nil {
-				return nil, loadErr
-			}
-			// City is always resolved from coordinates; stale or forged client values never persist.
-			if city, locateErr := a.Geo.City(ctx, settings, *x.Latitude, *x.Longitude); locateErr == nil {
-				x.City = city
-			}
 		}
 		event = "presence.status"
 		op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.Presence(ctx, x) }
@@ -376,6 +388,10 @@ func (a *API) data(c *gin.Context) (any, error) {
 	}
 	if write && event != "" && fresh {
 		a.Hub.Publish(pair, uid, event, result)
+	}
+	switch path {
+	case "presence", "presence/partner", "presence/me":
+		return store.ClientPresence(result.(store.Row), locationV2(c)), nil
 	}
 	return result, nil
 }

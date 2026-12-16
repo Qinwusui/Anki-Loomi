@@ -24,4 +24,5 @@ dependencies {
     debugImplementation(libs.tooling)
     testImplementation(libs.junit)
     testImplementation(libs.cortest)
+    testImplementation(libs.mockito)
 }

@@ -68,6 +68,7 @@ class SecureStore(context: Context) : Vault, PreferencesStore {
     private val identity = stringPreferencesKey("installation")
     private val sql = stringPreferencesKey("database")
     private val sharing = stringPreferencesKey("privacy")
+    private val reminder = stringPreferencesKey("private-reminder")
 
     private fun decrypted(key: Preferences.Key<String>): Flow<String?> =
         store.data.map { it[key] }.distinctUntilChanged().map { text ->
@@ -87,11 +88,30 @@ class SecureStore(context: Context) : Vault, PreferencesStore {
         store.edit { it[sharing] = cipher.seal(sharing.name, codec.encodeToString(value).toByteArray()) }
     }
 
+    /** 本机只加密保存提醒偏好和去重日，不保存日历、症状或伴侣信息。 */
+    val cycleReminder: Flow<ReminderChoice> = decrypted(reminder).map {
+        if (it == null) ReminderChoice() else codec.decodeFromString<ReminderChoice>(it)
+    }
+
+    /** 仅允许当前登录账号写入，避免退出后被旧任务恢复。 */
+    suspend fun saveReminder(choice: ReminderChoice, sessionId: String): Unit {
+        require(choice.days in 0..3)
+        store.edit { data ->
+            val encoded = data[auth] ?: return@edit
+            val current = codec.decodeFromString<Session>(cipher.open(auth.name, encoded).decodeToString())
+            if (current.sessionId != sessionId || current.user.id != choice.owner || current.user.gender != "female")
+                return@edit
+            if (choice.days == 0) data.remove(reminder)
+            else data[reminder] = cipher.seal(reminder.name, codec.encodeToString(choice).toByteArray())
+        }
+    }
+
     override suspend fun save(session: Session?) {
         store.edit {
             if (session == null) {
                 it.remove(auth)
                 it.remove(sharing)
+                it.remove(reminder)
             } else it[auth] = cipher.seal(auth.name, codec.encodeToString(session).toByteArray())
         }
     }

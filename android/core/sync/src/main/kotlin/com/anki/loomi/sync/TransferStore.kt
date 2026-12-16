@@ -1,0 +1,237 @@
+package com.anki.loomi.sync
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import com.anki.loomi.database.Snapshot
+import com.anki.loomi.model.*
+import com.anki.loomi.network.Api
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
+/** 同一次 Room 写入完成任务删除和取消登记，进程中断后只清理，不重传。 */
+internal data class TransferLedger(val jobs: List<MediaTransfer>, val pendingCancels: Set<String> = emptySet()) {
+    /** 复用模型模块的序列化器，取消记录仅含当前配对的消息标识。 */
+    fun encode(): String = codec.encodeToString(jobs to pendingCancels)
+}
+
+/** 恢复已存任务，兼容不含取消登记的列表快照。 */
+internal fun decodeLedger(payload: String?): TransferLedger {
+    if (payload == null) return TransferLedger(emptyList())
+    if (payload.trimStart().startsWith("[")) return TransferLedger(codec.decodeFromString(payload))
+    val (jobs, pending) = codec.decodeFromString<Pair<List<MediaTransfer>, Set<String>>>(payload)
+    return TransferLedger(jobs, pending)
+}
+
+/** 只有具备显式许可的任务才能在进程重启后自动恢复。 */
+internal enum class ResumeMarker { Allowed, Failed, Cancelled }
+
+/** 上传任务的外部操作边界，便于在无设备环境下验证中断、进度和认证切换。 */
+internal interface TransferStore {
+    /** 当前账号与配对。 */
+    val member: StateFlow<Membership>
+    /** 登录身份，退出时为 null。 */
+    val sessions: Flow<Session?>
+    /** 已由实时推送或补拉写入本机的消息回执。 */
+    val receipts: Flow<Message>
+    /** 查询已提交消息，弥补进程结束、断网等导致的回执丢失。 */
+    suspend fun delivered(member: Membership, id: String): Boolean
+    /** 读取与加密快照独立的恢复许可，缺失时只能手动重试。 */
+    fun marker(job: MediaTransfer): ResumeMarker
+    /** 标记只使用应用私有目录和随机标识，不写入正文或来源。 */
+    fun mark(job: MediaTransfer, state: ResumeMarker): Unit
+    /** 读取指定身份的未结束消息。 */
+    suspend fun read(owner: String): TransferLedger
+    /** 原子替换同一身份的加密任务快照。 */
+    suspend fun write(owner: String, ledger: TransferLedger): Unit
+    /** 为等待准备的来源保留跨进程读取权限。 */
+    suspend fun retain(jobs: List<MediaTransfer>): Unit
+    /** 在消息独有的目录准备指定序号的附件。 */
+    suspend fun prepare(job: MediaTransfer, index: Int): PreparedMedia
+    /** 上传单个分片，进度取值 0 到 100。 */
+    suspend fun upload(identity: MediaSession, id: String, index: Int, part: PreparedMedia,
+        progress: (Int) -> Unit): ChatAttachment
+    /** 提交已上传的全部分片并接收入库。 */
+    suspend fun send(identity: MediaSession, job: MediaTransfer, outgoing: Outgoing, ids: List<String>): Unit
+    /** 释放任务独占的临时文件及权限。 */
+    suspend fun release(job: MediaTransfer, remaining: List<MediaTransfer>): Unit
+    /** 请求服务端清理未提交的分片。 */
+    suspend fun cancel(identity: MediaSession, id: String): Unit
+}
+
+private const val MEDIA_JOBS = "chat.media.jobs"
+private val safeSegment = Regex("[A-Za-z0-9_-]+")
+
+/** 仅使用服务器身份和本地生成的消息标识作为路径段，禁止使用附件名拼接路径。 */
+private fun ownerDirectory(parent: File, owner: String): File {
+    val segments = owner.split('/')
+    require(segments.size == 2 && segments.all { safeSegment.matches(it) })
+    return File(parent, owner)
+}
+
+/** 应用私有目录承载可恢复原件；Room 加密快照只保存索引、元数据和消息。 */
+internal class AndroidTransferStore(
+    private val context: Context,
+    private val sync: Sync,
+    private val api: Api,
+) : TransferStore {
+    override val member: StateFlow<Membership> = sync.member
+    override val sessions: Flow<Session?> = api.sessions
+    override val receipts: Flow<Message> = sync.deliveredMedia
+
+    override suspend fun delivered(member: Membership, id: String): Boolean = sync.mediaDelivered(member, id)
+
+    override fun marker(job: MediaTransfer): ResumeMarker {
+        val dir = staging(job)
+        return when {
+            File(dir, "cancelled").isFile -> ResumeMarker.Cancelled
+            File(dir, "resume").isFile -> ResumeMarker.Allowed
+            else -> ResumeMarker.Failed
+        }
+    }
+
+    /** 取消时优先重命名已有许可，磁盘满时也尽量无需分配新文件。 */
+    override fun mark(job: MediaTransfer, state: ResumeMarker): Unit {
+        val dir = staging(job)
+        val permit = File(dir, "resume")
+        val cancelled = File(dir, "cancelled")
+        when (state) {
+            ResumeMarker.Allowed -> {
+                if (!dir.isDirectory && !dir.mkdirs()) throw IOException()
+                if (cancelled.exists() || (!permit.createNewFile() && !permit.isFile)) throw IOException()
+            }
+            ResumeMarker.Failed -> if (permit.exists() && !permit.delete()) throw IOException()
+            ResumeMarker.Cancelled -> {
+                if (permit.renameTo(cancelled)) return
+                if (permit.exists() && !permit.delete()) throw IOException()
+                if (dir.isDirectory && !cancelled.isFile) cancelled.createNewFile()
+            }
+        }
+    }
+
+    override suspend fun read(owner: String): TransferLedger = decodeLedger(sync.archive().read(owner, MEDIA_JOBS))
+
+    override suspend fun write(owner: String, ledger: TransferLedger): Unit =
+        sync.archive().put(Snapshot(owner, MEDIA_JOBS, ledger.encode()))
+
+    override suspend fun retain(jobs: List<MediaTransfer>): Unit {
+        for (part in jobs.flatMap { it.parts }.distinctBy { it.pick.uri }) {
+            val uri = Uri.parse(part.pick.uri)
+            if (uri.scheme != "content" || uri.authority == "${context.packageName}.fileprovider") continue
+            // 部分提供者只授予临时权限，仍可在本次进程内将内容复制到私有目录。
+            safely { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        }
+    }
+
+    /** 准备结果不放进可能在进程退出后被系统回收的缓存。 */
+    private fun staging(job: MediaTransfer): File {
+        require(safeSegment.matches(job.id))
+        val root = ownerDirectory(File(context.noBackupFilesDir, "chat-media"), job.owner)
+        return File(root, job.id)
+    }
+
+    override suspend fun prepare(job: MediaTransfer, index: Int): PreparedMedia {
+        val pick = job.parts[index].pick
+        val uri = Uri.parse(pick.uri)
+        if (uri.scheme == "file") {
+            val drafts = ownerDirectory(File(context.filesDir, "chat-drafts"), job.owner).canonicalFile
+            val source = File(uri.path.orEmpty()).canonicalFile
+            require(source.parentFile == drafts && source.extension == "bin")
+        }
+        return prepareMedia(context, pick, File(staging(job), index.toString()))
+    }
+
+    /** 配对变为只读或切换时拒绝继续发起请求，网络层再核对登录会话。 */
+    private suspend fun checkIdentity(identity: MediaSession): Unit {
+        currentCoroutineContext().ensureActive()
+        val current = member.value
+        if (!current.writable || current.key != identity.member.key)
+            throw RequestFailure(403, "配对状态已变化")
+    }
+
+    override suspend fun upload(identity: MediaSession, id: String, index: Int, part: PreparedMedia,
+        progress: (Int) -> Unit): ChatAttachment {
+        checkIdentity(identity)
+        return api.uploadAttachment(part, identity.member.pair.id, id, index, identity.sessionId, progress)
+    }
+
+    override suspend fun send(identity: MediaSession, job: MediaTransfer, outgoing: Outgoing, ids: List<String>): Unit {
+        checkIdentity(identity)
+        val sender = identity.member
+        val sent = api.sendAttachments(sender.pair.id, outgoing, ids, identity.sessionId)
+        check(sent.clientMsgId == job.id && sent.coupleId == sender.pair.id && sent.senderId == sender.uid)
+        for (part in job.parts) {
+            val media = part.uploaded ?: continue
+            val ready = part.prepared ?: continue
+            if (media.thumbId.isNotBlank()) safely { cache(sender.key, ready.thumbPath, media.thumbId) }
+            safely { cache(sender.key, ready.path, media.mediaId) }
+        }
+        checkIdentity(identity)
+        sync.receiveSentMedia(sender, sent)
+        // 加急提醒只有布尔信号，不能将草稿、内容或本机路径写入信令。
+        if (job.urgent) safely {
+            checkIdentity(identity)
+            if (sessions.first()?.sessionId == identity.sessionId) api.signal("chat.urgent", mapOf("ok" to true))
+        }
+    }
+
+    /** 优先通过硬链接复用现成文件；文件系统不支持时原子发布副本，避免预览读到半个文件。 */
+    private suspend fun cache(owner: String, path: String, id: String): Unit {
+        currentCoroutineContext().ensureActive()
+        if (path.isEmpty() || !safeSegment.matches(id)) return
+        val source = File(path)
+        if (!source.isFile) return
+        val dir = ownerDirectory(File(context.cacheDir, "session-media"), owner)
+        dir.mkdirs()
+        val target = File(dir, "$id.bin")
+        if (target.isFile) return
+        try {
+            Files.createLink(target.toPath(), source.toPath())
+            return
+        } catch (_: IOException) {
+            if (target.isFile) return
+        } catch (_: UnsupportedOperationException) {
+            // 部分设备的应用目录禁止硬链接。
+        }
+        val temp = File.createTempFile("media-", ".part", dir)
+        try {
+            source.copyTo(temp, overwrite = true)
+            currentCoroutineContext().ensureActive()
+            Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        } finally {
+            temp.delete()
+        }
+    }
+
+    override suspend fun release(job: MediaTransfer, remaining: List<MediaTransfer>): Unit {
+        staging(job).deleteRecursively()
+        val drafts = ownerDirectory(File(context.filesDir, "chat-drafts"), job.owner).canonicalFile
+        val used = remaining.flatMap { it.parts }.mapTo(mutableSetOf()) { it.pick.uri }
+        for (part in job.parts.distinctBy { it.pick.uri }) {
+            if (part.pick.uri in used) continue
+            val uri = Uri.parse(part.pick.uri)
+            if (uri.scheme == "file") {
+                // 只删除已交接的本机 Markdown 草稿，绝不删除用户文件。
+                val draft = File(uri.path ?: continue).canonicalFile
+                if (draft.parentFile == drafts && draft.extension == "bin") draft.delete()
+            }
+            if (uri.scheme == "content" && context.contentResolver.persistedUriPermissions.any {
+                    it.uri == uri && it.isReadPermission
+                }) safely {
+                context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+    }
+
+    override suspend fun cancel(identity: MediaSession, id: String): Unit {
+        checkIdentity(identity)
+        api.cancelAttachments(identity.member.pair.id, id, identity.sessionId)
+    }
+}

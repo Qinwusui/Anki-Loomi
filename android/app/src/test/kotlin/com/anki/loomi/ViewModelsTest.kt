@@ -63,7 +63,12 @@ class ViewModelsTest {
         `when`(prefs.privacy).thenReturn(flowOf(Privacy()))
         val app = mock(android.app.Application::class.java)
         `when`(app.cacheDir).thenReturn(java.io.File(System.getProperty("java.io.tmpdir")))
-        val vm = SettingsViewModel(api, mock(Sync::class.java), prefs, mock(Reporter::class.java), app, main)
+        val sync = mock(Sync::class.java)
+        val reporter = mock(Reporter::class.java)
+        `when`(sync.member).thenReturn(MutableStateFlow(Membership()))
+        `when`(api.events).thenReturn(MutableSharedFlow())
+        `when`(reporter.locationNotice).thenReturn(MutableStateFlow(""))
+        val vm = SettingsViewModel(api, sync, prefs, reporter, app, main)
         runCurrent()
         repeat(41) { vm.accept(Settings.Style(ThemeConfig(blur = it.toFloat()))) }
         assertEquals(40f, vm.state.value.theme.blur)

@@ -12,6 +12,7 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -33,6 +34,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.*
 import org.koin.compose.viewmodel.koinViewModel
@@ -55,9 +57,15 @@ fun HomeRoute(
 ): Unit {
     val vm = koinViewModel<HomeViewModel>()
     val state by vm.state.collectAsStateWithLifecycle()
+    val member = LocalMember.current
+    // 导航恢复可能比会员信息流更早，冷静期的第一帧也不得展示上一对的位置。
+    val current = remember(state, member.key, member.writable) {
+        if (member.writable && member.key == state.memberKey) state.visibleAt(now())
+        else state.copy(partner = null, myPresence = null, myCity = "", distance = "", locationShared = false)
+    }
     Notices(vm.effects)
     HomeScreen(
-        s = state,
+        s = current,
         onOpenChat = onOpenChat,
         dailyTargetId = dailyTargetId,
         dailyTargetTick = dailyTargetTick,
@@ -86,20 +94,44 @@ fun HomeScreen(
     val member = LocalMember.current
     val write = member.writable
     var panel by rememberSaveable { mutableStateOf<Panel?>(null) }
+    var expandedMap by rememberSaveable(member.key, write) { mutableStateOf(false) }
     var questionId by rememberSaveable { mutableStateOf("") }
     var dailyExpanded by rememberSaveable { mutableStateOf(false) }
     var highlightedQuestionId by remember { mutableStateOf<String?>(null) }
     var meetingPickerOpen by remember { mutableStateOf(false) }
     var capsulePickerOpen by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val navigationInset = if (LocalTablet.current) 0.dp else LocalNavInset.current
+    val inset = with(LocalDensity.current) { navigationInset.roundToPx() }
+    // 预取的列表项并不代表用户在看地图。排除浮动导航遮挡和其他抽屉覆盖。
+    val mapInView by remember(listState, inset) {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            layout.visibleItemsInfo.any {
+                it.key == "location" && it.offset < layout.viewportEndOffset - inset &&
+                    it.offset + it.size > layout.viewportStartOffset
+            }
+        }
+    }
+    val dispatch by rememberUpdatedState(send)
+    if (write && panel == null && (expandedMap || mapInView)) {
+        LifecycleResumeEffect(member.key) {
+            dispatch(Intent.MapVisible(true))
+            onPauseOrDispose { dispatch(Intent.MapVisible(false)) }
+        }
+    }
+    if (write && expandedMap) {
+        FullLocationMap(s, { send(Intent.RefreshLocation) }) { expandedMap = false }
+    }
     val bringIntoView = remember { BringIntoViewRequester() }
     LaunchedEffect(dailyTargetTick, dailyTargetId) {
         val target = dailyTargetId ?: return@LaunchedEffect
         dailyExpanded = true
+        expandedMap = false
         panel = null
         highlightedQuestionId = target
         withFrameNanos {}
-        listState.animateScrollToItem(2)
+        listState.animateScrollToItem(3)
         withFrameNanos {}
         withFrameNanos {}
         bringIntoView.bringIntoView()
@@ -110,7 +142,11 @@ fun HomeScreen(
         delay(1600)
         if (highlightedQuestionId == target) highlightedQuestionId = null
     }
-    val fence = s.partner?.geofenceLabel.orEmpty().ifBlank { "安全区状态未共享" }
+    val fence = when {
+        s.partner?.geofenceLabel.isNullOrBlank() -> "安全区状态未共享"
+        s.partnerStale -> "定位已过时，安全区状态待确认"
+        else -> s.partner.geofenceLabel
+    }
     FluentPage("home", top = {
         FluentTopBar("此刻 · 异地空间站", s.partner?.updatedAt?.takeIf { it > 0 }?.let {
             "同步于 " + display(it)
@@ -119,6 +155,10 @@ fun HomeScreen(
         }
     }, listState = listState, master = {
         item { Partner(s, write, onOpenChat, send) }
+        item(key = "location") {
+            LocationCard(s, write, mapInView && !expandedMap && panel == null,
+                onRefresh = { send(Intent.RefreshLocation) }, onExpand = { expandedMap = true })
+        }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 GlassCard("", "home.days", Modifier.weight(1f)) {
@@ -249,7 +289,12 @@ fun HomeScreen(
                     Muted("${s.capsules.count { it.content == null }} 封封存中")
                 }
                 GlassCard("安全守护", "safety", Modifier.weight(1f).fillMaxHeight().clickable { panel = Panel.Safety }) {
-                    Icon(Icons.Rounded.Shield, null, tint = LocalFluentPalette.current.success)
+                    val palette = LocalFluentPalette.current
+                    Icon(Icons.Rounded.Shield, null, tint = when {
+                        s.partnerStale || fence == "位置待确认" -> palette.warning
+                        fence == "已到安全区域" -> palette.success
+                        else -> palette.textSecondary
+                    })
                     Muted(fence)
                 }
             }
@@ -287,7 +332,10 @@ fun HomeScreen(
             send(intent)
             panel = null
         }
-        FluentSheet(selected.title, { panel = null }, Modifier.testTag("home.sheet")) {
+        FluentSheet(
+            selected.title, { panel = null }, Modifier.testTag("home.sheet"),
+            sheetGesturesEnabled = selected != Panel.Map,
+        ) {
             when (selected) {
                 Panel.Ask -> if (write) {
                     FluentInput("今天想问什么？", d.question, Modifier.testTag("question")) { edit(d.copy(question = it)) }
@@ -362,7 +410,14 @@ fun HomeScreen(
                     }
                 }
                 Panel.Map -> {
-                    if (!LocalInspectionMode.current) Box(Modifier.clip(RoundedCornerShape(14.dp))) { Footprints(s.places) }
+                    // 矮窗口先保留标题、关闭按钮和足迹计数，剩余高度交给地图。
+                    if (!LocalInspectionMode.current) CartoBasemap(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .fillMaxWidth()
+                            .height(340.dp)
+                            .clip(RoundedCornerShape(14.dp)),
+                    ) { Footprints(s.places) }
                     Muted("共 ${s.places.size} 处打卡足迹")
                 }
             }
@@ -484,15 +539,16 @@ private fun Partner(s: State, write: Boolean, onOpenChat: () -> Unit, send: (Int
         val myCity = if (s.locationShared) cityLabel(s.myPresence) else "未共享"
         val myWeather = if (s.weatherShared) weatherLabel(s.myPresence) else "天气未共享"
         Muted("我 · $myCity · $myWeather", Modifier.testTag("home.me"))
-        if (!s.locationShared) {
+        if (write && !s.locationShared) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Muted("开启位置共享后自动显示双方城市、天气和距离", Modifier.weight(1f))
+                Muted("可仅共享城市，双方共享精确位置后显示距离", Modifier.weight(1f))
                 Action("去设置", "home.location.settings") { openSettings() }
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                PillBadge(s.distance.ifBlank { "距离未共享" }, Tone.Primary, icon = Icons.Rounded.Place)
+                PillBadge(s.distance.ifBlank { "距离未共享" },
+                    if (s.myStale || s.partnerStale) Tone.Warning else Tone.Primary, icon = Icons.Rounded.Place)
                 if (p != null) {
                     val lowBat = p.batteryPct in 1..20 && p.isCharging == 0
                     PillBadge(if (p.batteryPct > 0) "电量 ${p.batteryPct}%" else "电量未知",

@@ -73,10 +73,10 @@ fun FluentPage(tag: String, top: @Composable () -> Unit,
     }
 }
 
-/** 标题左右使用插槽，尾部默认提供设置入口。 */
+/** 页面标题只展示业务操作，个人头像与设置入口由「我的」统一提供。 */
 @Composable
 fun FluentTopBar(title: String, subtitle: String, modifier: Modifier = Modifier,
-    leading: @Composable () -> Unit = {}, showAvatar: Boolean = true,
+    leading: @Composable () -> Unit = {}, showAvatar: Boolean = false,
     trailing: @Composable RowScope.() -> Unit = {}): Unit {
     Row(modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         leading()
@@ -136,11 +136,44 @@ fun PillBadge(text: String, tone: Tone, modifier: Modifier = Modifier,
     }
 }
 
+/** 只在显式启用的页面及其弹层中让文字按钮使用毛玻璃胶囊。 */
+private val LocalGlassButtons = staticCompositionLocalOf { false }
+
+/** [content] 内的 FluentButton 和 Action 共享胶囊外观，离开页面后恢复原有风格。 */
+@Composable
+fun GlassPillButtons(content: @Composable () -> Unit): Unit {
+    CompositionLocalProvider(LocalGlassButtons provides true, content = content)
+}
+
 /** 通用渐变与弱强调按钮。 */
 @Composable
 fun FluentButton(label: String, style: ButtonStyle, modifier: Modifier = Modifier,
     icon: ImageVector? = null, enabled: Boolean = true, onClick: () -> Unit): Unit {
     val p = LocalFluentPalette.current
+    if (LocalGlassButtons.current) {
+        val accent = when (style) {
+            ButtonStyle.Danger -> p.danger
+            ButtonStyle.Love -> p.loveAccent
+            ButtonStyle.Primary, ButtonStyle.Tonal, ButtonStyle.Ghost -> p.primary
+        }
+        val strength = when (style) {
+            ButtonStyle.Primary, ButtonStyle.Love -> .24f
+            ButtonStyle.Tonal, ButtonStyle.Danger -> .13f
+            ButtonStyle.Ghost -> .05f
+        }
+        val overlay = remember(accent, enabled, strength) { SolidColor(accent.copy(if (enabled) strength else .04f)) }
+        // 点击区域与语义同属外层，背景跟随实际尺寸。禁用时只改变颜色，避免裁剪层随状态切换。
+        Box(
+            modifier = modifier
+                .clip(CircleShape)
+                .clickable(enabled, role = Role.Button, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            GlassSurface(Modifier.matchParentSize(), pill = true, overlay = overlay) {}
+            ButtonLabel(label, icon, if (enabled) accent else p.textSecondary.copy(.58f))
+        }
+        return
+    }
     val fill = when (style) {
         ButtonStyle.Primary -> Brush.linearGradient(listOf(p.primary, p.secondary))
         ButtonStyle.Love -> Brush.linearGradient(listOf(p.loveAccent, Color(0xFFFF7A9F)))
@@ -153,9 +186,14 @@ fun FluentButton(label: String, style: ButtonStyle, modifier: Modifier = Modifie
         ButtonStyle.Ghost -> p.textPrimary
         ButtonStyle.Primary, ButtonStyle.Love, ButtonStyle.Danger -> Color.White
     }
-    Row(modifier.alpha(if (enabled) 1f else .48f).clip(CircleShape).background(fill)
-        .clickable(enabled, role = Role.Button, onClick = onClick)
-        .heightIn(min = 36.dp).padding(horizontal = 12.dp, vertical = 7.dp),
+    ButtonLabel(label, icon, ink, modifier.alpha(if (enabled) 1f else .48f).clip(CircleShape).background(fill)
+        .clickable(enabled, role = Role.Button, onClick = onClick))
+}
+
+/** 两种按钮沿用相同的图标、文字、最小高度与内边距。 */
+@Composable
+private fun ButtonLabel(label: String, icon: ImageVector?, ink: Color, modifier: Modifier = Modifier) {
+    Row(modifier.heightIn(min = 36.dp).padding(horizontal = 12.dp, vertical = 7.dp),
         Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
         if (icon != null) Icon(icon, null, Modifier.size(16.dp), tint = ink)
         Text(label, color = ink, fontSize = 12.5.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold)
@@ -249,17 +287,23 @@ fun FluentInput(label: String, value: String, modifier: Modifier = Modifier, sec
     }
 }
 
-/** 弹层独立窗口保留背景采样和安全区，长表单可随键盘滚动。 */
+/**
+ * 默认允许下滑收起和表单滚动。关闭 [sheetGesturesEnabled] 时由内容处理拖动，
+ * 内容需要适配可用高度。关闭按钮、遮罩和系统返回仍调用 [onDismiss]。
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FluentSheet(title: String, onDismiss: () -> Unit, modifier: Modifier = Modifier,
+    sheetGesturesEnabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit): Unit {
     val shape = RoundedCornerShape(topStart = 23.dp, topEnd = 23.dp)
     ModalBottomSheet(onDismissRequest = onDismiss, shape = shape, dragHandle = null,
+        sheetGesturesEnabled = sheetGesturesEnabled,
         sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
         containerColor = Color.Transparent, contentColor = LocalFluentPalette.current.textPrimary) {
         GlassSurface(modifier.fillMaxWidth(), shape = shape) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(18.dp),
+            val scroll = if (sheetGesturesEnabled) Modifier.verticalScroll(rememberScrollState()) else Modifier
+            Column(scroll.padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Heading(title, Modifier.weight(1f))

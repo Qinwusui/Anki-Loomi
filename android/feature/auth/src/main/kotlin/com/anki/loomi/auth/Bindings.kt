@@ -8,5 +8,6 @@ import org.koin.core.module.dsl.viewModel
 class AuthBindings : KoinModuleProvider {
     override val bindings: Module = module {
         viewModel { AuthViewModel(get(), get()) }
+        viewModel { GenderViewModel(get()) }
     }
 }

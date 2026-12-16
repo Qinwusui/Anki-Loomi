@@ -32,6 +32,7 @@ class Loomi : Application(), SingletonImageLoader.Factory {
     private val sync: Sync by inject()
     private val reporter: Reporter by inject()
     private val alerts: CycleAlerts by inject()
+    private val chatAlerts: ChatAlerts by inject()
     private val transfers: MediaTransfers by inject()
     private val api: Api by inject()
     private val calls: Calls by inject()
@@ -48,7 +49,20 @@ class Loomi : Application(), SingletonImageLoader.Factory {
             modules(providers.map { it.bindings } + module {
                 single<CoroutineDispatcher> { Dispatchers.IO }
                 single<CoroutineScope> { scope }
+                single { ChatAlerts(this@Loomi) }
             })
+        }
+        // 先订阅提醒，再启动同步，避免漏掉刚连上时补回的新消息。
+        scope.launch {
+            sync.incomingMessages.collect { message ->
+                safely { chatAlerts.receive(sync.member.value, message) }
+            }
+        }
+        scope.launch {
+            sync.member.map { if (it.paired) it.key else null }.distinctUntilChanged().collectLatest { owner ->
+                chatAlerts.clear()
+                if (owner != null) chatAlerts.observeLockScreen()
+            }
         }
         scope.launch(Dispatchers.IO) { sync.run() }
         scope.launch(Dispatchers.IO) { transfers.run() }

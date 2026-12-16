@@ -243,7 +243,7 @@ private val QUOTE_RAW_URI_REGEX = Regex("loomi://media/[a-zA-Z0-9_-]+")
 internal val mdMediaRegex = Regex("loomi://media/([a-zA-Z0-9_-]+)")
 
 /** 净化引用预览文本（绝不暴露 loomi:// 链接），并提取首张缩略图 mediaId。 */
-internal fun summarizeQuote(msg: Message?): Pair<String, String?> {
+fun summarizeQuote(msg: Message?): Pair<String, String?> {
     if (msg == null || msg.recalledAt != null) return "引用消息" to null
     if (msg.cycleCard == 1) return CYCLE_PLACEHOLDER to null
     val firstInlineId = QUOTE_MD_IMG_REGEX.find(msg.contentMd)?.groupValues?.getOrNull(1)

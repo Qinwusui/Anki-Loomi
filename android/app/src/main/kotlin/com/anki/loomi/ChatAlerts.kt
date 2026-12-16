@@ -1,0 +1,151 @@
+package com.anki.loomi
+
+import android.Manifest
+import android.app.KeyguardManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.os.Build
+import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
+import androidx.core.content.ContextCompat
+import com.anki.loomi.chat.NUDGE_SENTINEL
+import com.anki.loomi.chat.summarizeQuote
+import com.anki.loomi.model.Membership
+import com.anki.loomi.model.Message
+import kotlinx.coroutines.awaitCancellation
+
+/** 通知只携带配对标识，点击时仍由登录和配对状态决定能否打开聊天。 */
+internal const val CHAT_TARGET = "com.anki.loomi.CHAT_TARGET"
+private const val PRIVATE_CHAT = "private-chat"
+private const val NUDGE = "partner-nudge"
+private const val CHAT_ID = 9201
+private const val NUDGE_ID = 9202
+private const val PULSE_MS = 220L
+
+/** 由应用主线程统一接收消息和聊天可见性变化，跨页面、退后台后仍可工作。 */
+internal class ChatAlerts(private val context: Context) {
+    private val manager = context.getSystemService(NotificationManager::class.java)
+    private val keyguard = context.getSystemService(KeyguardManager::class.java)
+    private val power = context.getSystemService(PowerManager::class.java)
+    private val previews = mutableMapOf<Int, Notification>()
+    private var visible = false
+
+    init {
+        val chat = NotificationChannel(PRIVATE_CHAT, "私语消息", NotificationManager.IMPORTANCE_HIGH)
+        val nudge = NotificationChannel(NUDGE, "想念", NotificationManager.IMPORTANCE_HIGH).apply {
+            vibrationPattern = longArrayOf(0, PULSE_MS)
+            enableVibration(true)
+        }
+        manager.createNotificationChannels(listOf(chat, nudge))
+    }
+
+    /** 仅在前台聊天页可见时抑制通知，返回聊天后移除已查看的提醒。 */
+    fun chatVisible(active: Boolean): Unit {
+        visible = active
+        if (active) clear()
+    }
+
+    /** 切换账号或配对时撤销先前的消息预览。 */
+    fun clear(): Unit {
+        previews.clear()
+        manager.cancel(CHAT_ID)
+        manager.cancel(NUDGE_ID)
+    }
+
+    /** 配对结束时停止监听。在系统允许显示敏感内容的设备上也主动隐藏已发摘要。 */
+    suspend fun observeLockScreen(): Unit {
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent): Unit {
+                if (previews.isEmpty()) return
+                val locked = intent.action == Intent.ACTION_SCREEN_OFF || keyguard.isKeyguardLocked
+                updatePreviews(locked)
+            }
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        try {
+            awaitCancellation()
+        } finally {
+            context.unregisterReceiver(receiver)
+        }
+    }
+
+    /** 只静默更新仍在通知栏中的提醒，避免重新弹出已被用户划掉的通知。 */
+    private fun updatePreviews(locked: Boolean): Unit {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        val active = manager.activeNotifications.associateBy { it.id }
+        previews.keys.retainAll(active.keys)
+        for ((id, notice) in previews) {
+            val version = if (locked) notice.publicVersion else notice
+            val alreadyRedacted = active[id]?.notification?.publicVersion == null
+            if (locked == alreadyRedacted) continue
+            val silent = version.clone()
+            silent.flags = silent.flags or Notification.FLAG_ONLY_ALERT_ONCE
+            manager.notify(id, silent)
+        }
+    }
+
+    /** 想念已包含在聊天消息中，避免再消费同一次操作的 ldr.nudge 事件。 */
+    fun receive(member: Membership, message: Message): Unit {
+        if (!member.paired || message.coupleId != member.pair.id || message.senderId.isBlank() ||
+            message.senderId != member.pair.partnerId || message.senderId == member.uid ||
+            message.recalledAt != null || message.readAt != null) return
+        val nudge = message.contentMd == NUDGE_SENTINEL
+        val locked = keyguard.isKeyguardLocked || !power.isInteractive
+        if ((visible && !locked) || !manager.areNotificationsEnabled() ||
+            (Build.VERSION.SDK_INT >= 33 &&
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)) {
+            if (nudge) vibrate()
+            return
+        }
+
+        val id = if (nudge) NUDGE_ID else CHAT_ID
+        val channel = if (nudge) NUDGE else PRIVATE_CHAT
+        val open = Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(CHAT_TARGET, member.key)
+        val tap = PendingIntent.getActivity(context, id, open,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val generic = "收到一条私语"
+        val preview = if (nudge) "对方想你了" else summarizeQuote(message).first
+        // 公开版与解锁版必须使用独立实例，避免系统复制通知时递归引用自身。
+        fun builder(): Notification.Builder = Notification.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_island)
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(generic)
+        val redacted = builder().build()
+        val notice = builder().setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(redacted)
+            .setContentTitle(member.partnerName)
+            .setContentText(preview)
+            .build()
+        previews[id] = notice
+        manager.notify(id, if (locked) redacted else notice)
+    }
+
+    /** 聊天内没有系统通知，单独触发一次遵循系统提醒策略的短振动。 */
+    @Suppress("DEPRECATION")
+    private fun vibrate(): Unit {
+        val vibrator = context.getSystemService(Vibrator::class.java)
+        if (!vibrator.hasVibrator()) return
+        val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build()
+        vibrator.vibrate(VibrationEffect.createOneShot(PULSE_MS, VibrationEffect.DEFAULT_AMPLITUDE), attributes)
+    }
+}

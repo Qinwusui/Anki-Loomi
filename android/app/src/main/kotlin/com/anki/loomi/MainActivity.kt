@@ -30,15 +30,15 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
+import androidx.core.content.edit
 import androidx.core.view.WindowCompat
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
 import android.widget.Toast
-import kotlinx.serialization.json.decodeFromJsonElement
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -83,8 +83,24 @@ class MainActivity : ComponentActivity() {
     private val api: Api by inject()
     private val calls: Calls by inject()
 
+    private val chatAlerts: ChatAlerts by inject()
+    private var chatTarget by mutableStateOf<String?>(null)
+
+    /** 已运行的页面直接接收点击，新建页面则等配对恢复后再消费目标。 */
+    override fun onNewIntent(intent: Intent): Unit {
+        super.onNewIntent(intent)
+        intent.getStringExtra(CHAT_TARGET)?.let { chatTarget = it }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle): Unit {
+        super.onSaveInstanceState(outState)
+        outState.putString(CHAT_TARGET, chatTarget)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        chatTarget = if (savedInstanceState == null) intent.getStringExtra(CHAT_TARGET)
+            else savedInstanceState.getString(CHAT_TARGET)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
@@ -99,7 +115,6 @@ class MainActivity : ComponentActivity() {
             val member by sync.member.collectAsStateWithLifecycle()
             val call by calls.state.collectAsStateWithLifecycle()
             val session by api.sessions.collectAsStateWithLifecycle(null)
-            val focus by sync.focus.collectAsStateWithLifecycle()
             var myAvatarFile by remember { mutableStateOf<File?>(null) }
             var partnerAvatarFile by remember { mutableStateOf<File?>(null) }
             val avatarDir = remember { File(cacheDir, "avatars") }
@@ -113,8 +128,6 @@ class MainActivity : ComponentActivity() {
                 partnerAvatarFile = if (partnerAvatarId.isBlank()) null
                 else runCatching { api.cachedMedia(partnerAvatarId, avatarDir) }.getOrNull()
             }
-            var inChat by rememberSaveable { mutableStateOf(false) }
-            val currentInChat by rememberUpdatedState(inChat)
             val scope = rememberCoroutineScope()
             var pendingMode by remember { mutableStateOf(SessionMode.Listen) }
             var pendingFocused by remember { mutableStateOf(false) }
@@ -174,33 +187,23 @@ class MainActivity : ComponentActivity() {
                     startForegroundService(Intent(this@MainActivity, KeepAliveService::class.java))
                 onPauseOrDispose {}
             }
-            val currentFocus by rememberUpdatedState(focus)
-            LaunchedEffect(member.key) {
-                var activeToast: Toast? = null
-                var lastMsgToastAt = 0L
-                api.events.filter { it.user_id != member.uid }.collect { ev ->
-                    val text = when (ev.type) {
-                        "ldr.nudge" -> "对方想你了"
-                        "chat.urgent" -> "对方有急事，请查看私语"
-                        "chat.message" -> {
-                            val inFocus = currentFocus.any { row -> row.userId == member.uid }
-                            val msg = runCatching { codec.decodeFromJsonElement<Message>(ev.data) }.getOrNull()
-                            val isHistorical = msg != null && msg.createdAt > 0L && (now() - msg.createdAt) > 30L
-                            val isNudgeMsg = msg?.contentMd == "[[loomi:nudge]]"
-                            val nowMs = SystemClock.elapsedRealtime()
-                            if (currentInChat || inFocus || isHistorical || isNudgeMsg || nowMs - lastMsgToastAt < 3000L) {
-                                null
-                            } else {
-                                lastMsgToastAt = nowMs
-                                if (msg?.cycleCard == 1) "收到一张日历卡片" else "收到一条私语"
-                            }
+            // Android 13 及以上首次配对后请求通知权限，拒绝后不反复打扰。
+            val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+            LaunchedEffect(member.paired) {
+                if (member.paired && Build.VERSION.SDK_INT >= 33) {
+                    val prompts = getPreferences(MODE_PRIVATE)
+                    if (!prompts.getBoolean("chatNotificationsAsked", false)) {
+                        prompts.edit { putBoolean("chatNotificationsAsked", true) }
+                        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
-                        else -> null
                     }
-                    if (text != null) {
-                        activeToast?.cancel()
-                        activeToast = Toast.makeText(this@MainActivity, text, Toast.LENGTH_SHORT).also { it.show() }
-                    }
+                }
+            }
+            LaunchedEffect(member.key) {
+                api.events.filter { it.type == "chat.urgent" && it.couple_id == member.pair.id &&
+                    it.user_id == member.pair.partnerId }.collect {
+                    Toast.makeText(this@MainActivity, "对方有急事，请查看私语", Toast.LENGTH_SHORT).show()
                 }
             }
             FluentGlassTheme(theme) {
@@ -234,7 +237,11 @@ class MainActivity : ComponentActivity() {
                                 member.uid != active.user.id -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { Connecting(api::logout) }
                                 !member.paired -> UnpairedAccount(active)
                                 else -> DecisionHost(active.sessionId, member, call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle) {
-                                    Dashboard(onInChatChanged = { inChat = it }) { tab, back, dial, consumed, links ->
+                                    Dashboard(
+                                        onInChatChanged = chatAlerts::chatVisible,
+                                        notificationTarget = chatTarget,
+                                        onNotificationHandled = { chatTarget = null },
+                                    ) { tab, back, dial, consumed, links ->
                                     when (tab) {
                                         Tab.Home -> HomeRoute(
                                             onOpenChat = links.openChat,
@@ -379,6 +386,8 @@ internal data class CrossTabLinks(
 @Composable
 internal fun Dashboard(
     onInChatChanged: (Boolean) -> Unit = {},
+    notificationTarget: String? = null,
+    onNotificationHandled: () -> Unit = {},
     content: @Composable (Tab, () -> Unit, Boolean, () -> Unit, CrossTabLinks) -> Unit,
 ) {
     val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
@@ -398,7 +407,13 @@ internal fun Dashboard(
     var plazaTargetTick by remember { mutableIntStateOf(0) }
     var financeTargetId by remember { mutableStateOf<String?>(null) }
     var financeTargetTick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(current, settings) { onInChatChanged(current == Tab.Chat && !settings) }
+    // 切到后台后即使最后一页是聊天，也要恢复系统提醒。
+    if (current == Tab.Chat && !settings) {
+        LifecycleResumeEffect(Unit) {
+            onInChatChanged(true)
+            onPauseOrDispose { onInChatChanged(false) }
+        }
+    }
     val stack = destinations(current, settings)
     val floating = !tablet && !settings && current != Tab.Chat && !WindowInsets.isImeVisible
     val focus = LocalFocusManager.current
@@ -420,6 +435,13 @@ internal fun Dashboard(
         }
         settings = tab == Tab.Settings
         if (!settings) current = tab
+    }
+    val owner = LocalMember.current.key
+    LaunchedEffect(notificationTarget) {
+        if (notificationTarget != null) {
+            if (notificationTarget == owner) select(Tab.Chat)
+            onNotificationHandled()
+        }
     }
     fun back() {
         if (settings) select(current)

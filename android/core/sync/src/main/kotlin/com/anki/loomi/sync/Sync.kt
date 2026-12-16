@@ -29,6 +29,10 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     private val delivered = MutableSharedFlow<Message>(extraBufferCapacity = 16)
     /** 消费实时回执和断线补拉。即使 HTTP 回包丢失也能完成对应的上传任务。 */
     val deliveredMedia: SharedFlow<Message> = delivered.asSharedFlow()
+    private val incoming = MutableSharedFlow<Message>(extraBufferCapacity = 16)
+    /** 仅向当前进程发送新收到的对方未读消息，不在重新订阅时回放。 */
+    val incomingMessages: SharedFlow<Message> = incoming.asSharedFlow()
+    private val receiveLock = Mutex()
     private val activeFocus = MutableStateFlow<List<Entry>>(emptyList())
     val focus: StateFlow<List<Entry>> = activeFocus.asStateFlow()
     private val lastBatteryAlertAt = MutableStateFlow(0L)
@@ -98,7 +102,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                             when (event.type) {
                                 "chat.message" -> {
                                     val row = codec.decodeFromJsonElement<Message>(event.data)
-                                    dao.receive(identity.key, listOf(row))
+                                    receiveMessages(dao, identity, listOf(row))
                                     if (row.senderId == identity.uid && !row.attachmentsJson.isNullOrBlank()) delivered.emit(row)
                                     if ((dao.last(identity.key) ?: 0) < row.seq) catchUp(identity)
                                 }
@@ -142,17 +146,35 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     /** 重新进入时还要核对旧消息的撤回和已读状态。 */
     suspend fun catchUp(identity: Membership, full: Boolean = false): Unit = historyLock.withLock {
         val dao = storage.open().timeline()
-        var seq = if (full) 0L else dao.last(identity.key) ?: 0L
+        val cursor = dao.last(identity.key)
+        var seq = if (full) 0L else cursor ?: 0L
+        // 首次拉取整个历史库时，沿用原来的 30 秒新消息窗口。
+        val since = if (cursor == null) now() - 30 else 0L
         while (current.value == identity) {
             val rows = api.history(seq)
             if (rows.isEmpty()) break
             if (rows.any { it.coupleId != identity.pair.id }) break
-            dao.receive(identity.key, rows)
+            receiveMessages(dao, identity, rows, since)
             rows.filter { it.senderId == identity.uid && !it.attachmentsJson.isNullOrBlank() }
                 .forEach { delivered.emit(it) }
             seq = rows.last().seq
             if (rows.size < 100) break
         }
+    }
+
+    /** 实时推送与补拉可能交错。检查连续游标和乱序入库记录，保证每条新消息只提醒一次。 */
+    private suspend fun receiveMessages(
+        dao: TimelineDao, identity: Membership, rows: List<Message>, since: Long = 0L,
+    ): Unit = receiveLock.withLock {
+        val cursor = dao.last(identity.key) ?: 0L
+        val fresh = rows.filter { row ->
+            row.seq > cursor && row.createdAt >= since && row.readAt == null && row.recalledAt == null &&
+                row.coupleId == identity.pair.id && row.senderId == identity.pair.partnerId &&
+                row.senderId.isNotBlank() && row.senderId != identity.uid &&
+                dao.storedPayload(identity.key, row.seq) == null
+        }
+        dao.receive(identity.key, rows)
+        for (row in fresh) incoming.emit(row)
     }
 
     suspend fun archive(): ArchiveDao = storage.open().archive()

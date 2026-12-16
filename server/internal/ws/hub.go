@@ -131,6 +131,11 @@ func (h *Hub) Publish(pair store.Pair, from, kind string, data any) {
 	for k, set := range h.devices {
 		if k.user == pair.A || k.user == pair.B {
 			for p := range set {
+				if kind == "cycle.changed" {
+					// This invalidation carries no user, relationship or health data.
+					p.enqueue(Event{Type: kind})
+					continue
+				}
 				p.enqueue(Event{kind, from, pair.ID, data})
 			}
 		}

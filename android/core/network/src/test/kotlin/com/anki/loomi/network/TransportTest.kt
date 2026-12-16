@@ -19,6 +19,48 @@ class TransportTest {
         override suspend fun deviceId(): String = "device"
     }
 
+    @Test fun healthInvalidationIsBoundToActiveConnectionAndCarriesNoPayload() {
+        val member = Membership("me", Couple(id = "pair", status = "active"))
+        val change = codec.decodeFromString<Envelope>("""{"type":"cycle.changed"}""")
+        assertEquals(Envelope("cycle.changed", couple_id = "pair"), change.forConnection(member))
+        assertEquals(change, change.forConnection(Membership()))
+        val foreign = change.copy(couple_id = "another")
+        assertEquals(foreign, foreign.forConnection(member))
+        val chat = Envelope("chat.message")
+        assertEquals(chat, chat.forConnection(member))
+    }
+
+    @Test fun profileAndHealthWritesAreBoundToTheCurrentSession() = runTest {
+        val engine = MockEngine { request ->
+            assertEquals("Bearer old-access", request.headers[HttpHeaders.Authorization])
+            val body = request.body.toByteArray().decodeToString()
+            when (request.url.encodedPath) {
+                "/api/v1/profile/gender" -> {
+                    assertEquals("""{"gender":"female"}""", body)
+                    respondOk("""{"id":"u","gender":"female"}""")
+                }
+                "/api/v1/cycle" -> {
+                    val data = codec.parseToJsonElement(body).jsonObject
+                    assertEquals(setOf("owner_id","revision","periods","days","paused"), data.keys)
+                    respondOk("""{"revision":1,"periods":[],"days":[],"paused":false,"sharing":false}""")
+                }
+                else -> error("Unexpected endpoint")
+            }
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try {
+                api.setGender("male", "old-session")
+                fail("must not send a stale confirmation")
+            } catch (e: RequestFailure) { assertEquals(401, e.status) }
+            assertTrue(engine.requestHistory.isEmpty())
+            api.setGender("female", initial.sessionId)
+            assertEquals("female", storage.session.value?.user?.gender)
+            val result = api.saveCycle(CycleUpdate("u", 0, emptyList(), emptyList(), false), initial.sessionId)
+            assertEquals(1L, result.revision)
+        }
+    }
+
     @Test fun basemapRequiresAuthenticatedRequestToLoomi() = runTest {
         val engine = MockEngine { request ->
             assertEquals(HttpMethod.Get, request.method)

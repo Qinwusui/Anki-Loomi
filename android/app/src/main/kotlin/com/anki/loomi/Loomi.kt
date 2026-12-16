@@ -13,6 +13,7 @@ import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.Sync
 import com.anki.loomi.sync.Reporter
+import com.anki.loomi.sync.CycleAlerts
 import com.anki.loomi.sync.safely
 import com.anki.loomi.webrtc.Calls
 import kotlinx.coroutines.*
@@ -29,6 +30,7 @@ class Loomi : Application(), SingletonImageLoader.Factory {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + LoomiLogger.handler)
     private val sync: Sync by inject()
     private val reporter: Reporter by inject()
+    private val alerts: CycleAlerts by inject()
     private val api: Api by inject()
     private val calls: Calls by inject()
     private val prefs: PreferencesStore by inject()
@@ -48,6 +50,7 @@ class Loomi : Application(), SingletonImageLoader.Factory {
         }
         scope.launch(Dispatchers.IO) { sync.run() }
         scope.launch { reporter.run() }
+        scope.launch(Dispatchers.IO) { alerts.run() }
         scope.launch(Dispatchers.IO) {
             // 仅在退出时清理已解密的临时媒体，保留隔离的加密记录。
             api.sessions.collect { if (it == null) File(cacheDir, "session-media").deleteRecursively() }

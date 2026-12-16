@@ -26,7 +26,15 @@ import (
 type Mail interface {
 	Send(context.Context, string, string) error
 }
+
+// ProfileWriter completes a legacy account's profile once.
+type ProfileWriter interface {
+	SetGender(context.Context, string, store.Gender) (store.User, error)
+}
+
 type API struct {
+	Profiles   ProfileWriter
+	Cycles     CycleStore
 	Config     config.Config
 	Auth       store.Auth
 	Pairs      store.Couples
@@ -66,7 +74,12 @@ func fail(c *gin.Context, e error) {
 
 // decode rejects trailing JSON and unknown fields on mutation requests.
 func decode(c *gin.Context, v any) error {
-	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 65536))
+	return decodeLimit(c, v, 65536)
+}
+
+// decodeLimit keeps the common strict decoder while allowing a bounded full history.
+func decodeLimit(c *gin.Context, v any, limit int64) error {
+	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, limit))
 	d.DisallowUnknownFields()
 	if d.Decode(v) != nil || !errors.Is(d.Decode(new(any)), io.EOF) {
 		return store.Bad
@@ -148,6 +161,11 @@ func (a *API) Router() *gin.Engine {
 	})
 	v.GET("/profile", route(a.profile))
 	v.PUT("/profile", route(a.profile))
+	v.PUT("/profile/gender", route(a.setGender))
+	v.GET("/cycle", route(a.cycle))
+	v.PUT("/cycle", route(a.saveCycle))
+	v.PUT("/cycle/share", route(a.shareCycle))
+	v.GET("/cycle/partner", route(a.partnerCycle))
 	v.GET("/devices", route(a.devices))
 	v.DELETE("/devices/:id", route(a.devices))
 	admin := v.Group("/admin", func(c *gin.Context) {

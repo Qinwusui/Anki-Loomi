@@ -52,7 +52,7 @@ func setup(t *testing.T) *suite {
 	s := &suite{t: t, db: d, mail: &mailbox{}, pw: crypto.Opaque()}
 	check(t, d.Seed(t.Context(), "admin@example.org", s.pw))
 	h := ws.New(d, d)
-	s.api = &API{Config: cfg, Auth: d, Pairs: d, Settings: d, Hub: h, Mail: s.mail, Cache: &cache.Cache{}}
+	s.api = &API{Config: cfg, Auth: d, Profiles: d, Cycles: d, Pairs: d, Settings: d, Hub: h, Mail: s.mail, Cache: &cache.Cache{}}
 	s.server = httptest.NewServer(s.api.Router())
 	t.Cleanup(func() { h.Close(); s.server.Close(); check(t, d.Close()) })
 	return s
@@ -108,7 +108,7 @@ func (s *suite) login(name string) obj {
 	email := name + "@example.org"
 	if name != "admin" {
 		s.request("POST", "/auth/send-code", "", obj{"email": email, "purpose": "register"}, 200)
-		s.request("POST", "/auth/register", "", obj{"email": email, "code": s.mail.code, "password": s.pw}, 200)
+		s.request("POST", "/auth/register", "", obj{"email": email, "code": s.mail.code, "password": s.pw, "gender": "male"}, 200)
 	}
 	return s.request("POST", "/auth/login", "", obj{"email": email, "password": s.pw, "device_id": "phone"}, 200)
 }
@@ -232,6 +232,9 @@ func TestWebSocketCatchupAckSignalAndKick(t *testing.T) {
 	check(t, wsjson.Write(ctx, ca, obj{"type": "webrtc.signal", "data": obj{"kind": "offer"}}))
 	read(cb, "webrtc.signal")
 	s.request("POST", "/couple/unbind", token(a), nil, 200)
+	if ev := read(cb, "cycle.changed"); ev.Data != nil || ev.User != "" || ev.Couple != "" {
+		t.Fatal("unexpected unbind details")
+	}
 	for range 2 {
 		if read(cb, "presence.status").Data.(map[string]any)["location_mode"] != nil {
 			t.Fatal("legacy socket received sharing mode")

@@ -74,6 +74,9 @@ func (a *API) couple(c *gin.Context) (any, error) {
 	}
 	pair, e := a.Pairs.Pair(c.Request.Context(), user(c).ID, action, arg)
 	if e == nil && action == "unbind" {
+		// Every unbind invalidates both screens, even when neither user shared.
+		// Uniform delivery reveals nothing about either user's history or grants.
+		a.Hub.Publish(pair, "", "cycle.changed", nil)
 		// Both consent revisions were invalidated in the same transaction as cooling.
 		a.Hub.Publish(pair, pair.A, "presence.location", nil)
 		a.Hub.Publish(pair, pair.B, "presence.location", nil)

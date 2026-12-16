@@ -19,7 +19,20 @@ var (
 // Row is restricted to columns explicitly selected by the repository.
 type Row map[string]any
 type Rows []Row
+
+// Gender is empty only until a legacy or seeded account completes its profile.
+type Gender string
+
+const (
+	Male   Gender = "male"
+	Female Gender = "female"
+)
+
+// Valid reports whether a choice can be persisted during registration or completion.
+func (g Gender) Valid() bool { return g == Male || g == Female }
+
 type User struct {
+	Gender    Gender `json:"gender"`
 	ID        string `json:"id"`
 	Email     string `json:"email"`
 	Role      string `json:"role"`
@@ -35,7 +48,7 @@ type Session struct {
 type Auth interface {
 	Credentials(context.Context, string) (User, string, error)
 	SaveCode(context.Context, string, string, string) error
-	Redeem(context.Context, string, string, string, string, string) (string, error)
+	Redeem(context.Context, string, string, string, string, string, Gender) (string, error)
 	Login(context.Context, Session, string) (string, error)
 	Rotate(context.Context, string, string, string) (Session, error)
 	Authenticate(context.Context, string, string, string) (User, error)

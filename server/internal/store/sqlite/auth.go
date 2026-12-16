@@ -33,7 +33,7 @@ func (d *DB) Seed(ctx context.Context, email, password string) error {
 func (d *DB) Credentials(ctx context.Context, email string) (store.User, string, error) {
 	var u store.User
 	var hash string
-	e := d.db.QueryRowContext(ctx, "SELECT id,email,nickname,coalesce(avatar_url,''),role,password_hash FROM users WHERE email=?", email).Scan(&u.ID, &u.Email, &u.Nickname, &u.AvatarURL, &u.Role, &hash)
+	e := d.db.QueryRowContext(ctx, "SELECT id,email,nickname,coalesce(avatar_url,''),role,gender,password_hash FROM users WHERE email=?", email).Scan(&u.ID, &u.Email, &u.Nickname, &u.AvatarURL, &u.Role, &u.Gender, &hash)
 	if errors.Is(e, sql.ErrNoRows) {
 		e = store.Unauthorized
 	}
@@ -50,7 +50,10 @@ func (d *DB) SaveCode(ctx context.Context, email, purpose, hash string) error {
 }
 
 // Redeem consumes the latest code in the same transaction as the account change.
-func (d *DB) Redeem(ctx context.Context, email, purpose, code, hash, nickname string) (string, error) {
+func (d *DB) Redeem(ctx context.Context, email, purpose, code, hash, nickname string, gender store.Gender) (string, error) {
+	if purpose == "register" && !gender.Valid() {
+		return "", store.Bad
+	}
 	uid := id()
 	err := d.tx(ctx, func(t *sql.Tx) error {
 		now := d.now().Unix()
@@ -62,7 +65,7 @@ func (d *DB) Redeem(ctx context.Context, email, purpose, code, hash, nickname st
 			return e
 		}
 		if purpose == "register" {
-			return exec(ctx, t, "INSERT INTO users(id,email,password_hash,nickname,created_at) VALUES(?,?,?,?,?)", uid, email, hash, nickname, now)
+			return exec(ctx, t, "INSERT INTO users(id,email,password_hash,nickname,created_at,gender) VALUES(?,?,?,?,?,?)", uid, email, hash, nickname, now, gender)
 		}
 		if purpose != "reset" {
 			return store.Bad
@@ -101,7 +104,7 @@ func (d *DB) Rotate(ctx context.Context, hash, device, next string) (store.Sessi
 	var replay bool
 	err := d.tx(ctx, func(t *sql.Tx) error {
 		now := d.now()
-		e := t.QueryRowContext(ctx, `SELECT s.id,user_id,device_id,email,role,nickname,coalesce(avatar_url,'') FROM user_sessions s JOIN users u ON s.user_id=u.id WHERE refresh_token_hash=? AND revoked_at IS NULL AND expires_at>?`, hash, now.Unix()).Scan(&s.ID, &s.User.ID, &s.DeviceID, &s.Email, &s.Role, &s.Nickname, &s.AvatarURL)
+		e := t.QueryRowContext(ctx, `SELECT s.id,user_id,device_id,email,role,nickname,coalesce(avatar_url,''),gender FROM user_sessions s JOIN users u ON s.user_id=u.id WHERE refresh_token_hash=? AND revoked_at IS NULL AND expires_at>?`, hash, now.Unix()).Scan(&s.ID, &s.User.ID, &s.DeviceID, &s.Email, &s.Role, &s.Nickname, &s.AvatarURL, &s.Gender)
 		if errors.Is(e, sql.ErrNoRows) {
 			replay = true
 			err := t.QueryRowContext(ctx, "UPDATE user_sessions SET revoked_at=? WHERE revoked_at IS NULL AND id=(SELECT session_id FROM spent_refresh WHERE hash=?) RETURNING id", now.Unix(), hash).Scan(&s.ID)
@@ -128,7 +131,7 @@ func (d *DB) Rotate(ctx context.Context, hash, device, next string) (store.Sessi
 }
 func (d *DB) Authenticate(ctx context.Context, uid, sid, device string) (store.User, error) {
 	var u store.User
-	e := d.db.QueryRowContext(ctx, `SELECT u.id,email,role,nickname,coalesce(avatar_url,'') FROM users u JOIN user_sessions s ON u.id=s.user_id WHERE s.id=? AND user_id=? AND device_id=? AND revoked_at IS NULL AND expires_at>?`, sid, uid, device, d.now().Unix()).Scan(&u.ID, &u.Email, &u.Role, &u.Nickname, &u.AvatarURL)
+	e := d.db.QueryRowContext(ctx, `SELECT u.id,email,role,nickname,coalesce(avatar_url,''),gender FROM users u JOIN user_sessions s ON u.id=s.user_id WHERE s.id=? AND user_id=? AND device_id=? AND revoked_at IS NULL AND expires_at>?`, sid, uid, device, d.now().Unix()).Scan(&u.ID, &u.Email, &u.Role, &u.Nickname, &u.AvatarURL, &u.Gender)
 	if errors.Is(e, sql.ErrNoRows) {
 		e = store.Unauthorized
 	}
@@ -140,7 +143,24 @@ func (d *DB) UpdateProfile(ctx context.Context, uid, nickname, avatarURL string)
 		if e := change(ctx, t, "UPDATE users SET nickname=?,avatar_url=? WHERE id=?", nickname, avatarURL, uid); e != nil {
 			return e
 		}
-		return t.QueryRowContext(ctx, "SELECT id,email,role,nickname,coalesce(avatar_url,'') FROM users WHERE id=?", uid).Scan(&u.ID, &u.Email, &u.Role, &u.Nickname, &u.AvatarURL)
+		return t.QueryRowContext(ctx, "SELECT id,email,role,nickname,coalesce(avatar_url,''),gender FROM users WHERE id=?", uid).Scan(&u.ID, &u.Email, &u.Role, &u.Nickname, &u.AvatarURL, &u.Gender)
+	})
+	return u, err
+}
+
+// SetGender atomically accepts the first choice and permits retries of that same value.
+func (d *DB) SetGender(ctx context.Context, uid string, gender store.Gender) (store.User, error) {
+	var u store.User
+	if !gender.Valid() {
+		return u, store.Bad
+	}
+	err := d.tx(ctx, func(t *sql.Tx) error {
+		err := t.QueryRowContext(ctx, `UPDATE users SET gender=? WHERE id=? AND (gender='' OR gender=?)
+ RETURNING id,email,role,nickname,coalesce(avatar_url,''),gender`, gender, uid, gender).Scan(&u.ID, &u.Email, &u.Role, &u.Nickname, &u.AvatarURL, &u.Gender)
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.Conflict
+		}
+		return err
 	})
 	return u, err
 }

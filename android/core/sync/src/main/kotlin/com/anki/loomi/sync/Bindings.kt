@@ -9,5 +9,6 @@ class SyncBindings : KoinModuleProvider {
     override val bindings: Module = module {
         single { Sync(get(), get(), get(), get()) }
         single { Reporter(get(), get(), get(), get(), get(), get()) }
+        single { CycleAlerts(get(), get()) }
     }
 }

@@ -26,18 +26,18 @@ import com.anki.loomi.model.*
 import org.koin.compose.viewmodel.koinViewModel
 import androidx.compose.foundation.text.selection.SelectionContainer
 
-/** 仅路由层依赖 ViewModel。 */
+/** 仅路由层依赖 ViewModel，未配对时可通过 [onOpenMe] 进入个人页。 */
 @Composable
-fun AuthRoute(): Unit {
+fun AuthRoute(onOpenMe: () -> Unit): Unit {
     val vm = koinViewModel<AuthViewModel>()
     val state by vm.state.collectAsStateWithLifecycle()
     Notices(vm.effects)
-    AuthScreen(state, vm::accept)
+    AuthScreen(state, onOpenMe, vm::accept)
 }
 
 /** 登录与配对互斥，凭据只由原有 MVI 状态持有。 */
 @Composable
-fun AuthScreen(s: State, send: (Intent) -> Unit): Unit {
+fun AuthScreen(s: State, onOpenMe: () -> Unit, send: (Intent) -> Unit): Unit {
     val member = LocalMember.current
     val palette = LocalFluentPalette.current
     fun edit(change: State.() -> State) = send(Intent.Edit(change))
@@ -54,7 +54,9 @@ fun AuthScreen(s: State, send: (Intent) -> Unit): Unit {
                 FluentSegmentedControl(listOf("登录", "注册", "找回"), s.mode.ordinal,
                     tags = AuthMode.entries.map { "auth." + it.name }) { index ->
                     val choice = AuthMode.entries[index]
-                    if (choice != s.mode) edit { copy(mode = choice, code = "", password = "") }
+                    if (choice != s.mode) edit {
+                        copy(mode = choice, code = "", password = "", gender = null, confirming = false)
+                    }
                 }
                 FluentInput("电子邮箱", s.email, Modifier.testTag("email")) { edit { copy(email = it) } }
                 FluentInput("密码 · 至少 8 字节", s.password, Modifier.testTag("password"), secret = true) {
@@ -73,7 +75,16 @@ fun AuthScreen(s: State, send: (Intent) -> Unit): Unit {
                         }
                     }
                 }
-                FluentButton(if (s.busy) "正在处理…" else s.mode.title, ButtonStyle.Primary, enabled = !s.busy,
+                if (s.mode == AuthMode.Register) {
+                    GenderPicker(s.gender) { edit { copy(gender = it) } }
+                    if (s.confirming && s.gender != null) {
+                        GenderConfirmation(s.gender, "确认并注册",
+                            onCancel = { edit { copy(confirming = false) } },
+                            onConfirm = { send(Intent.ConfirmRegistration(s.gender)) })
+                    }
+                }
+                FluentButton(if (s.busy) "正在处理…" else s.mode.title, ButtonStyle.Primary,
+                    enabled = !s.busy && (s.mode != AuthMode.Register || s.gender != null),
                     modifier = Modifier.fillMaxWidth().testTag("auth.submit")) { send(Intent.Submit) }
                 PillBadge("JWT 15m + Refresh 30d 旋转", Tone.Success, Modifier.align(Alignment.CenterHorizontally),
                     Icons.Rounded.Lock)
@@ -92,6 +103,8 @@ fun AuthScreen(s: State, send: (Intent) -> Unit): Unit {
                     Action("刷新", "pair.refresh") { send(Intent.Refresh) }
                     Action("退出", "auth.logout") { send(Intent.Logout) }
                 }
+                FluentButton("我的", ButtonStyle.Tonal, Modifier.fillMaxWidth().testTag("pair.me"),
+                    icon = Icons.Rounded.Person, enabled = !s.busy, onClick = onOpenMe)
             }
         }
     }
@@ -99,5 +112,5 @@ fun AuthScreen(s: State, send: (Intent) -> Unit): Unit {
 
 @Preview @Composable
 private fun AuthPreview() {
-    FluentGlassTheme { AuthScreen(State()) {} }
+    FluentGlassTheme { AuthScreen(State(mode = AuthMode.Register), {}) {} }
 }

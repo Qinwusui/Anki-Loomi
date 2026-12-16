@@ -16,15 +16,16 @@ var limited = errors.New("too_many_requests")
 var unavailable = errors.New("service_unavailable")
 
 type credentials struct {
-	Email        string `json:"email"`
-	Password     string `json:"password"`
-	Code         string `json:"code"`
-	Purpose      string `json:"purpose"`
-	Nickname     string `json:"nickname"`
-	DeviceID     string `json:"device_id"`
-	DeviceName   string `json:"device_name"`
-	DeviceOS     string `json:"device_os"`
-	RefreshToken string `json:"refresh_token"`
+	Gender       store.Gender `json:"gender"`
+	Email        string       `json:"email"`
+	Password     string       `json:"password"`
+	Code         string       `json:"code"`
+	Purpose      string       `json:"purpose"`
+	Nickname     string       `json:"nickname"`
+	DeviceID     string       `json:"device_id"`
+	DeviceName   string       `json:"device_name"`
+	DeviceOS     string       `json:"device_os"`
+	RefreshToken string       `json:"refresh_token"`
 }
 
 func (a *API) auth(c *gin.Context, action string) (any, error) {
@@ -82,14 +83,14 @@ func (a *API) auth(c *gin.Context, action string) (any, error) {
 		if action == "reset-password" {
 			purpose = "reset"
 		}
-		if len(in.Code) != 6 {
+		if len(in.Code) != 6 || (purpose == "register" && !in.Gender.Valid()) {
 			return nil, store.Bad
 		}
 		ph, e := crypto.Password(ctx, in.Password)
 		if e != nil {
 			return nil, e
 		}
-		uid, e := a.Auth.Redeem(ctx, in.Email, purpose, digest(purpose, in.Code), ph, in.Nickname)
+		uid, e := a.Auth.Redeem(ctx, in.Email, purpose, digest(purpose, in.Code), ph, in.Nickname, in.Gender)
 		if e == nil && purpose == "reset" {
 			a.Hub.Kick("", uid)
 		}
@@ -145,6 +146,17 @@ func (a *API) devices(c *gin.Context) (any, error) {
 	}
 	a.Hub.Kick(sid, "")
 	return gin.H{"ok": true}, nil
+}
+
+// setGender uses the authenticated account only; generic profile updates never include gender.
+func (a *API) setGender(c *gin.Context) (any, error) {
+	var in struct {
+		Gender store.Gender `json:"gender"`
+	}
+	if err := decode(c, &in); err != nil {
+		return nil, err
+	}
+	return a.Profiles.SetGender(c.Request.Context(), user(c).ID, in.Gender)
 }
 
 func (a *API) profile(c *gin.Context) (any, error) {

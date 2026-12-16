@@ -29,6 +29,12 @@ const val SOCKET: String = "wss://n2nserver.liusui.xyz:10443/ws"
 data class Envelope(val type: String, val user_id: String = "", val couple_id: String = "",
     val data: JsonElement = JsonNull)
 
+/** 服务端只发无内容的日历失效通知。绑定接收连接的配对，不能据此授予读取权限。 */
+internal fun Envelope.forConnection(member: Membership): Envelope {
+    if (type != "cycle.changed" || couple_id.isNotEmpty() || !member.writable) return this
+    return Envelope(type, couple_id = member.pair.id)
+}
+
 internal fun engine(): HttpClient = HttpClient(OkHttp) {
     followRedirects = false
     engine { config { retryOnConnectionFailure(false) } }
@@ -88,17 +94,21 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         try { kick(id) } finally { withContext(NonCancellable) { rotation.kick(id) } }
     }
 
-    private suspend fun authorized(request: suspend (String) -> HttpResponse): HttpResponse {
+    /** 健康资料和不可逆的首次选择必须绑定发起操作的登录会话。 */
+    private suspend fun authorized(expectedSessionId: String? = null, request: suspend (String) -> HttpResponse): HttpResponse {
         val session = rotation.token()
+        if (expectedSessionId != null && session.sessionId != expectedSessionId)
+            throw RequestFailure(401, "登录状态已变更，请重新进入")
         val response = request(session.accessToken)
         if (response.status.value != 401) return response
         return request(rotation.token(session).accessToken)
     }
 
     private suspend inline fun <reified T> call(path: String, body: String? = null,
-        verb: HttpMethod = if (body == null) HttpMethod.Get else HttpMethod.Post): T =
+        verb: HttpMethod = if (body == null) HttpMethod.Get else HttpMethod.Post,
+        expectedSessionId: String? = null): T =
         withContext(io) {
-            decode<T>(authorized { token ->
+            decode<T>(authorized(expectedSessionId) { token ->
                 client.request("$base/api/v1/$path") {
                     method = verb
                     bearerAuth(token)
@@ -127,6 +137,26 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun updateProfile(value: ProfileInput): User = call<User>("profile", codec.encodeToString(value), HttpMethod.Put).also {
         rotation.updateUser(it)
     }
+    /** 已在其他设备补选的账号通过资料同步直接恢复。 */
+    suspend fun refreshProfile(expectedSessionId: String): User =
+        call<User>("profile", expectedSessionId = expectedSessionId).also { rotation.updateUser(it, expectedSessionId) }
+
+    /** 只提交性别，不触碰可能为空的旧昵称和头像。 */
+    suspend fun setGender(gender: String, expectedSessionId: String): User {
+        require(gender == "female" || gender == "male")
+        val body = buildJsonObject { put("gender", gender) }
+        return call<User>("profile/gender", body.toString(), HttpMethod.Put, expectedSessionId).also {
+            rotation.updateUser(it, expectedSessionId)
+        }
+    }
+
+    /** 本人记录与伴侣日期使用不同响应类型，避免将私密字段带入只读日历。 */
+    suspend fun cycle(sessionId: String): CycleBook = call("cycle", expectedSessionId = sessionId)
+    suspend fun saveCycle(value: CycleUpdate, sessionId: String): CycleBook =
+        call("cycle", codec.encodeToString(value), HttpMethod.Put, sessionId)
+    suspend fun shareCycle(value: ShareCycle, sessionId: String): CycleBook =
+        call("cycle/share", codec.encodeToString(value), HttpMethod.Put, sessionId)
+    suspend fun partnerCycle(sessionId: String): PartnerCycle = call("cycle/partner", expectedSessionId = sessionId)
     suspend fun invite(date: String): Couple = call("couple/invite", codec.encodeToString(PairInput(loveStartDate = date)))
     suspend fun join(code: String): Couple = call("couple/join", codec.encodeToString(PairInput(inviteCode = code)))
     suspend fun unbind(cancel: Boolean): Couple = call(if (cancel) "couple/unbind/cancel" else "couple/unbind", "{}")
@@ -269,7 +299,7 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
             try {
                 for (frame in incoming) {
                     if (frame !is Frame.Text) continue
-                    val event = codec.decodeFromString<Envelope>(frame.readText())
+                    val event = codec.decodeFromString<Envelope>(frame.readText()).forConnection(member)
                     if (event.type == "session.kick") {
                         rotation.kick(session.sessionId)
                         break

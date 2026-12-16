@@ -73,10 +73,10 @@ fun FluentPage(tag: String, top: @Composable () -> Unit,
     }
 }
 
-/** 标题左右使用插槽，尾部默认提供设置入口。 */
+/** 页面标题只展示业务操作，个人头像与设置入口由「我的」统一提供。 */
 @Composable
 fun FluentTopBar(title: String, subtitle: String, modifier: Modifier = Modifier,
-    leading: @Composable () -> Unit = {}, showAvatar: Boolean = true,
+    leading: @Composable () -> Unit = {}, showAvatar: Boolean = false,
     trailing: @Composable RowScope.() -> Unit = {}): Unit {
     Row(modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         leading()

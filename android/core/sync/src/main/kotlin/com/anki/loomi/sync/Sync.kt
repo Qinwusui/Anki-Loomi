@@ -39,7 +39,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
 
     suspend fun refresh(): Membership = gate.withLock {
         val session = api.sessions.first()
-        val next = if (session == null) Membership() else Membership(session.user.id, api.couple())
+        val next = if (session?.user?.hasGender != true) Membership() else Membership(session.user.id, api.couple())
         if (session?.sessionId == api.sessions.first()?.sessionId) {
             current.value = next
             saveWidgetMeta(next)
@@ -59,7 +59,8 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             }
         }
         launch {
-            api.sessions.map { it?.sessionId }.distinctUntilChanged().collectLatest { sid ->
+            // 同一会话补选成功后立即启动配对查询；补选前不启动位置、通话或情侣连接。
+            api.sessions.map { it?.takeIf { s -> s.user.hasGender }?.sessionId }.distinctUntilChanged().collectLatest { sid ->
                 current.value = Membership()
                 if (sid == null) return@collectLatest
                 while (isActive) {
@@ -268,7 +269,7 @@ abstract class LoomiWorker(context: Context, params: WorkerParameters) :
     protected val api: Api by inject()
     abstract suspend fun execute()
     final override suspend fun doWork(): Result = try {
-        if (api.sessions.first() != null) execute()
+        if (api.sessions.first()?.user?.hasGender == true) execute()
         Result.success()
     } catch (e: CancellationException) { throw e }
     catch (e: Exception) { LoomiLogger.warn(e); Result.retry() }

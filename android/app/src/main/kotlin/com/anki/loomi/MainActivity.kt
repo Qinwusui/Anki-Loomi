@@ -30,8 +30,6 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.core.view.WindowCompat
 import android.Manifest
 import android.content.Intent
@@ -43,6 +41,7 @@ import android.widget.Toast
 import kotlinx.serialization.json.decodeFromJsonElement
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -56,6 +55,8 @@ import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDe
 import androidx.navigation3.runtime.*
 import androidx.navigation3.ui.NavDisplay
 import com.anki.loomi.auth.AuthRoute
+import com.anki.loomi.auth.GenderGate
+import com.anki.loomi.settings.MyRoute
 import com.anki.loomi.home.HomeRoute
 import com.anki.loomi.chat.ChatRoute
 import com.anki.loomi.chat.LocalStartCompanion
@@ -220,11 +221,15 @@ class MainActivity : ComponentActivity() {
                     Column(Modifier.fillMaxSize()) {
                         if (member.pair.status == "cooling_off")
                             Text("24 小时冷静期 · 记录只读，可在设置中撤销", Modifier.statusBarsPadding().padding(12.dp))
-                        key(session?.sessionId, member.key) {
+                        val active = session
+                        key(active?.sessionId, member.key) {
                             when {
-                                session == null -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { AuthRoute() }
-                                member.uid != session?.user?.id -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { Connecting(api::logout) }
-                                !member.paired -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { AuthRoute() }
+                                active == null -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { AuthRoute {} }
+                                !active.user.hasGender -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+                                    GenderGate(active.sessionId)
+                                }
+                                member.uid != active.user.id -> Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) { Connecting(api::logout) }
+                                !member.paired -> UnpairedAccount(active)
                                 else -> Dashboard(onInChatChanged = { inChat = it }) { tab, back, dial, consumed, links ->
                                     when (tab) {
                                         Tab.Home -> HomeRoute(
@@ -259,6 +264,14 @@ class MainActivity : ComponentActivity() {
                                             onQuoteToChat = links.openTransactionQuote,
                                         )
                                         Tab.Anniversary -> AnniversaryRoute()
+                                        Tab.Me -> {
+                                            // 一起看可以最小化，投屏发起方不能把私人日历和编辑弹窗投给对方。
+                                            if (call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle) {
+                                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                    Muted("正在共享屏幕，结束共享后可查看「我的」")
+                                                }
+                                            } else MyRoute(active, LocalOpenSettings.current)
+                                        }
                                         Tab.Settings -> SettingsRoute(back)
                                     }
                                 }
@@ -268,6 +281,26 @@ class MainActivity : ComponentActivity() {
                     if (call.phase != Phase.Idle || call.error.isNotEmpty()) {
                         CallPanel(call, calls, minimizedCall) { minimizedCall = it }
                     }
+                }
+            }
+        }
+    }
+}
+
+/** 未配对也能管理自己的资料和日历。返回顺序为设置、我的、配对页。 */
+@Composable
+private fun UnpairedAccount(session: Session) {
+    var page by rememberSaveable(session.sessionId) { mutableStateOf<Tab?>(null) }
+    val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
+    fun back() { page = if (page == Tab.Settings) Tab.Me else null }
+    BackHandler(page != null) { back() }
+    CompositionLocalProvider(LocalTablet provides (width >= 720.dp)) {
+        MicaBackdrop(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+                when {
+                    page == Tab.Me -> MyRoute(session, { page = Tab.Settings }, ::back)
+                    page == Tab.Settings -> SettingsRoute(::back)
+                    else -> AuthRoute { page = Tab.Me }
                 }
             }
         }
@@ -291,11 +324,12 @@ private fun Connecting(logout: suspend () -> Unit) {
 internal enum class Tab(val label: String, val icon: ImageVector) {
     Home("此刻", Icons.Rounded.Home), Chat("聊天", Icons.Rounded.ChatBubble),
     Plaza("广场", Icons.Rounded.AutoAwesome), Finance("账本", Icons.Rounded.AccountBalanceWallet),
-    Anniversary("纪念", Icons.Rounded.Favorite), Settings("设置", Icons.Rounded.Settings)
+    Anniversary("纪念", Icons.Rounded.Favorite), Me("我的", Icons.Rounded.Person),
+    Settings("设置", Icons.Rounded.Settings)
 }
 
-/** 手机底栏与平板侧栏共用四个入口，聊天和设置仍可作为独立页面打开。 */
-internal val mainTabs = listOf(Tab.Home, Tab.Plaza, Tab.Finance, Tab.Anniversary)
+/** 手机底栏与平板侧栏共用五项，聊天和设置仍为独立页面。 */
+internal val mainTabs = listOf(Tab.Home, Tab.Plaza, Tab.Finance, Tab.Anniversary, Tab.Me)
 
 internal fun destinations(active: Tab, settings: Boolean): List<Tab> = buildList {
     add(Tab.Home)
@@ -481,9 +515,6 @@ private fun TabletRail(current: Tab, select: (Tab) -> Unit, call: () -> Unit) {
     GlassSurface(Modifier.safeDrawingPadding().padding(start = 10.dp, top = 10.dp, bottom = 10.dp)
         .width(80.dp).fillMaxHeight().testTag("nav.rail")) {
         Column(Modifier.fillMaxSize().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            GradientAvatar(LocalUserName.current, 40.dp,
-                Modifier.testTag("rail.avatar").semantics { contentDescription = "打开设置" }, LocalOpenSettings.current,
-                image = LocalMyAvatarFile.current)
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
                 Arrangement.spacedBy(6.dp)) {
                 mainTabs.forEach { tab ->
@@ -491,7 +522,6 @@ private fun TabletRail(current: Tab, select: (Tab) -> Unit, call: () -> Unit) {
                 }
             }
             IconPill(Icons.Rounded.Call, "通话", "nav.Call", onClick = call)
-            Destination(Tab.Settings, current == Tab.Settings, Modifier.width(62.dp).height(56.dp)) { select(Tab.Settings) }
         }
     }
 }

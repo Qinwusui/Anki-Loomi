@@ -44,6 +44,8 @@ data class User(
     val role: String = "",
     val nickname: String = "",
     @SerialName("avatar_url") val avatarUrl: String = "",
+    /** male 或 female。旧会话缺少此字段时，需在线核对资料。 */
+    val gender: String = "",
 )
 
 /** ProfileInput 的不可变协议快照，时间戳采用 Unix 秒。 */
@@ -77,6 +79,8 @@ data class Credentials(
     @SerialName("device_name") val deviceName: String = "",
     @SerialName("device_os") val deviceOs: String = "",
     @SerialName("refresh_token") val refreshToken: String = "",
+    /** 仅注册时发送，其他请求沿用默认空值，序列化时省略。 */
+    val gender: String = "",
 )
 
 /** Accepted 的不可变协议快照，时间戳采用 Unix 秒。 */

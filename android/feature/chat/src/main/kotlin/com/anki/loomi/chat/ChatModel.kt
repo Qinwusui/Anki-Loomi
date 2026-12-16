@@ -554,7 +554,7 @@ class ChatViewModel(
             launch { safely { sync.refresh() } }
             launch(start = CoroutineStart.UNDISPATCHED) {
                 api.events.filter { it.user_id != member.uid && it.couple_id == member.pair.id }.collect { ev ->
-                    if (ev.type == "location.focus") return@collect
+                    if (ev.type == "location.focus" || ev.type == "cycle.changed") return@collect
                     reduce { copy(partnerOnline = true) }
                     when (ev.type) {
                         "presence.status", "presence.location" -> {

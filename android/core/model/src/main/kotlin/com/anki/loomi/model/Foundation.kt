@@ -88,6 +88,13 @@ data class Privacy(
     val location: Boolean get() = sharing != SharingMode.Off
 }
 
+/** 老会话缺少性别，必须先完成在线补选才能进入业务。 */
+val User.hasGender: Boolean get() = gender == "male" || gender == "female"
+
+/** 当前手机的个人提醒选项。0 表示不提醒。 */
+@Serializable
+data class ReminderChoice(val owner: String = "", val days: Int = 0, val lastDay: Long? = null)
+
 interface Vault {
     val session: Flow<Session?>
     suspend fun save(session: Session?)

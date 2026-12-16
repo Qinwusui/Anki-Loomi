@@ -154,6 +154,11 @@ func TestLocationConsentAndSignals(t *testing.T) {
 	put(409)
 	set(a, "precise", 3, 409)
 	s.request("POST", "/couple/unbind", b, nil, 200)
+	var invalidation obj
+	check(t, wsjson.Read(ctx, c, &invalidation))
+	if len(invalidation) != 1 || invalidation["type"] != "cycle.changed" {
+		t.Fatal("expected uniform unbind signal")
+	}
 	read("presence.location")
 	read("presence.location")
 	if set(a, "off", 0, 200)["revision"] != float64(6) {

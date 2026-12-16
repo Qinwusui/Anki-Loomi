@@ -118,7 +118,8 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
                         }
                     }
                     Muted("选择关闭会撤回所有设备的位置。重新配对后需再次授权。")
-                } else Muted("冷静期内已停止共享，恢复关系后需要重新授权。")
+                } else if (member.paired) Muted("冷静期内已停止共享，恢复关系后需要重新授权。")
+                else Muted("配对后可设置位置共享。")
                 if (denied) Muted("未获相应权限，请在系统设置中授权或选择仅城市。")
                 if (p.pendingRevoke) {
                     Muted("本机已停止，全部设备撤回待同步")
@@ -176,7 +177,8 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
                         FluentButton(if (s.confirm) "确认解除" else "解除配对", ButtonStyle.Danger, Modifier.testTag("unbind")) { send(Intent.Unbind) }
                         if (s.confirm) Action("再想想", "dismiss") { send(Intent.Dismiss) }
                     }
-                } else Action("撤销解除配对", "cancel") { send(Intent.Cancel) }
+                } else if (member.paired) Action("撤销解除配对", "cancel") { send(Intent.Cancel) }
+                else Muted("尚未配对，可返回配对页创建或填写邀请码。")
             }
         }
     })

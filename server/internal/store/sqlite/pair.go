@@ -133,6 +133,9 @@ func (d *DB) Pair(ctx context.Context, uid, action, arg string) (store.Pair, err
 			e = change(ctx, t, "UPDATE couples SET status='cooling_off',cooling_until=? WHERE id=?", now+86400, p.ID)
 			// Invalidate even a pending first opt-in from either device before cancellation can reactivate the pair.
 			if e == nil {
+				if err := revokeCycles(ctx, t, p); err != nil {
+					return err
+				}
 				for _, member := range []string{p.A, p.B} {
 					if err := resetShare(ctx, t, p.ID, member, store.LocationOff, now); err != nil {
 						return err

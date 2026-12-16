@@ -14,9 +14,13 @@ class Rotation(private val vault: Vault, private val exchange: suspend (Credenti
 
     suspend fun install(session: Session): Unit = lock.withLock { vault.save(session) }
 
-    suspend fun updateUser(user: User): Unit = lock.withLock {
+    /** 防止迟到的资料响应跨账号、跨会话覆盖当前用户，已锁定的性别不接受旧空值。 */
+    suspend fun updateUser(user: User, expectedSessionId: String? = null): Unit = lock.withLock {
         val current = vault.session.first() ?: return@withLock
-        vault.save(current.copy(user = user))
+        if (current.user.id != user.id || expectedSessionId != null && current.sessionId != expectedSessionId)
+            return@withLock
+        val latest = if (user.gender.isBlank()) user.copy(gender = current.user.gender) else user
+        if (current.user != latest) vault.save(current.copy(user = latest))
     }
 
     suspend fun kick(id: String): Unit = lock.withLock {

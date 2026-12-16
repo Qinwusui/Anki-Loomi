@@ -18,14 +18,17 @@ import (
 // ErrUnavailable means every configured provider failed or returned no city.
 var ErrUnavailable = errors.New("city unavailable")
 
+// BeforeProvider authorizes an outbound request after serialization and provider throttling.
+type BeforeProvider func(context.Context) error
+
 // Locator is the small interface consumed by the HTTP API so tests can replace providers.
 type Locator interface {
-	City(context.Context, config.Settings, float64, float64) (string, error)
+	City(context.Context, config.Settings, float64, float64, BeforeProvider) (string, error)
 }
 
 type cacheEntry struct {
-	city string
-	at   time.Time
+	city  string
+	until time.Time
 }
 
 // Service resolves coordinates through QWeather when configured, otherwise Nominatim.
@@ -51,47 +54,74 @@ func New() *Service {
 }
 
 // City resolves one coordinate to a short Chinese city name.
-func (s *Service) City(ctx context.Context, settings config.Settings, lat, lon float64) (string, error) {
+func (s *Service) City(ctx context.Context, settings config.Settings, lat, lon float64, authorize BeforeProvider) (string, error) {
 	if s == nil || s.client == nil || lat < -90 || lat > 90 || lon < -180 || lon > 180 {
 		return "", ErrUnavailable
 	}
-	key := fmt.Sprintf("%.2f,%.2f", lat, lon)
+	key := fmt.Sprintf("%s|%s|%.2f,%.2f", settings.Weather, settings.WeatherHost, lat, lon)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if entry, ok := s.cache[key]; ok && s.now().Sub(entry.at) < 24*time.Hour {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if entry, ok := s.cache[key]; ok && s.now().Before(entry.until) {
+		if entry.city == "" {
+			return "", ErrUnavailable
+		}
 		return entry.city, nil
 	}
 	var (
 		city string
 		e    error
 	)
+	// Nominatim's public usage policy allows at most one lookup per second.
+	if settings.Weather != "qweather" && !s.lastOSM.IsZero() {
+		if wait := time.Second - s.now().Sub(s.lastOSM); wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return "", ctx.Err()
+			case <-timer.C:
+			}
+		}
+	}
+	// Consent may have changed while waiting. No database transaction spans network I/O.
+	if authorize == nil {
+		return "", ErrUnavailable
+	}
+	if err := authorize(ctx); err != nil {
+		return "", err
+	}
 	if settings.Weather == "qweather" {
 		city, e = s.qweather(ctx, settings, lat, lon)
 	} else {
-		// Nominatim's public usage policy allows at most one lookup per second.
-		if !s.lastOSM.IsZero() {
-			if wait := time.Second - s.now().Sub(s.lastOSM); wait > 0 {
-				timer := time.NewTimer(wait)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return "", ctx.Err()
-				case <-timer.C:
-				}
-			}
-		}
 		s.lastOSM = s.now()
 		city, e = s.nominatim(ctx, lat, lon)
 	}
-	if e != nil {
-		return "", e
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	city = normalize(city)
-	if city == "" {
+	if e != nil || city == "" {
+		// A down provider must not delay every foreground tick or retain the request URL in cache.
+		s.remember(key, "", time.Minute)
+		// Provider error text can include the query URL. Only report the safe sentinel.
 		return "", ErrUnavailable
 	}
-	s.cache[key] = cacheEntry{city: city, at: s.now()}
+	s.remember(key, city, 24*time.Hour)
 	return city, nil
+}
+
+// remember bounds memory when moving devices visit many geocoding cells. Caller holds mu.
+func (s *Service) remember(key, city string, ttl time.Duration) {
+	if len(s.cache) >= 4096 {
+		for k := range s.cache {
+			delete(s.cache, k)
+			break
+		}
+	}
+	s.cache[key] = cacheEntry{city: city, until: s.now().Add(ttl)}
 }
 
 // normalize keeps a compact Chinese city name by trimming the common administrative suffix.
@@ -157,7 +187,7 @@ type nominatimResponse struct {
 
 func (s *Service) nominatim(ctx context.Context, lat, lon float64) (string, error) {
 	endpoint := fmt.Sprintf(
-		"https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=%.6f&lon=%.6f&accept-language=zh-CN",
+		"https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=%.2f&lon=%.2f&accept-language=zh-CN",
 		lat, lon,
 	)
 	req, e := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)

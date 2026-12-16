@@ -65,6 +65,7 @@ import com.anki.loomi.anniversary.AnniversaryRoute
 import com.anki.loomi.settings.SettingsRoute
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.Reporter
 import com.anki.loomi.webrtc.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -75,6 +76,7 @@ import java.io.File
 class MainActivity : ComponentActivity() {
     private val prefs: PreferencesStore by inject()
     private val sync: Sync by inject()
+    private val reporter: Reporter by inject()
     private val api: Api by inject()
     private val calls: Calls by inject()
 
@@ -159,6 +161,10 @@ class MainActivity : ComponentActivity() {
                 pendingFocused = focused
                 pendingUrgent = urgent
                 companionMicPerm.launch(Manifest.permission.RECORD_AUDIO)
+            }
+            LifecycleResumeEffect(reporter) {
+                reporter.foreground(true)
+                onPauseOrDispose { reporter.foreground(false) }
             }
             LifecycleResumeEffect(privacy.keepAlive, member.paired) {
                 if (privacy.keepAlive && member.paired)

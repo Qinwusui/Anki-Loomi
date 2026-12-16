@@ -22,11 +22,14 @@ func TestDeviceFanoutAndTargetedKick(t *testing.T) {
 	if h.Count() != 4 {
 		t.Fatal("duplicate device identifiers across users")
 	}
-	for _, kind := range []string{"chat.message", "chat.focus", "chat.urgent", "presence.status", "ldr.nudge", "watch.sync", "webrtc.signal", "plaza.event", "finance.event"} {
-		h.Publish(store.Pair{ID: "ab", A: "a", B: "b"}, "a", kind, nil)
+	for _, kind := range []string{"chat.message", "chat.focus", "chat.urgent", "presence.status", "presence.location", "location.focus", "ldr.nudge", "watch.sync", "webrtc.signal", "plaza.event", "finance.event"} {
+		h.Publish(store.Pair{ID: "ab", A: "a", B: "b"}, "a", kind, store.Row{"latitude": 32})
 		for _, p := range []*peer{phone, tablet, partner} {
 			select {
 			case event := <-p.out:
+				if (kind == "presence.location" || kind == "presence.status") && event.Data != nil {
+					t.Fatal("queued stale coordinates")
+				}
 				if event.Couple != "ab" || event.Type != kind {
 					t.Fatal("wrong event")
 				}

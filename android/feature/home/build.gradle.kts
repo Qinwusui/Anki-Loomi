@@ -21,6 +21,7 @@ dependencies {
     implementation(project(":core:sync"))
     implementation(project(":core:network"))
     implementation(libs.map)
+    implementation(libs.okhttp)
     debugImplementation(libs.tooling)
     testImplementation(libs.junit)
     testImplementation(libs.cortest)

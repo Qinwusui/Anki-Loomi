@@ -5,6 +5,7 @@ import com.anki.loomi.network.Api
 import com.anki.loomi.sync.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.serialization.json.decodeFromJsonElement
 import android.app.Application
 import java.io.File
 import java.time.*
@@ -24,7 +25,11 @@ data class State(val partner: Presence? = null, val distance: String = "", val d
     val meetingDays: Long? = null, val myCity: String = "", val partnerAvatar: File? = null,
     val myPresence: Presence? = null, val locationShared: Boolean = false, val weatherShared: Boolean = false,
     val questions: List<Question> = emptyList(), val capsules: List<Entry> = emptyList(),
-    val places: List<Entry> = emptyList(), val wishes: List<Entry> = emptyList(), val draft: Draft = Draft())
+    val places: List<Entry> = emptyList(), val wishes: List<Entry> = emptyList(), val draft: Draft = Draft(),
+    /** 只保存当前授权版本，绝不把围栏中心带入 UI。 */
+    val sharing: SharingMode = SharingMode.Off, val revision: Long = 0,
+    val memberKey: String = "", val locationNotice: String = "",
+    val myStale: Boolean = false, val partnerStale: Boolean = false, val locating: Boolean = false)
 sealed interface Intent {
     data class Edit(val value: Draft) : Intent
     data class Answer(val id: String) : Intent
@@ -39,32 +44,113 @@ sealed interface Intent {
     data object Seal : Intent
     data object Pin : Intent
     data object Refresh : Intent
+    /** 仅在地图实际可见且页面处于前台时为真。 */
+    data class MapVisible(val visible: Boolean) : Intent
+    /** 手动刷新位置，不重载问答等无关内容。 */
+    data object RefreshLocation : Intent
 }
 
 /** Home 的单向状态入口。 */
 class HomeViewModel(private val api: Api, private val sync: Sync, private val reporter: Reporter,
     private val io: CoroutineDispatcher, private val prefs: PreferencesStore, private val context: Application) : ScreenModel<State, Intent>(State()) {
     private var loading: Job? = null
+    private var positions: Job? = null
+    private var refreshing: Job? = null
+    // 位置推送先到时丢弃较早发出的 GET，尤其不能恢复已经撤回的共享。
+    private var mySequence = 0L
+    private var partnerSequence = 0L
     private val avatarCacheDir = File(context.cacheDir, "avatars")
     init {
-        reload()
         perform {
-            api.events.filter { it.type == "presence.status" || it.type == "couple.meta" }
-                .collect { reload() }
+            var lastWritable: Boolean? = null
+            combine(sync.member, prefs.privacy) { member, privacy -> member to privacy.forMember(member) }
+                .collect { (member, privacy) ->
+                    val previous = state.value
+                    val changed = previous.memberKey != member.key || lastWritable != member.writable
+                    lastWritable = member.writable
+                    val mode = if (privacy.pendingRevoke) SharingMode.Off else privacy.sharing
+                    val consentChanged = previous.sharing != mode || previous.revision != privacy.sharingRevision
+                    if (changed || consentChanged) refreshing?.cancel()
+                    reduce {
+                        val current = if (memberKey != member.key) State(memberKey = member.key) else this
+                        current.copy(sharing = mode, revision = privacy.sharingRevision,
+                            locationShared = mode != SharingMode.Off, weatherShared = privacy.weather,
+                            partner = if (changed) null else current.partner,
+                            myPresence = if (consentChanged || changed) null else current.myPresence).visibleAt(now())
+                    }
+                    if (changed) reload() else if (consentChanged) loadPositions()
+                }
         }
+        // 断连期间可能错过撤回推送，重连后无需等下一次分钟轮询。
+        perform { api.online.drop(1).filter { it }.collect { loadPositions() } }
         perform {
-            prefs.privacy.collect { p ->
-                reduce { copy(locationShared = p.location, weatherShared = p.weather) }
+            api.events.collect { event ->
+                val member = sync.member.value
+                if (event.couple_id != member.pair.id || state.value.memberKey != member.key) return@collect
+                when (event.type) {
+                    "couple.meta" -> reload()
+                    "presence.location", "presence.status" -> if (member.writable) safely {
+                        val mine = event.user_id == member.uid
+                        if (!mine && event.user_id != member.pair.partnerId) return@safely
+                        val p = codec.decodeFromJsonElement<Presence>(event.data)
+                        if (p.userId != event.user_id || p.coupleId != member.pair.id) return@safely
+                        val status = event.type == "presence.status"
+                        if (!status) {
+                            if (mine) mySequence++ else partnerSequence++
+                        }
+                        reduce { receive(p, mine, status, now()) }
+                    }
+                }
             }
+        }
+        perform { reporter.locationNotice.collect { reduce { copy(locationNotice = it) } } }
+        // 仅在陈旧和过期边界唤醒。断网时也必须移除坐标、距离和派生字段。
+        perform {
+            state.map { it.myPresence?.sampledAt to it.partner?.sampledAt }.distinctUntilChanged()
+                .collectLatest { (mine, partner) ->
+                    val deadlines = listOfNotNull(mine, partner).filter { it > 0 }
+                        .flatMap { listOf(it + 120, it + 900) }.distinct().sorted()
+                    for (at in deadlines) {
+                        delay((at - now()).coerceAtLeast(0) * 1000)
+                        reduce { visibleAt(now()) }
+                    }
+                }
         }
         perform { while (isActive) { delay(60000); reload() } }
     }
+
+    /** 位置请求独立于归档列表，并以当前配对及每一方的推送序号为准。 */
+    private fun loadPositions() {
+        positions?.cancel()
+        val member = sync.member.value
+        if (!member.writable || member.key != state.value.memberKey) return
+        positions = perform {
+            val partnerAtStart = partnerSequence
+            val mineAtStart = mySequence
+            suspend fun read(mine: Boolean) {
+                val p = if (mine) api.myPresence() else api.partner()
+                ensureActive()
+                val current = sync.member.value
+                if (!current.writable || member.key != current.key) return
+                if (mine && mineAtStart != mySequence || !mine && partnerAtStart != partnerSequence) return
+                val expected = if (mine) member.uid else member.pair.partnerId
+                if (p != null && (p.coupleId != member.pair.id || p.userId != expected)) return
+                reduce { receive(p, mine, statusOnly = false, at = now()) }
+            }
+            coroutineScope {
+                if (state.value.locationShared) launch { safely { read(true) } }
+                read(false)
+            }
+        }
+    }
+
+    /** 用户操作和分钟轮询保留原有归档路径。 */
     private fun reload() {
+        loadPositions()
         loading?.cancel()
         loading = perform {
             val member = sync.member.value
             val archive = sync.archive()
-            val cached = archive.presence(member.key)
             val sealed = archive.capsules(member.key).orEmpty()
             val list = archive.wishes(member.key).orEmpty()
             val days = try { ChronoUnit.DAYS.between(LocalDate.parse(member.pair.loveStartDate), LocalDate.now()) + 1 }
@@ -74,22 +160,13 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
                     ChronoUnit.DAYS.between(LocalDate.now(), LocalDate.parse(it))
                 }
             } catch (_: DateTimeException) { null }
-            val privacy = prefs.privacy.first()
-            reduce { copy(days = days, meetingDays = meetingDays, partner = cached, capsules = sealed, wishes = list,
-                locationShared = privacy.location, weatherShared = privacy.weather) }
+            reduce { copy(days = days, meetingDays = meetingDays, capsules = sealed, wishes = list) }
             if (member.partnerAvatar.isNotBlank()) {
                 safely {
                     val file = api.cachedMedia(member.partnerAvatar, avatarCacheDir)
                     reduce { copy(partnerAvatar = file) }
                 }
             }
-            val partner = api.partner()
-            val mine = try { api.myPresence() }
-                catch (e: CancellationException) { throw e }
-                catch (e: Exception) { LoomiLogger.warn(e); null }
-            if (partner != null) archive.savePresence(member.key, partner)
-            val distance = distanceLabel(mine, partner)
-            reduce { copy(partner = partner, myPresence = mine, myCity = mine?.city.orEmpty(), distance = distance) }
             val questions = unlock(api.daily(), member.uid)
             val capsules = api.capsules().sortedBy { it.unlockAt }
             val places = api.footprints()
@@ -99,11 +176,30 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
             reduce { copy(questions = questions, capsules = capsules, places = places, wishes = wishes) }
         }
     }
-    override fun accept(intent: Intent) {
+    override fun accept(intent: Intent): Unit {
         val d = state.value.draft
         when (intent) {
             is Intent.Edit -> reduce { copy(draft = intent.value) }
-            Intent.Refresh -> reload()
+            Intent.Refresh -> {
+                reload()
+                if (state.value.locationShared) accept(Intent.RefreshLocation)
+            }
+            is Intent.MapVisible -> {
+                reduce { visibleAt(now()) }
+                reporter.viewingMap(intent.visible && sync.member.value.writable)
+            }
+            Intent.RefreshLocation -> if (refreshing?.isActive != true && sync.member.value.writable) {
+                refreshing = perform {
+                    reduce { copy(locating = true) }
+                    try {
+                        if (state.value.locationShared) reporter.refreshLocation()
+                        loadPositions()
+                        positions?.join()
+                    } finally {
+                        reduce { copy(locating = false) }
+                    }
+                }
+            }
             Intent.Nudge -> perform { api.nudge(); emit("想念已送出") }
             Intent.Night -> perform { reporter.report(true); emit("晚安，明天见") }
             else -> perform {
@@ -126,11 +222,14 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
                         api.capsules(EntryInput(title = "给未来的你", content = d.capsule, unlockAt = time))
                     }
                     Intent.Pin -> {
+                        val member = sync.member.value
                         val point = withContext(io) { reporter.location() }
                             ?: throw RequestFailure(400, "请授予定位权限并获取近期定位")
+                        if (!member.writable || sync.member.value.key != member.key || !sync.member.value.writable) return@perform
                         api.footprints(EntryInput(title = d.place, latitude = point.latitude, longitude = point.longitude))
                     }
-                    is Intent.Edit, Intent.Night, Intent.Nudge, Intent.Refresh -> return@perform
+                    is Intent.Edit, Intent.Night, Intent.Nudge, Intent.Refresh,
+                    is Intent.MapVisible, Intent.RefreshLocation -> return@perform
                 }
                 reduce { copy(draft = Draft()) }
                 reload()

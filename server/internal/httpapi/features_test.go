@@ -2,17 +2,19 @@ package httpapi
 
 import (
 	"com.anki.loomi/server/internal/config"
+	"com.anki.loomi/server/internal/geocode"
 	"context"
 	"encoding/json"
 	"github.com/google/uuid"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fakeLocator struct{ city string }
 
-func (f fakeLocator) City(context.Context, config.Settings, float64, float64) (string, error) {
-	return f.city, nil
+func (f fakeLocator) City(ctx context.Context, _ config.Settings, _, _ float64, authorize geocode.BeforeProvider) (string, error) {
+	return f.city, authorize(ctx)
 }
 
 func TestPresenceGeocodesCityAndReportsSources(t *testing.T) {
@@ -24,11 +26,22 @@ func TestPresenceGeocodesCityAndReportsSources(t *testing.T) {
 		"latitude": 31.23, "longitude": 121.47, "location_accuracy": 35, "city": "伪造",
 		"weather_summary": "小雨", "temp_c": 15,
 	}, 200)
-	me := s.request("GET", "/presence/me", a, nil, 200)
+	legacy := s.requestVersion("GET", "/presence/partner", b, nil, 200, "2")
+	if legacy["city"] != "" || legacy["latitude"] != nil || legacy["weather_summary"] != "" || legacy["location_mode"] != "off" {
+		t.Fatal("legacy upload disclosed location without consent")
+	}
+	cid := s.request("GET", "/location/share", a, nil, 200)["couple_id"]
+	share := s.request("PUT", "/location/share", a, obj{"couple_id": cid, "mode": "precise"}, 200)
+	s.request("PUT", "/location/fix", a, obj{
+		"couple_id": cid, "revision": share["revision"], "sampled_at": time.Now().Unix(),
+		"latitude": 31.23, "longitude": 121.47, "location_accuracy": 35,
+		"weather_summary": "小雨", "temp_c": 15,
+	}, 200)
+	me := s.requestVersion("GET", "/presence/me", a, nil, 200, "2")
 	if me["city"] != "上海" || me["location_accuracy"] != float64(35) || me["weather_summary"] != "小雨" {
 		t.Fatalf("own presence = %v", me)
 	}
-	partner := s.request("GET", "/presence/partner", b, nil, 200)
+	partner := s.requestVersion("GET", "/presence/partner", b, nil, 200, "2")
 	if partner["city"] != "上海" || partner["latitude"] != float64(31.23) {
 		t.Fatalf("partner presence = %v", partner)
 	}

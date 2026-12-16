@@ -121,11 +121,9 @@ interface ArchiveDao {
         read(key, "anniversaries")?.let { codec.decodeFromString<List<Entry>>(it) }
     suspend fun saveAnniversaries(key: String, value: List<Entry>): Unit =
         put(Snapshot(key, "anniversaries", codec.encodeToString(value)))
-    /** presence 的最近一次同步结果。 */
-    suspend fun presence(key: String): Presence? =
-        read(key, "presence")?.let { codec.decodeFromString<Presence>(it) }
-    suspend fun savePresence(key: String, value: Presence): Unit =
-        put(Snapshot(key, "presence", codec.encodeToString(value)))
+    /** 升级后删除旧位置快照，避免离线重放已撤回的信息。 */
+    @Query("DELETE FROM Snapshot WHERE section='presence'")
+    suspend fun clearPresence(): Unit
     /** capsules 的最近一次同步结果。 */
     suspend fun capsules(key: String): List<Entry>? =
         read(key, "capsules")?.let { codec.decodeFromString<List<Entry>>(it) }

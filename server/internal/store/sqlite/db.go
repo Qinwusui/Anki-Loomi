@@ -37,6 +37,9 @@ var migration005 string
 //go:embed 006.sql
 var migration006 string
 
+//go:embed 007.sql
+var migration007 string
+
 type DB struct {
 	db       *sql.DB
 	now      func() time.Time
@@ -98,7 +101,13 @@ func Open(ctx context.Context, path string, c config.Config) (*DB, error) {
 			}
 			v = 6
 		}
-		if v != 6 {
+		if v == 6 {
+			if err := exec(ctx, t, migration007); err != nil {
+				return err
+			}
+			v = 7
+		}
+		if v != 7 {
 			return errors.New("unsupported database version")
 		}
 		return nil

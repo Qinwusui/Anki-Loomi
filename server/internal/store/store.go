@@ -69,16 +69,18 @@ type Pair struct {
 // Couples resolves membership inside the transaction that performs the operation.
 type Couples interface {
 	Pair(context.Context, string, string, string) (Pair, error)
+	ChangeLocationShare(context.Context, string, LocationShare) (Pair, LocationShare, error)
 	UpdateMeta(context.Context, string, string, string, string) (Pair, error)
 	UpdateSpace(context.Context, string, string, string) (Pair, error)
 	Within(context.Context, string, bool, func(Group) error) error
 	Ping(context.Context) error
 }
 type Group struct {
-	Pair    Pair
-	Chat    Chat
-	Social  Social
-	Finance Finance
+	Pair     Pair
+	Chat     Chat
+	Social   Social
+	Location Location
+	Finance  Finance
 }
 type Message struct {
 	ClientMsgID              string `json:"client_msg_id"`
@@ -160,6 +162,7 @@ type Reaction struct {
 	Content      string `json:"content"`
 }
 
+// Presence accepts legacy location fields for compatibility but never stores them.
 type Presence struct {
 	Latitude          *float64 `json:"latitude"`
 	Longitude         *float64 `json:"longitude"`

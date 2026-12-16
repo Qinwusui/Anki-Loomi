@@ -81,6 +81,13 @@ func number(c *gin.Context, name string) (int64, error) {
 	return n, nil
 }
 func user(c *gin.Context) store.User { return c.MustGet("user").(store.User) }
+
+// locationV2 is a compatibility signal only. Pair membership and consent are still checked in storage.
+func locationV2(c *gin.Context) bool {
+	values := c.Request.Header.Values("X-Loomi-Location")
+	return len(values) == 1 && values[0] == "2"
+}
+
 func (a *API) authorized(c *gin.Context) {
 	token, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
 	if !ok {
@@ -137,7 +144,7 @@ func (a *API) Router() *gin.Engine {
 			return
 		}
 		cl := c.MustGet("claims").(crypto.Claims)
-		a.Hub.Serve(c.Writer, c.Request, ws.Identity{User: cl.Subject, Session: cl.Session, Device: cl.Device, Expiry: cl.ExpiresAt.Time}, last)
+		a.Hub.Serve(c.Writer, c.Request, ws.Identity{User: cl.Subject, Session: cl.Session, Device: cl.Device, Expiry: cl.ExpiresAt.Time, LocationV2: locationV2(c)}, last)
 	})
 	v.GET("/profile", route(a.profile))
 	v.PUT("/profile", route(a.profile))
@@ -156,6 +163,7 @@ func (a *API) Router() *gin.Engine {
 	v.GET("/webrtc/ice-servers", route(a.ice))
 	v.GET("/weather", route(a.weather))
 	v.GET("/meta/sources", route(a.sources))
+	v.GET("/meta/basemap", route(a.basemap))
 	a.shared(v)
 	return r
 }

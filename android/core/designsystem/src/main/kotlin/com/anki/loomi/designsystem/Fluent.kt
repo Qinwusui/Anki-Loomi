@@ -249,17 +249,23 @@ fun FluentInput(label: String, value: String, modifier: Modifier = Modifier, sec
     }
 }
 
-/** 弹层独立窗口保留背景采样和安全区，长表单可随键盘滚动。 */
+/**
+ * 默认允许下滑收起和表单滚动。关闭 [sheetGesturesEnabled] 时由内容处理拖动，
+ * 内容需要适配可用高度。关闭按钮、遮罩和系统返回仍调用 [onDismiss]。
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FluentSheet(title: String, onDismiss: () -> Unit, modifier: Modifier = Modifier,
+    sheetGesturesEnabled: Boolean = true,
     content: @Composable ColumnScope.() -> Unit): Unit {
     val shape = RoundedCornerShape(topStart = 23.dp, topEnd = 23.dp)
     ModalBottomSheet(onDismissRequest = onDismiss, shape = shape, dragHandle = null,
+        sheetGesturesEnabled = sheetGesturesEnabled,
         sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
         containerColor = Color.Transparent, contentColor = LocalFluentPalette.current.textPrimary) {
         GlassSurface(modifier.fillMaxWidth(), shape = shape) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(18.dp),
+            val scroll = if (sheetGesturesEnabled) Modifier.verticalScroll(rememberScrollState()) else Modifier
+            Column(scroll.padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Heading(title, Modifier.weight(1f))

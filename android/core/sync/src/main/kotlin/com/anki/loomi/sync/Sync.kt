@@ -30,6 +30,9 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     val focus: StateFlow<List<Entry>> = activeFocus.asStateFlow()
     private val lastBatteryAlertAt = MutableStateFlow(0L)
     private val lastFenceLabel = MutableStateFlow("")
+    /** 桌面只接收当前关系的城市和天气。撤回、解绑和过期时立即刷新。 */
+    private val latestCity = MutableStateFlow<Presence?>(null)
+    val widgetCity: StateFlow<Presence?> = latestCity.asStateFlow()
     private val gate = Mutex()
     private val flushing = Mutex()
     private val historyLock = Mutex()
@@ -46,6 +49,15 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
 
     /** 在应用进程作用域中启动。轮询弥补配对状态没有 WS 事件的问题。 */
     suspend fun run(): Unit = coroutineScope {
+        launch { safely { archive().clearPresence() } }
+        launch {
+            latestCity.collectLatest { status ->
+                if (status != null) {
+                    delay((status.sampledAt + 900 - now()).coerceAtLeast(0) * 1000)
+                    latestCity.compareAndSet(status, null)
+                }
+            }
+        }
         launch {
             api.sessions.map { it?.sessionId }.distinctUntilChanged().collectLatest { sid ->
                 current.value = Membership()
@@ -59,6 +71,12 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         launch {
             member.collectLatest { identity ->
                 activeFocus.value = emptyList()
+                if (!identity.writable || latestCity.value?.coupleId != identity.pair.id) {
+                    latestCity.value = null
+                    lastFenceLabel.value = ""
+                    context.getSystemService(NotificationManager::class.java).cancel(9102)
+                }
+                saveWidgetMeta(identity)
                 if (!identity.paired) {
                     // 未配对设备也必须接收 session.kick，不能等到下一次轮询。
                     if (identity.uid.isBlank()) return@collectLatest
@@ -90,9 +108,10 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                                 }
                                 "chat.focus" -> activeFocus.value = codec.decodeFromJsonElement(event.data)
                                 "couple.meta" -> safely { refresh() }
-                                "presence.status" -> if (event.user_id != identity.uid) {
+                                "presence.status", "presence.location" -> if (identity.writable && event.user_id == identity.pair.partnerId) {
                                     val p = codec.decodeFromJsonElement<Presence>(event.data)
-                                    handlePartnerPresence(identity, p)
+                                    if (p.coupleId == identity.pair.id && p.userId == event.user_id)
+                                        handlePartnerPresence(identity, p.visibleLocation())
                                 }
                             }
                         }
@@ -134,7 +153,10 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     suspend fun setFocus(value: EntryInput?) { activeFocus.value = api.focus(value) }
 
     private fun saveWidgetMeta(identity: Membership) {
-        context.getSharedPreferences("loomi_widget", Context.MODE_PRIVATE).edit {
+        val widget = context.getSharedPreferences("loomi_widget", Context.MODE_PRIVATE)
+        widget.edit {
+            if (!identity.writable || widget.getString("owner", null) != identity.key) clear()
+            putString("owner", identity.key)
             putString("love_start_date", identity.pair.loveStartDate)
             putString("next_meeting_date", identity.pair.nextMeetingDate)
             putString("next_meeting_note", identity.pair.nextMeetingNote)
@@ -143,10 +165,11 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     }
 
     private fun handlePartnerPresence(identity: Membership, p: Presence) {
+        latestCity.value = if (p.locationMode == "off") null else Presence(
+            coupleId = identity.pair.id, city = p.city, weatherSummary = p.weatherSummary,
+            tempC = p.tempC, sampledAt = p.sampledAt, locationMode = "city",
+        )
         context.getSharedPreferences("loomi_widget", Context.MODE_PRIVATE).edit {
-            putString("partner_city", p.city)
-            putString("partner_weather", p.weatherSummary)
-            putFloat("partner_temp", p.tempC.toFloat())
             putInt("partner_battery", p.batteryPct)
             putBoolean("partner_dnd", p.dndEnabled == 1)
         }
@@ -165,11 +188,15 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                 .setVisibility(Notification.VISIBILITY_PRIVATE).build()
             manager.notify(9101, n)
         }
-        if (p.geofenceLabel.isNotBlank() && p.geofenceLabel != lastFenceLabel.value) {
+        if (p.geofenceLabel.isBlank() || ts - p.sampledAt >= 120) {
+            lastFenceLabel.value = ""
+            manager.cancel(9102)
+        } else if (p.geofenceLabel != lastFenceLabel.value) {
             lastFenceLabel.value = p.geofenceLabel
             val n = Notification.Builder(context, "guard")
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation)
                 .setContentTitle("安全守护 · $name")
+                .setTimeoutAfter((p.sampledAt + 120 - ts).coerceIn(1L, 120L) * 1000)
                 .setContentText(p.geofenceLabel)
                 .setVisibility(Notification.VISIBILITY_PRIVATE).build()
             manager.notify(9102, n)

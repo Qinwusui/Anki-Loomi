@@ -104,6 +104,15 @@ func (a *API) weather(c *gin.Context) (any, error) {
 	return result, nil
 }
 
+// basemap returns only the client tile credential to authenticated sessions. Never cache it.
+func (a *API) basemap(c *gin.Context) (any, error) {
+	c.Header("Cache-Control", "private, no-store")
+	if a.Config.BasemapKey == "" {
+		return nil, unavailable
+	}
+	return gin.H{"key": a.Config.BasemapKey}, nil
+}
+
 // sources reports the active external providers so clients can show the right attribution.
 func (a *API) sources(c *gin.Context) (any, error) {
 	s, e := a.Settings.Load(c.Request.Context())

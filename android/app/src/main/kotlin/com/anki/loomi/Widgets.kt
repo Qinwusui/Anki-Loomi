@@ -27,9 +27,10 @@ class IslandWidget(private val wide: Boolean) : GlanceAppWidget(), KoinComponent
         val nextMeet = pair.nextMeetingDate.ifBlank { sp.getString("next_meeting_date", "").orEmpty() }
         val meetNote = pair.nextMeetingNote.ifBlank { sp.getString("next_meeting_note", "").orEmpty() }
         val partnerName = pair.partnerNickname.ifBlank { sp.getString("partner_name", "伴侣").orEmpty() }
-        val partnerCity = sp.getString("partner_city", "").orEmpty()
-        val partnerWeather = sp.getString("partner_weather", "").orEmpty()
-        val partnerTemp = sp.getFloat("partner_temp", 0f)
+        val status = sync.widgetCity.value?.takeIf { sync.member.value.writable && it.coupleId == pair.id }
+        val partnerCity = status?.city.orEmpty()
+        val partnerWeather = status?.weatherSummary.orEmpty()
+        val partnerTemp = status?.tempC ?: 0.0
         val partnerBattery = sp.getInt("partner_battery", 0)
 
         val days = try { ChronoUnit.DAYS.between(LocalDate.parse(loveStart), LocalDate.now()) + 1 }

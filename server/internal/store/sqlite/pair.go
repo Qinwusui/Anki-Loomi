@@ -15,10 +15,15 @@ type scope struct {
 	write    bool
 }
 
-// Expire is also run lazily on every pair lookup, so missed ticks cannot extend access.
+// Expire removes old coordinates on the maintenance tick. Reads independently enforce the TTL.
 func (d *DB) Expire(ctx context.Context) error {
-	_, e := d.db.ExecContext(ctx, expireSQL, d.now().Unix())
-	return e
+	return d.tx(ctx, func(t *sql.Tx) error {
+		now := d.now().Unix()
+		if err := exec(ctx, t, expireSQL, now); err != nil {
+			return err
+		}
+		return exec(ctx, t, "UPDATE partner_presence SET "+clearLocation+" WHERE sampled_at>0 AND sampled_at<=?", now-locationTTL)
+	})
 }
 
 const expireSQL = "UPDATE couples SET status='archived' WHERE status='cooling_off' AND cooling_until<=?"
@@ -126,6 +131,14 @@ func (d *DB) Pair(ctx context.Context, uid, action, arg string) (store.Pair, err
 				return store.Conflict
 			}
 			e = change(ctx, t, "UPDATE couples SET status='cooling_off',cooling_until=? WHERE id=?", now+86400, p.ID)
+			// Invalidate even a pending first opt-in from either device before cancellation can reactivate the pair.
+			if e == nil {
+				for _, member := range []string{p.A, p.B} {
+					if err := resetShare(ctx, t, p.ID, member, store.LocationOff, now); err != nil {
+						return err
+					}
+				}
+			}
 		case "cancel":
 			if p.Status != "cooling_off" {
 				return store.Conflict
@@ -163,7 +176,7 @@ func (d *DB) Within(ctx context.Context, uid string, write bool, fn func(store.G
 			return store.Cooling
 		}
 		s := &scope{t, uid, p.ID, now, write}
-		return fn(store.Group{Pair: p, Chat: s, Social: s, Finance: s})
+		return fn(store.Group{Pair: p, Chat: s, Social: s, Finance: s, Location: s})
 	})
 	if err != nil {
 		return err

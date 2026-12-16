@@ -75,11 +75,18 @@ data class ThemeConfig(
 /** 默认为最小共享范围。围栏中心只保存在本机。 */
 @Serializable @Immutable
 data class Privacy(
-    val location: Boolean = false, val weather: Boolean = false, val battery: Boolean = false,
+    val weather: Boolean = false, val battery: Boolean = false,
     val dnd: Boolean = false, val fence: Boolean = false, val city: String = "",
     val latitude: Double? = null, val longitude: Double? = null, val radius: Int = 200,
     val night: Long = 0, val keepAlive: Boolean = false,
-)
+    val sharing: SharingMode = SharingMode.Off,
+    val sharingKey: String = "",
+    val sharingRevision: Long = 0,
+    val pendingRevoke: Boolean = false,
+) {
+    /** 旧版本 location 布尔值不授予精确位置权限。 */
+    val location: Boolean get() = sharing != SharingMode.Off
+}
 
 interface Vault {
     val session: Flow<Session?>

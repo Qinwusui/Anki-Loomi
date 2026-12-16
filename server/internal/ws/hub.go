@@ -24,6 +24,7 @@ type Event struct {
 type Identity struct {
 	User, Device, Session string
 	Expiry                time.Time
+	LocationV2            bool // Negotiated once at the authenticated WebSocket upgrade.
 }
 type key struct{ user, device string }
 type peer struct {
@@ -121,6 +122,10 @@ func (p *peer) enqueue(e Event) {
 
 // Publish isolates delivery by both recipients determined at commit time.
 func (h *Hub) Publish(pair store.Pair, from, kind string, data any) {
+	// Never queue a coordinate snapshot. The receiver reads the latest authorized projection.
+	if kind == "presence.location" || kind == "presence.status" {
+		data = nil
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for k, set := range h.devices {
@@ -130,6 +135,40 @@ func (h *Hub) Publish(pair store.Pair, from, kind string, data any) {
 			}
 		}
 	}
+}
+
+// preparePresence discards obsolete pairs and refreshes disclosure at delivery, including after replay.
+func (h *Hub) preparePresence(ctx context.Context, who Identity, ev *Event) error {
+	return h.pairs.Within(ctx, who.User, false, func(g store.Group) error {
+		if g.Pair.ID != ev.Couple || (ev.User != g.Pair.A && ev.User != g.Pair.B) {
+			return store.Forbidden
+		}
+		if ev.Type == "location.focus" {
+			if !who.LocationV2 {
+				return store.Forbidden
+			}
+			if g.Pair.Status != "active" {
+				return store.Cooling
+			}
+			return nil
+		}
+		var row store.Row
+		var err error
+		if who.User == ev.User {
+			row, err = g.Social.OwnPresence(ctx)
+		} else {
+			row, err = g.Social.Presence(ctx, nil)
+		}
+		if err != nil {
+			return err
+		}
+		if !who.LocationV2 {
+			// Old clients replace cached partner state only for the original status event.
+			ev.Type = "presence.status"
+		}
+		ev.Data = store.ClientPresence(row, who.LocationV2)
+		return nil
+	})
 }
 func write(ctx context.Context, c *websocket.Conn, e Event) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -219,6 +258,15 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, who Identity, last i
 				writeKick(ctx, c)
 				return
 			}
+			switch ev.Type {
+			case "presence.location", "presence.status", "location.focus":
+				if err := h.preparePresence(ctx, p.Identity, &ev); err != nil {
+					if errors.Is(err, store.Forbidden) || errors.Is(err, store.Cooling) {
+						continue
+					}
+					return
+				}
+			}
 			if ev.Type == "chat.message" && ev.Couple == cid {
 				if row, ok := ev.Data.(store.Row); ok && row["seq"].(int64) <= last {
 					continue
@@ -284,6 +332,21 @@ func (h *Hub) read(ctx context.Context, c *websocket.Conn, p *peer) {
 				var err error
 				data, err = g.Social.Presence(ctx, &v)
 				return err
+			case "location.focus":
+				if !p.LocationV2 {
+					return store.Forbidden
+				}
+				// Only the two ephemeral flags may cross the pair boundary.
+				var focus struct {
+					Foreground bool `json:"foreground"`
+					Viewing    bool `json:"viewing"`
+				}
+				if json.Unmarshal(in.Data, &focus) != nil {
+					return store.Bad
+				}
+				focus.Viewing = focus.Foreground && focus.Viewing
+				data = focus
+				return nil
 			case "chat.urgent", "chat.focus", "chat.typing", "ldr.nudge", "watch.sync", "webrtc.signal":
 				data = in.Data
 				return nil

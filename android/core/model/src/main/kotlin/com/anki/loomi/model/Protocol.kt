@@ -401,6 +401,9 @@ data class PresenceInput(
 /** Presence 的不可变协议快照，时间戳采用 Unix 秒。 */
 @Immutable @Serializable
 data class Presence(
+    @SerialName("location_mode") val locationMode: String = "off",
+    @SerialName("location_revision") val locationRevision: Long = 0,
+    @SerialName("sampled_at") val sampledAt: Long = 0,
     @SerialName("user_id") val userId: String = "",
     @SerialName("couple_id") val coupleId: String = "",
     val latitude: Double? = null,

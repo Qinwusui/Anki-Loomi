@@ -2092,7 +2092,20 @@ private fun MessageGlassActionItem(
 
 /** 聊天页头部双端状态条：离我最近的城市与天气、双方的粗略/精细距离。 */
 @Composable
-private fun ChatLocationStrip(my: Presence?, partner: Presence?) {
+private fun ChatLocationStrip(mine: Presence?, other: Presence?) {
+    // 离线时也在时间边界收起旧位置，不依赖收到下一条推送。
+    val member = LocalMember.current
+    val clock by produceState(now(), mine?.sampledAt, other?.sampledAt) {
+        value = now()
+        val times = listOfNotNull(mine?.sampledAt, other?.sampledAt)
+            .flatMap { listOf(it + 120, it + 900) }.distinct().sorted()
+        for (deadline in times) {
+            if (deadline > value) delay((deadline - value) * 1000)
+            value = now()
+        }
+    }
+    val my = mine?.takeIf { member.writable }?.visibleLocation(clock)
+    val partner = other?.takeIf { member.writable }?.visibleLocation(clock)
     val p = LocalFluentPalette.current
     val shape = RoundedCornerShape(13.dp)
     Row(
@@ -2112,7 +2125,8 @@ private fun ChatLocationStrip(my: Presence?, partner: Presence?) {
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            distanceLabel(my, partner),
+            if (listOfNotNull(my, partner).any { it.locationMode != "off" && clock - it.sampledAt >= 120 })
+                "位置已过时" else distanceLabel(my, partner),
             color = p.primary,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
@@ -2131,7 +2145,7 @@ private fun ChatLocationStrip(my: Presence?, partner: Presence?) {
 }
 
 private fun locationSideLabel(prefix: String, presence: Presence?): String {
-    if (presence == null || presence.latitude == null || presence.longitude == null) return "$prefix · 未共享"
+    if (presence == null || presence.locationMode == "off") return "$prefix · 未共享"
     return "$prefix · ${cityLabel(presence)} ${weatherLabel(presence)}"
 }
 

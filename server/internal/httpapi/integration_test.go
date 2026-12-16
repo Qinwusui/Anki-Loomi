@@ -59,6 +59,11 @@ func setup(t *testing.T) *suite {
 }
 func (s *suite) request(method, path, token string, data any, status int) obj {
 	s.t.Helper()
+	return s.requestVersion(method, path, token, data, status, "")
+}
+
+func (s *suite) requestVersion(method, path, token string, data any, status int, locationVersion string) obj {
+	s.t.Helper()
 	var b bytes.Buffer
 	mime := "application/json"
 	if file, ok := data.([]byte); ok {
@@ -78,6 +83,9 @@ func (s *suite) request(method, path, token string, data any, status int) obj {
 		r.Header.Set("Authorization", "Bearer "+token)
 	}
 	r.Header.Set("Content-Type", mime)
+	if locationVersion != "" {
+		r.Header.Set("X-Loomi-Location", locationVersion)
+	}
 	resp, e := s.server.Client().Do(r)
 	check(s.t, e)
 	defer resp.Body.Close()
@@ -224,6 +232,11 @@ func TestWebSocketCatchupAckSignalAndKick(t *testing.T) {
 	check(t, wsjson.Write(ctx, ca, obj{"type": "webrtc.signal", "data": obj{"kind": "offer"}}))
 	read(cb, "webrtc.signal")
 	s.request("POST", "/couple/unbind", token(a), nil, 200)
+	for range 2 {
+		if read(cb, "presence.status").Data.(map[string]any)["location_mode"] != nil {
+			t.Fatal("legacy socket received sharing mode")
+		}
+	}
 	check(t, wsjson.Write(ctx, cb, obj{"type": "watch.sync"}))
 	if read(cb, "error").Data != "cooling_off" {
 		t.Fatal("mutation allowed")

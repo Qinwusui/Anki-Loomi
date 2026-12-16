@@ -36,6 +36,10 @@ internal fun engine(): HttpClient = HttpClient(OkHttp) {
     install(WebSockets) { pingInterval = 20.seconds }
 }
 
+/** 单独解码客户端底图凭据，避免数据类自动生成的字符串包含密钥。 */
+@Serializable
+private class BasemapCredential(val key: String)
+
 /** 统一认证和错误处理，严格限制携带 Bearer 的目标地址。 */
 class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     private val client: HttpClient = engine(), private val base: String = BASE) {
@@ -98,6 +102,7 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
                 client.request("$base/api/v1/$path") {
                     method = verb
                     bearerAuth(token)
+                    if (path == "presence" || path.startsWith("presence/")) header("X-Loomi-Location", "2")
                     if (body != null) {
                         contentType(ContentType.Application.Json)
                         setBody(body)
@@ -128,6 +133,14 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun ice(): IceConfig = call("webrtc/ice-servers")
     suspend fun weather(lat: Double, lon: Double): Weather = call("weather?latitude=$lat&longitude=$lon")
     suspend fun sources(): Sources = call("meta/sources")
+    /** 仅在地图打开时获取，不写入偏好、数据库或界面状态。 */
+    suspend fun basemapKey(): String = call<BasemapCredential>("meta/basemap").key
+    /** 只有配对和授权版本匹配时才允许发送位置。 */
+    suspend fun sharing(): LocationShare = call("location/share")
+    suspend fun changeSharing(value: LocationShare): LocationShare =
+        call("location/share", codec.encodeToString(value), HttpMethod.Put)
+    suspend fun sendFix(value: LocationFix): Presence =
+        call("location/fix", codec.encodeToString(value), HttpMethod.Put)
     suspend fun presence(value: PresenceInput): Presence = call("presence", codec.encodeToString(value), HttpMethod.Put)
     suspend fun myPresence(): Presence? = try { call<Presence>("presence/me") }
         catch (e: RequestFailure) { if (e.status == 404) null else throw e }
@@ -248,7 +261,10 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun listen(member: Membership, last: Long) {
         val session = rotation.token()
         check(session.user.id == member.uid)
-        client.webSocket(urlString = "$SOCKET?last_seq=$last", request = { bearerAuth(session.accessToken) }) {
+        client.webSocket(urlString = "$SOCKET?last_seq=$last", request = {
+            bearerAuth(session.accessToken)
+            header("X-Loomi-Location", "2")
+        }) {
             connection.value = this
             try {
                 for (frame in incoming) {

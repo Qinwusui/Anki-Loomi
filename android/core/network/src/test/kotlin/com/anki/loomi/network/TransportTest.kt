@@ -19,6 +19,19 @@ class TransportTest {
         override suspend fun deviceId(): String = "device"
     }
 
+    @Test fun basemapRequiresAuthenticatedRequestToLoomi() = runTest {
+        val engine = MockEngine { request ->
+            assertEquals(HttpMethod.Get, request.method)
+            assertEquals("$BASE/api/v1/meta/basemap", request.url.toString())
+            assertEquals("Bearer old-access", request.headers[HttpHeaders.Authorization])
+            respondOk("""{"key":"test-tile-value"}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            assertEquals("test-tile-value", api.basemapKey())
+        }
+    }
+
     @Test fun bearer401RotatesOnceAndReplaysOnlyOriginalWrite() = runTest {
         val paths = mutableListOf<String>()
         val sent = Outgoing(messageKey(), "markdown", "你好")
@@ -56,7 +69,10 @@ class TransportTest {
             assertEquals("Bearer old-access", request.headers[HttpHeaders.Authorization])
             when (request.url.encodedPath) {
                 "/api/v1/couple" -> respond("{}", HttpStatusCode.NotFound)
-                "/api/v1/presence/partner" -> respondOk("""{"user_id":"p","dnd_enabled":1,"is_charging":0,"latitude":null}""")
+                "/api/v1/presence/partner" -> {
+                    assertEquals("2", request.headers["X-Loomi-Location"])
+                    respondOk("""{"user_id":"p","dnd_enabled":1,"is_charging":0,"latitude":null}""")
+                }
                 "/api/v1/chat/messages" -> {
                     assertEquals("94", request.url.parameters["after_seq"])
                     respondOk("[]")

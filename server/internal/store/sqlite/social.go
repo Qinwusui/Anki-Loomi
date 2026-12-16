@@ -173,42 +173,31 @@ func (s *scope) Reactions(ctx context.Context, pid string, r *store.Reaction) (s
  ) SELECT r.id,post_id,parent_id,author_id,reaction_type,emoji,content,created_at,depth FROM tree JOIN plaza_reactions r ON tree.id=r.id ORDER BY path`, pid, pid)
 }
 
-// Presence strips precise coordinates before storage and event publication in privacy mode.
+// Presence only changes non-location status. Legacy REST/WS data cannot replace a consented fix.
 func (s *scope) Presence(ctx context.Context, p *store.Presence) (store.Row, error) {
-	const q = "SELECT user_id,couple_id,latitude,longitude,location_accuracy,city,fuzzy_distance_only,battery_pct,is_charging,dnd_enabled,weather_summary,temp_c,geofence_label,goodnight_at,updated_at FROM partner_presence WHERE couple_id=?"
 	if p == nil {
-		return one(list(ctx, s.t, q+" AND user_id<>?", s.cid, s.uid))
+		return s.readPresence(ctx, false)
 	}
 	if !s.write {
 		return nil, store.Forbidden
 	}
-	if p.BatteryPct < 0 || p.BatteryPct > 100 || p.Latitude != nil && (*p.Latitude < -90 || *p.Latitude > 90) || p.Longitude != nil && (*p.Longitude < -180 || *p.Longitude > 180) {
+	if p.BatteryPct < 0 || p.BatteryPct > 100 {
 		return nil, store.Bad
 	}
-	if p.FuzzyDistanceOnly {
-		p.Latitude = nil
-		p.Longitude = nil
-		p.GeofenceLabel = ""
-	}
-	if p.LocationAccuracy < 0 || p.LocationAccuracy > 1_000_000 {
-		return nil, store.Bad
-	}
-	accuracy := p.LocationAccuracy
-	if p.Latitude == nil || p.Longitude == nil {
-		accuracy = 0
-	}
-	e := exec(ctx, s.t, "INSERT OR REPLACE INTO partner_presence(user_id,couple_id,latitude,longitude,location_accuracy,city,fuzzy_distance_only,battery_pct,is_charging,dnd_enabled,weather_summary,temp_c,geofence_label,goodnight_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-		s.uid, s.cid, p.Latitude, p.Longitude, accuracy, p.City, p.FuzzyDistanceOnly, p.BatteryPct, p.IsCharging, p.DndEnabled, p.WeatherSummary, p.TempC, p.GeofenceLabel, p.GoodnightAt, s.now)
+	e := exec(ctx, s.t, `INSERT INTO partner_presence(user_id,couple_id,battery_pct,is_charging,dnd_enabled,goodnight_at,updated_at)
+		VALUES(?,?,?,?,?,?,?) ON CONFLICT(couple_id,user_id) DO UPDATE SET
+		battery_pct=excluded.battery_pct,is_charging=excluded.is_charging,dnd_enabled=excluded.dnd_enabled,
+		goodnight_at=excluded.goodnight_at,updated_at=excluded.updated_at`,
+		s.uid, s.cid, p.BatteryPct, p.IsCharging, p.DndEnabled, p.GoodnightAt, s.now)
 	if e != nil {
 		return nil, e
 	}
-	return one(list(ctx, s.t, q+" AND user_id=?", s.cid, s.uid))
+	return s.OwnPresence(ctx)
 }
 
 // OwnPresence returns the caller's stored presence for UI refresh without exposing the partner row.
 func (s *scope) OwnPresence(ctx context.Context) (store.Row, error) {
-	const q = "SELECT user_id,couple_id,latitude,longitude,location_accuracy,city,fuzzy_distance_only,battery_pct,is_charging,dnd_enabled,weather_summary,temp_c,geofence_label,goodnight_at,updated_at FROM partner_presence WHERE couple_id=? AND user_id=?"
-	return one(list(ctx, s.t, q, s.cid, s.uid))
+	return s.readPresence(ctx, true)
 }
 
 // Entries uses a closed set of projections. Locked content never leaves SQLite.

@@ -519,46 +519,48 @@ class ChatViewModel(
                 }
                 return parts.joinToString(" · ")
             }
-            safely {
-                val p = api.partner()
-                reduce { copy(partnerPresence = p, partnerStatusText = formatPresence(p)) }
-                sync.refresh()
-            }
-            safely {
-                val mine = api.myPresence()
-                reduce { copy(myPresence = mine) }
-            }
-            launch {
+            // 推送中的撤回优先于之前发出的 GET；两侧各自维护序号。
+            var mineSequence = 0L
+            var partnerSequence = 0L
+            launch(start = CoroutineStart.UNDISPATCHED) {
                 api.events.filter {
-                    it.user_id == member.uid && it.couple_id == member.pair.id && it.type == "presence.status"
+                    it.user_id == member.uid && it.couple_id == member.pair.id &&
+                        (it.type == "presence.status" || it.type == "presence.location")
                 }.collect { ev ->
                     val mine = runCatching { codec.decodeFromJsonElement<Presence>(ev.data) }.getOrNull()
-                    if (mine != null) reduce { copy(myPresence = mine) }
-                }
-            }
-            launch {
-                while (isActive) {
-                    delay(60000)
-                    safely {
-                        val partner = api.partner()
-                        val mine = api.myPresence()
-                        reduce {
-                            copy(
-                                myPresence = mine,
-                                partnerPresence = partner,
-                                partnerStatusText = formatPresence(partner),
-                            )
-                        }
+                    if (mine != null) {
+                        mineSequence++
+                        reduce { copy(myPresence = mine.visibleLocation()) }
                     }
                 }
             }
             launch {
+                while (isActive) {
+                    safely {
+                        val before = partnerSequence
+                        val partner = api.partner()
+                        if (before == partnerSequence) reduce {
+                            copy(partnerPresence = partner?.visibleLocation(), partnerStatusText = formatPresence(partner))
+                        }
+                    }
+                    safely {
+                        val before = mineSequence
+                        val mine = api.myPresence()
+                        if (before == mineSequence) reduce { copy(myPresence = mine?.visibleLocation()) }
+                    }
+                    delay(60000)
+                }
+            }
+            launch { safely { sync.refresh() } }
+            launch(start = CoroutineStart.UNDISPATCHED) {
                 api.events.filter { it.user_id != member.uid && it.couple_id == member.pair.id }.collect { ev ->
+                    if (ev.type == "location.focus") return@collect
                     reduce { copy(partnerOnline = true) }
                     when (ev.type) {
-                        "presence.status" -> {
+                        "presence.status", "presence.location" -> {
                             val p = codec.decodeFromJsonElement<Presence>(ev.data)
-                            reduce { copy(partnerPresence = p, partnerStatusText = formatPresence(p)) }
+                            partnerSequence++
+                            reduce { copy(partnerPresence = p.visibleLocation(), partnerStatusText = formatPresence(p)) }
                         }
                         "chat.typing" -> {
                             val t = runCatching { codec.decodeFromJsonElement<Typing>(ev.data) }.getOrNull()

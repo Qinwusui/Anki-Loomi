@@ -72,7 +72,8 @@ interface TimelineDao {
             val msg = codec.decodeFromString<Message>(row.payload)
             if (msg.id == msgId && msg.recalledAt == null) {
                 put(StoredMessage(owner, msg.seq, codec.encodeToString(
-                    msg.copy(recalledAt = recalledAt, contentMd = "", mediaId = null, quoteMsgId = null, cycleCard = 0)
+                    msg.copy(recalledAt = recalledAt, contentMd = "", mediaId = null, quoteMsgId = null,
+                        cycleCard = 0, attachmentsJson = null)
                 )))
                 break
             }
@@ -85,7 +86,7 @@ interface TimelineDao {
         var seq = last(owner) ?: 0
         for (message in messages) {
             // 在线卡片的 HTTP 回执可能晚于推送、已读或撤回，不能让旧回执复活消息。
-            val previous = if (message.cycleCard == 1) storedPayload(owner, message.seq)?.let {
+            val previous = if (message.cycleCard == 1 || !message.attachmentsJson.isNullOrEmpty()) storedPayload(owner, message.seq)?.let {
                 codec.decodeFromString<Message>(it)
             } else null
             if (previous?.recalledAt == null) {

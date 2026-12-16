@@ -3,6 +3,7 @@ package com.anki.loomi.chat
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -110,9 +111,11 @@ fun ChatRoute(
     var resumed by remember(vm) { mutableStateOf(false) }
     LifecycleResumeEffect(vm, hideCycleCards) {
         resumed = true
+        vm.mediaWindow(true)
         vm.accept(Intent.CycleActive(!hideCycleCards))
         onPauseOrDispose {
             resumed = false
+            vm.mediaWindow(false)
             vm.accept(Intent.CycleActive(false))
         }
     }
@@ -189,8 +192,9 @@ fun ChatScreen(
     var focusMins by rememberSaveable { mutableStateOf(25) }
     var ambience by rememberSaveable { mutableStateOf(Ambience.Rain) }
     var previewPhoto by remember { mutableStateOf<File?>(null) }
-    var previewVideo by remember { mutableStateOf<File?>(null) }
-    var pendingMedia by remember { mutableStateOf<PendingMedia?>(null) }
+    var selection by rememberSaveable(member.key, stateSaver = SelectionSaver) {
+        mutableStateOf(MediaSelection())
+    }
     var reactPickerTarget by rememberSaveable { mutableStateOf<String?>(null) }
     val tablet = LocalTablet.current
     val context = LocalContext.current
@@ -212,6 +216,20 @@ fun ChatScreen(
     }
     val latestItems by rememberUpdatedState(s.items)
     val latestSend by rememberUpdatedState(send)
+    val quotedThumbnail = remember(s.quote) { s.quote?.let { summarizeBubbleQuote(it).second } }
+    val latestQuotedThumbnail by rememberUpdatedState(quotedThumbnail)
+    // 按列表实际可见范围请求小图。列表预组合、后台准备和上传进度变化不应触发下载。
+    LaunchedEffect(listState, member.key) {
+        snapshotFlow {
+            buildSet {
+                latestQuotedThumbnail?.let { add(it) }
+                for (row in listState.layoutInfo.visibleItemsInfo) {
+                    val item = latestItems.getOrNull(row.index) as? BubbleItem ?: continue
+                    if (row.key == item.stableKey) addVisibleThumbnails(item)
+                }
+            }.toList()
+        }.collect { if (it.isNotEmpty()) latestSend(Intent.VisibleThumbnails(it)) }
+    }
     LaunchedEffect(listState) {
         snapshotFlow {
             listState.layoutInfo.visibleItemsInfo.mapNotNull { row ->
@@ -234,25 +252,35 @@ fun ChatScreen(
             consumed()
         }
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
-            when {
-                mime.startsWith("video/") -> pendingMedia = PendingMedia(uri, isVideo = true, forcedKind = "video")
-                mime.startsWith("image/") -> pendingMedia = PendingMedia(uri, isVideo = false, forcedKind = "image")
-                else -> send(Intent.Attach(uri))
-            }
+    /** 文档选择器无数量限制，超限时整批提示，避免静默丢失所选文件。 */
+    fun selectDocuments(uris: List<Uri>, inline: Boolean): Unit {
+        if (!canAct || uris.isEmpty()) return
+        if (uris.any { it.scheme != "content" || it.authority == "${context.packageName}.fileprovider" }) {
+            Toast.makeText(context, "无法读取所选文件，请重新选择", Toast.LENGTH_SHORT).show()
+            return
         }
+        val limit = if (inline) 9 - s.draftImages.size else 9
+        if (uris.size > limit) {
+            val hint = if (inline) "草稿最多 9 张图片，还可插入 ${limit.coerceAtLeast(0)} 张" else "每次最多选择 9 个附件"
+            Toast.makeText(context, hint, Toast.LENGTH_SHORT).show()
+            return
+        }
+        selection = MediaSelection(uris, inline)
     }
-    val mdImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { send(Intent.InsertImageMd(it)) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
+        selectDocuments(it, inline = false)
     }
-    var captureUri by remember { mutableStateOf<Uri?>(null) }
+    val mdImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
+        selectDocuments(it, inline = true)
+    }
+    var captureUri by rememberSaveable(member.key) { mutableStateOf<Uri?>(null) }
     val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        if (ok) captureUri?.let { pendingMedia = PendingMedia(it, isVideo = false, forcedKind = "image") }
+        if (ok && canAct) captureUri?.let { selection = MediaSelection(listOf(it), forcedKind = "image") }
+        captureUri = null
     }
     val takeVideo = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { ok ->
-        if (ok) captureUri?.let { pendingMedia = PendingMedia(it, isVideo = true, forcedKind = "video") }
+        if (ok && canAct) captureUri?.let { selection = MediaSelection(listOf(it), forcedKind = "video") }
+        captureUri = null
     }
     fun newCaptureUri(ext: String): Uri {
         val dir = File(context.cacheDir, "capture").apply { mkdirs() }
@@ -311,7 +339,9 @@ fun ChatScreen(
         }
     }
 
-    CompositionLocalProvider(LocalMediaLoader provides { id -> s.media[id] }) {
+    val media = s.media
+    val loader = remember(media) { { id: String -> media[id] } }
+    CompositionLocalProvider(LocalMediaLoader provides loader, LocalInlineProgress provides s.downloads) {
         Box(Modifier.fillMaxSize()) {
             Column(
                 Modifier.fillMaxSize().testTag("chat").padding(horizontal = 19.dp)
@@ -439,7 +469,7 @@ fun ChatScreen(
                                 onClearHighlight = { send(Intent.ClearHighlight) },
                                 onClearPendingScroll = { send(Intent.ClearPendingScroll) },
                                 onPreviewPhoto = { previewPhoto = it },
-                                onPreviewVideo = { previewVideo = it },
+                                onMediaAction = send,
                                 onDismissIme = {
                                     focusManager.clearFocus()
                                     keyboard?.hide()
@@ -465,6 +495,7 @@ fun ChatScreen(
                             quotePost = s.quotePost,
                             quoteTx = s.quoteTx,
                             draftImages = s.draftImages,
+                            preparingImages = s.preparingImages,
                             media = s.media,
                             urgent = s.urgent,
                             emojiOpen = emojiOpen,
@@ -486,7 +517,7 @@ fun ChatScreen(
                             onRetryInlineImage = { send(Intent.RetryInlineImage(it)) },
                             onCameraPhoto = { cameraPerm.launch(Manifest.permission.CAMERA) },
                             onCameraVideo = { videoCamPerm.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)) },
-                            onPickMedia = { picker.launch(arrayOf("image/*", "video/*", "audio/*")) },
+                            onPickMedia = { picker.launch(arrayOf("*/*")) },
                             onPickMdImage = { mdImagePicker.launch(arrayOf("image/*")) },
                             onPreviewPhoto = { previewPhoto = it },
                             onSendVoice = { send(Intent.Attach(it, voice = true)) },
@@ -499,20 +530,6 @@ fun ChatScreen(
                 send(Intent.Attach(uri, voice = true))
             }
         }
-    }
-    previewPhoto?.let { FullscreenImageDialog(it) { previewPhoto = null } }
-    previewVideo?.let { FullscreenVideoDialog(it) { previewVideo = null } }
-    if (canAct) pendingMedia?.let { pm ->
-        MediaSendPreviewDialog(
-            uri = pm.uri,
-            isVideo = pm.isVideo,
-            urgent = s.urgent,
-            onConfirm = {
-                send(Intent.Attach(pm.uri, forcedKind = pm.forcedKind))
-                pendingMedia = null
-            },
-            onDismiss = { pendingMedia = null },
-        )
     }
     if (canAct) {
         reactPickerTarget?.let { targetId ->
@@ -541,6 +558,7 @@ fun ChatScreen(
             quotePost = s.quotePost,
             quoteTx = s.quoteTx,
             draftImages = s.draftImages,
+            preparingImages = s.preparingImages,
             media = s.media,
             urgent = s.urgent,
             onDismiss = { fullEditorOpen = false },
@@ -559,6 +577,33 @@ fun ChatScreen(
                 fullEditorOpen = false
             },
         )
+    }
+    // 保持在全屏编辑器上方；插图确认只写入草稿，发送附件才移交上传队列。
+    if (canAct && selection.uris.isNotEmpty()) {
+        MediaSelectionDialog(
+            selection = selection,
+            urgent = s.urgent,
+            preparingImages = s.preparingImages,
+            onConfirm = { picks ->
+                if (selection.uris.isNotEmpty()) {
+                    val inline = selection.inline
+                    selection = MediaSelection()
+                    send(if (inline) Intent.InsertImages(picks) else Intent.SendAttachments(picks))
+                }
+            },
+            onDismiss = { selection = MediaSelection() },
+        )
+    }
+    previewPhoto?.let { FullscreenImageDialog(it) { previewPhoto = null } }
+    s.openedMedia?.let { request ->
+        key(request.file) {
+            val consumedMedia = { send(Intent.MediaConsumed) }
+            when (request.kind) {
+                "image" -> FullscreenImageDialog(request.file, consumedMedia)
+                "video" -> FullscreenVideoDialog(request.file, consumedMedia)
+                else -> OpenAttachment(request, consumedMedia)
+            }
+        }
     }
     if (canAct) when (sheet) {
         Sheet.Dial -> FluentSheet("通话与实时陪伴", { sheet = null }) {
@@ -728,7 +773,7 @@ private fun MessageTimeline(
     onClearHighlight: () -> Unit,
     onClearPendingScroll: () -> Unit,
     onPreviewPhoto: (File) -> Unit,
-    onPreviewVideo: (File) -> Unit,
+    onMediaAction: (Intent) -> Unit,
     onOpenDailyQuestion: (String) -> Unit,
     onOpenPlazaPost: (String) -> Unit,
     onOpenFinanceTransaction: (String) -> Unit,
@@ -879,7 +924,7 @@ private fun MessageTimeline(
                         onOpenMedia = onOpenMedia,
                         onJumpToQuote = onJumpToQuote,
                         onPreviewPhoto = onPreviewPhoto,
-                        onPreviewVideo = onPreviewVideo,
+                        onMediaAction = onMediaAction,
                         onOpenReactPicker = onOpenReactPicker,
                         onOpenDailyQuestion = onOpenDailyQuestion,
                         onOpenPlazaPost = onOpenPlazaPost,
@@ -978,6 +1023,7 @@ private fun ChatComposer(
     quotePost: QuotedPost?,
     quoteTx: QuotedTransaction?,
     draftImages: List<DraftInlineImage>,
+    preparingImages: Boolean,
     media: Map<String, File>,
     urgent: Boolean,
     emojiOpen: Boolean,
@@ -1099,7 +1145,7 @@ private fun ChatComposer(
                             LoomiImage(
                                 img.localFile,
                                 img.token,
-                                Modifier.fillMaxSize().clickable { onPreviewPhoto(img.localFile) },
+                                Modifier.fillMaxSize().testTag("md.preview.${img.token}").clickable { onPreviewPhoto(img.localFile) },
                                 ContentScale.Crop,
                             )
                             if (img.uploading) {
@@ -1119,7 +1165,7 @@ private fun ChatComposer(
                                 color = Color.White, fontSize = 9.sp,
                             )
                             Box(Modifier.align(Alignment.TopEnd).padding(2.dp).background(Color.Black.copy(.6f), CircleShape)
-                                .clickable { onRemoveInlineImage(img.token) }.padding(2.dp)) {
+                                .testTag("md.remove.${img.token}").clickable { onRemoveInlineImage(img.token) }.padding(2.dp)) {
                                 Icon(Icons.Rounded.Close, "移除插图", Modifier.size(11.dp), tint = Color.White)
                             }
                         }
@@ -1172,7 +1218,7 @@ private fun ChatComposer(
                         )
                     }
                 }
-                val anyUploading = draftImages.any { it.uploading }
+                val preparing = preparingImages || draftImages.any { it.uploading }
                 if (cycle != null && !cycle.sending) {
                     IconPill(Icons.Rounded.OpenInFull, "全屏编辑卡片附言", "chat.expand", onClick = onExpandEditor)
                 }
@@ -1180,13 +1226,13 @@ private fun ChatComposer(
                 if (cycle != null) CycleSendButton(cycle, "chat.send", onSend)
                 else FluentButton(
                     when {
-                        anyUploading -> "上传中"
+                        preparing -> "准备中"
                         urgent -> "紧急发送"
                         else -> "发送"
                     },
                     ButtonStyle.Primary,
                     modifier = Modifier.testTag("chat.send"),
-                    enabled = !anyUploading && (draft.isNotBlank() || draftImages.isNotEmpty()),
+                    enabled = !preparing && (draft.isNotBlank() || draftImages.isNotEmpty()),
                     onClick = onSend,
                 )
             }
@@ -1282,7 +1328,7 @@ private fun ChatBubbleRow(
     onOpenMedia: (String) -> Unit,
     onJumpToQuote: (String) -> Unit,
     onPreviewPhoto: (File) -> Unit,
-    onPreviewVideo: (File) -> Unit,
+    onMediaAction: (Intent) -> Unit,
     onOpenDailyQuestion: (String) -> Unit,
     onOpenPlazaPost: (String) -> Unit,
     onOpenFinanceTransaction: (String) -> Unit,
@@ -1318,7 +1364,7 @@ private fun ChatBubbleRow(
     )
 
     val topPad = if (item.compactWithPrev) 2.dp else 8.dp
-    val actionable = writable && !item.recalled && item.status != MsgStatus.Sending
+    val actionable = writable && !item.recalled && item.status != MsgStatus.Sending && item.transfer == null
 
     Box(
         Modifier.fillMaxWidth().background(highlightColor).padding(top = topPad, bottom = 2.dp),
@@ -1370,7 +1416,7 @@ private fun ChatBubbleRow(
                         Column(
                             Modifier.testTag("message." + (item.messageId.ifBlank { item.stableKey }))
                                 .clip(shape).then(fill)
-                                .clickable(enabled = actionable || item.status == MsgStatus.Failed) {
+                                .clickable(enabled = actionable || (item.status == MsgStatus.Failed && item.transfer == null)) {
                                     if (item.status == MsgStatus.Failed) onRetry(item.stableKey)
                                     else menuOpen = true
                                 }
@@ -1438,36 +1484,30 @@ private fun ChatBubbleRow(
                                     val scheme = MaterialTheme.colorScheme
                                     MaterialTheme(colorScheme = scheme.copy(onSurface = ink, onBackground = ink, onSurfaceVariant = ink)) {
                                         CompositionLocalProvider(LocalContentColor provides ink) {
-                                            LoomiMarkdown(item.contentMd, "bubble." + item.stableKey)
+                                            BubbleMarkdown(item, onMediaAction)
                                         }
                                     }
                                 }
                             }
-                            item.mediaId?.let { id ->
+                            if (item.msgType == "voice" || item.msgType == "sticker") item.mediaId?.let { id ->
                                 if (mediaFile == null) {
                                     FluentButton(
-                                        when (item.msgType) {
-                                            "image", "sticker" -> "加载图片…"
-                                            "voice" -> "加载语音…"
-                                            else -> "打开视频"
-                                        },
+                                        if (item.msgType == "voice") "加载语音…" else "加载图片…",
                                         ButtonStyle.Tonal,
                                         modifier = Modifier.testTag("media.$id"),
                                     ) { onOpenMedia(id) }
-                                } else when (item.msgType) {
-                                    "image", "sticker" -> LoomiImage(
+                                } else if (item.msgType == "voice") {
+                                    VoiceWaveformPlayer(mediaFile, ink, p.primary)
+                                } else {
+                                    LoomiImage(
                                         mediaFile, "图片",
                                         Modifier.fillMaxWidth().heightIn(max = 220.dp).clip(RoundedCornerShape(12.dp))
                                             .clickable { onPreviewPhoto(mediaFile) },
                                         ContentScale.Crop,
                                     )
-                                    "voice" -> VoiceWaveformPlayer(mediaFile, ink, p.primary)
-                                    else -> LoomiVideoThumbnail(
-                                        source = mediaFile,
-                                        modifier = Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(12.dp)),
-                                        onClick = { onPreviewVideo(mediaFile) },
-                                    )
                                 }
+                            } else {
+                                BubbleAttachments(item, ink, onMediaAction)
                             }
                         }
 
@@ -1558,12 +1598,6 @@ private fun ChatBubbleRow(
     }
 }
 
-private data class PendingMedia(
-    val uri: Uri,
-    val isVideo: Boolean,
-    val forcedKind: String? = null,
-)
-
 @Composable
 private fun FullScreenComposerDialog(
     draft: String,
@@ -1574,6 +1608,7 @@ private fun FullScreenComposerDialog(
     quotePost: QuotedPost?,
     quoteTx: QuotedTransaction?,
     draftImages: List<DraftInlineImage>,
+    preparingImages: Boolean,
     media: Map<String, File>,
     urgent: Boolean,
     onDismiss: () -> Unit,
@@ -1697,7 +1732,7 @@ private fun FullScreenComposerDialog(
                                 LoomiImage(
                                     img.localFile,
                                     img.token,
-                                    Modifier.fillMaxSize().clickable { onPreviewPhoto(img.localFile) },
+                                    Modifier.fillMaxSize().testTag("fullscreen.preview.${img.token}").clickable { onPreviewPhoto(img.localFile) },
                                     ContentScale.Crop,
                                 )
                                 if (img.uploading) {
@@ -1717,7 +1752,7 @@ private fun FullScreenComposerDialog(
                                     color = Color.White, fontSize = 9.sp,
                                 )
                                 Box(Modifier.align(Alignment.TopEnd).padding(2.dp).background(Color.Black.copy(.6f), CircleShape)
-                                    .clickable { onRemoveInlineImage(img.token) }.padding(2.dp)) {
+                                    .testTag("fullscreen.remove.${img.token}").clickable { onRemoveInlineImage(img.token) }.padding(2.dp)) {
                                     Icon(Icons.Rounded.Close, "移除插图", Modifier.size(11.dp), tint = Color.White)
                                 }
                             }
@@ -1794,19 +1829,19 @@ private fun FullScreenComposerDialog(
                     }
                 }
 
-                val anyUploading = draftImages.any { it.uploading }
+                val preparing = preparingImages || draftImages.any { it.uploading }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Muted(if (cycle != null) "日历卡片 · ${draft.length} 字" else "${draft.length} 字 · ${draftImages.size} 图", Modifier.weight(1f))
                     if (cycle != null) CycleSendButton(cycle, "fullscreen.send", onSend)
                     else FluentButton(
                         when {
-                            anyUploading -> "图片上传中…"
+                            preparing -> "准备图片中…"
                             urgent -> "紧急发送"
                             else -> "发送消息"
                         },
                         ButtonStyle.Primary,
                         modifier = Modifier.testTag("fullscreen.send"),
-                        enabled = !anyUploading && (draft.isNotBlank() || draftImages.isNotEmpty()),
+                        enabled = !preparing && (draft.isNotBlank() || draftImages.isNotEmpty()),
                         onClick = onSend,
                     )
                 }

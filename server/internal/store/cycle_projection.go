@@ -120,7 +120,8 @@ func (s CycleScope) projectDay(d CycleDay) (SharedDay, bool) {
 // record, independent of the lower bound for actual entries. Only return
 // explicitly selected ranges and never infer a second cycle after expiry.
 func (v *SharedCycle) forecast(periods []CyclePeriod, today time.Time) {
-	if len(periods) < 4 || !(slices.Contains(v.Fields, Expected) || slices.Contains(v.Fields, Ovulation) || slices.Contains(v.Fields, Fertile)) {
+	wantsForecast := slices.Contains(v.Fields, Expected) || slices.Contains(v.Fields, Ovulation) || slices.Contains(v.Fields, Fertile)
+	if len(periods) < 4 || !wantsForecast {
 		return
 	}
 	recent := periods[max(0, len(periods)-7):]

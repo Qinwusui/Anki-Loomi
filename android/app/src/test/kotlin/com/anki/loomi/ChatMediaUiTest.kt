@@ -1,0 +1,133 @@
+package com.anki.loomi
+
+import android.app.Application
+import androidx.compose.runtime.*
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import com.anki.loomi.chat.*
+import com.anki.loomi.chat.State
+import com.anki.loomi.model.ChatAttachment
+import com.anki.loomi.designsystem.*
+import com.anki.loomi.model.*
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.RobolectricTestRunner
+
+/** 本地构造独立消息和图文，无账号、无网络、不会读相册或发送真实聊天。 */
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class, qualifiers = "w390dp-h844dp")
+class ChatMediaUiTest {
+    @get:Rule val ui = createComposeRule()
+    private val member = Membership("me", Couple("pair", status = "active", partnerId = "other"))
+    private val events = mutableListOf<Intent>()
+    private val file = ChatAttachment("raw", "thumb", "file", "旅行清单.pdf", "application/pdf", 19200)
+    private var state by mutableStateOf(State())
+    private fun node(tag: String) = ui.onNodeWithTag(tag, useUnmergedTree = true)
+    private fun open() {
+        ui.setContent {
+            FluentGlassTheme {
+                CompositionLocalProvider(LocalMember provides member) {
+                    ChatScreen(state) { events.add(it) }
+                }
+            }
+        }
+    }
+
+    private fun received(type: String, meta: ChatAttachment?, text: String = ""): State {
+        val row = Message("m", "pair", "other", "client", 1, type, text,
+            mediaId = "raw".takeIf { type != "markdown" }, createdAt = now(),
+            attachmentsJson = meta?.let { codec.encodeToString(listOf(it)) })
+        return State(items = buildChatItems(listOf(row), emptyList(), "me"))
+    }
+
+    @Test fun localMarkdownIsRenderedAndNeverRequestsTheOriginalUntilSent() {
+        val uri = "file:///sample.bin"
+        val draft = MediaPick(uri, "示例.png", "image/png", "image", 100L, token = "[图片1]")
+        val task = MediaTransfer(member.key, Outgoing("job", "markdown", "文字 [图片1]"), listOf(MediaPart(draft)), 1L)
+        val pending = Pending(task.message, false, 1L, task)
+        state = State(items = buildChatItems(emptyList(), listOf(pending), "me"),
+            media = mapOf(uri to java.io.File("/sample.bin")))
+        open()
+        node("inline.local:[图片1]").assertExists()
+        node("media.upload.job").assertExists()
+        ui.runOnIdle {
+            assertTrue(events.none { it is Intent.VisibleThumbnails || it is Intent.OpenAttachment })
+        }
+    }
+
+    @Test fun filePreviewRequestsOnlyThumbAndTapOpensOriginalOnce() {
+        state = received("markdown", file, "[文件] 请升级恋屿查看附件")
+        open()
+        node("media.raw").assertIsDisplayed()
+        ui.onNodeWithText("旅行清单.pdf", useUnmergedTree = true).assertExists()
+        ui.runOnIdle {
+            assertTrue(events.any { it == Intent.VisibleThumbnails(listOf("thumb")) })
+            assertTrue(events.none { it is Intent.OpenAttachment })
+        }
+        node("media.raw").performClick()
+        ui.runOnIdle {
+            assertEquals(Intent.OpenAttachment("raw", "file", file.name, file.mime),
+                events.filterIsInstance<Intent.OpenAttachment>().single())
+            state = state.copy(downloads = mapOf("raw" to 34))
+        }
+        node("media.download.raw").assertIsDisplayed()
+        node("media.raw").assertIsNotEnabled()
+    }
+
+    @Test fun videoCoverShowsTimeAndTapRequestsPlayback() {
+        val meta = file.copy(name = "旅行.mp4", mime = "video/mp4", kind = "video", durationMs = 65000)
+        state = received("video", meta)
+        open()
+        ui.onNodeWithText("1:05", useUnmergedTree = true).assertExists()
+        node("media.raw").performClick()
+        ui.runOnIdle {
+            assertTrue(events.any { it == Intent.OpenAttachment("raw", "video", meta.name, meta.mime) })
+            assertTrue(events.none { it is Intent.VisibleThumbnails && "raw" in it.ids })
+        }
+    }
+
+    @Test fun inlineAndLegacyImagesCanBeOpenedWithoutPrefetchingTheOriginal() {
+        state = received("markdown", file.copy(kind = "image"), "说明 ![照片](loomi://media/raw)")
+        open()
+        node("inline.raw").performClick()
+        ui.runOnIdle {
+            assertTrue(events.any { it == Intent.VisibleThumbnails(listOf("thumb")) })
+            assertTrue(events.any { it == Intent.OpenAttachment("raw", "image") })
+            state = received("image", null)
+        }
+        node("media.raw").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals(2, events.filterIsInstance<Intent.OpenAttachment>().size) }
+    }
+
+    @Test fun localPreviewIsPresentedBeforeUploadAndFailedBubbleCanRetryOrCancel() {
+        val pick = MediaPick("content://demo", file.name, file.mime, file.kind, file.sizeBytes)
+        val prepared = PreparedMedia("private.bin", "", file.name, file.mime, file.kind, file.sizeBytes)
+        val task = MediaTransfer(member.key, Outgoing("job", "file"), listOf(MediaPart(pick, prepared)), 1000)
+        fun local(phase: TransferPhase): State {
+            val pending = Pending(task.message, phase == TransferPhase.Failed, 1, task.copy(phase = phase, progress = 63))
+            return State(items = buildChatItems(emptyList(), listOf(pending), "me"))
+        }
+        state = local(TransferPhase.Preparing)
+        open()
+        node("media.pending.job").assertIsDisplayed()
+        ui.waitForIdle()
+        ui.runOnIdle {
+            assertTrue(events.contains(Intent.PreviewPresented("job")))
+            state = local(TransferPhase.Uploading)
+        }
+        ui.onNodeWithText("上传中 63%", useUnmergedTree = true).assertIsDisplayed()
+        node("media.cancel.job").assertIsDisplayed()
+        ui.runOnIdle { state = local(TransferPhase.Failed) }
+        node("media.retry.job").performClick()
+        node("media.cancel.job").performClick()
+        ui.runOnIdle {
+            assertTrue(Intent.RetryUpload("job") in events)
+            assertTrue(Intent.CancelUpload("job") in events)
+        }
+    }
+}

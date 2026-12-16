@@ -27,6 +27,10 @@ func (s *scope) Posts(ctx context.Context, p *store.Post) (store.Rows, error) {
 	if len(p.MediaIDs) > 20 || p.ContentMD == "" && p.Title == "" && len(p.MediaIDs) == 0 {
 		return nil, store.Bad
 	}
+	// 内嵌图片同样经过旧资源权限校验，避免通过动态或引用卡片重新绑定聊天附件。
+	if e := s.checkInline(ctx, p.ContentMD, nil); e != nil {
+		return nil, e
+	}
 	for _, mid := range p.MediaIDs {
 		if _, e := s.Media(ctx, mid); e != nil {
 			return nil, e
@@ -83,6 +87,10 @@ func (s *scope) UpdatePost(ctx context.Context, pid string, p *store.Post) (stor
 	}
 	if len(p.MediaIDs) > 20 || p.ContentMD == "" && p.Title == "" && len(p.MediaIDs) == 0 {
 		return nil, store.Bad
+	}
+	// 内嵌图片同样经过旧资源权限校验，避免通过动态或引用卡片重新绑定聊天附件。
+	if e := s.checkInline(ctx, p.ContentMD, nil); e != nil {
+		return nil, e
 	}
 	for _, mid := range p.MediaIDs {
 		if _, e := s.Media(ctx, mid); e != nil {

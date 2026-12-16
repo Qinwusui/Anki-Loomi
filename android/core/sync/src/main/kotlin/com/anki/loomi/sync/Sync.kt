@@ -26,6 +26,9 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     private val io: CoroutineDispatcher) {
     private val current = MutableStateFlow(Membership())
     val member: StateFlow<Membership> = current.asStateFlow()
+    private val delivered = MutableSharedFlow<Message>(extraBufferCapacity = 16)
+    /** 消费实时回执和断线补拉。即使 HTTP 回包丢失也能完成对应的上传任务。 */
+    val deliveredMedia: SharedFlow<Message> = delivered.asSharedFlow()
     private val activeFocus = MutableStateFlow<List<Entry>>(emptyList())
     val focus: StateFlow<List<Entry>> = activeFocus.asStateFlow()
     private val lastBatteryAlertAt = MutableStateFlow(0L)
@@ -96,6 +99,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                                 "chat.message" -> {
                                     val row = codec.decodeFromJsonElement<Message>(event.data)
                                     dao.receive(identity.key, listOf(row))
+                                    if (row.senderId == identity.uid && !row.attachmentsJson.isNullOrBlank()) delivered.emit(row)
                                     if ((dao.last(identity.key) ?: 0) < row.seq) catchUp(identity)
                                 }
                                 "chat.recall" -> {
@@ -144,6 +148,8 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             if (rows.isEmpty()) break
             if (rows.any { it.coupleId != identity.pair.id }) break
             dao.receive(identity.key, rows)
+            rows.filter { it.senderId == identity.uid && !it.attachmentsJson.isNullOrBlank() }
+                .forEach { delivered.emit(it) }
             seq = rows.last().seq
             if (rows.size < 100) break
         }
@@ -152,13 +158,25 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     suspend fun archive(): ArchiveDao = storage.open().archive()
     /** 保存在线回执中的日历卡片占位消息。只允许当前发送者，发现序号空洞后补拉。 */
     suspend fun receiveSentCard(member: Membership, message: Message): Unit {
+        if (message.cycleCard == 1) receiveSentMedia(member, message)
+    }
+
+    /** 线上回执可能早于实时推送；按当前配对写入，缺少中间消息时补拉。 */
+    suspend fun receiveSentMedia(member: Membership, message: Message): Unit {
         if (current.value.key != member.key || !current.value.writable || message.coupleId != member.pair.id ||
-            message.senderId != member.uid || message.cycleCard != 1) return
+            message.senderId != member.uid) return
         val dao = timeline()
         dao.receive(member.key, listOf(message))
         if ((dao.last(member.key) ?: 0) < message.seq) safely { catchUp(current.value) }
     }
     suspend fun timeline(): TimelineDao = storage.open().timeline()
+    /** 只核对本账号、原配对以及相同幂等键，撤回的已送达消息也不能重发。 */
+    suspend fun mediaDelivered(member: Membership, clientId: String): Boolean =
+        timeline().findByToken(member.key, clientId).any { row ->
+            val message = codec.decodeFromString<Message>(row.payload)
+            message.clientMsgId == clientId && message.senderId == member.uid &&
+                message.coupleId == member.pair.id && (message.recalledAt != null || !message.attachmentsJson.isNullOrBlank())
+        }
     suspend fun setFocus(value: EntryInput?) { activeFocus.value = api.focus(value) }
 
     private fun saveWidgetMeta(identity: Membership) {

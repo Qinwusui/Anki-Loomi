@@ -20,7 +20,7 @@ func TestBasemapCredential(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := s.server.Client().Do(req)
 	check(t, err)
-	defer resp.Body.Close()
+	defer func() { check(t, resp.Body.Close()) }()
 	var data obj
 	check(t, json.NewDecoder(resp.Body).Decode(&data))
 	if resp.StatusCode != 200 || resp.Header.Get("Cache-Control") != "private, no-store" ||

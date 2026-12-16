@@ -89,11 +89,12 @@ type Couples interface {
 	Ping(context.Context) error
 }
 type Group struct {
-	Pair     Pair
-	Chat     Chat
-	Social   Social
-	Location Location
-	Finance  Finance
+	Attachments Attachments
+	Pair        Pair
+	Chat        Chat
+	Social      Social
+	Location    Location
+	Finance     Finance
 }
 type Message struct {
 	ClientMsgID              string `json:"client_msg_id"`

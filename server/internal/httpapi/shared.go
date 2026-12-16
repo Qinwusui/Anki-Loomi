@@ -15,6 +15,19 @@ func (a *API) shared(v *gin.RouterGroup) {
 		v.POST("/couple/"+path, route(a.couple))
 	}
 	v.POST("/media/upload", route(a.upload))
+	// 限制同时写盘和解码缩略图的请求数量，避免慢上传占用数据库连接。
+	uploads := make(chan struct{}, 8)
+	v.POST("/chat/media", route(func(c *gin.Context) (any, error) {
+		select {
+		case uploads <- struct{}{}:
+			defer func() { <-uploads }()
+			return a.uploadAttachment(c)
+		default:
+			return nil, limited
+		}
+	}))
+	v.POST("/chat/media/send", route(a.sendAttachments))
+	v.POST("/chat/media/cancel", route(a.cancelAttachments))
 	v.GET("/media/sign/:id", route(a.sign))
 	v.GET("/media/download/:id", route(a.download))
 	for _, path := range []string{"chat/messages", "plaza/posts", "plaza/posts/:id/reactions", "plaza/albums", "plaza/albums/:id/photos", "plaza/guestbook", "finance/accounts", "finance/transactions", "anniversaries", "ldr/daily", "ldr/capsules", "ldr/footprints", "ldr/wishes", "ldr/cowatch"} {

@@ -7,6 +7,6 @@ import org.koin.core.module.dsl.viewModel
 /** 注册本模块的构造器及作用域。 */
 class ChatBindings : KoinModuleProvider {
     override val bindings: Module = module {
-        viewModel { ChatViewModel(get(), get(), get(), get(), get()) }
+        viewModel { ChatViewModel(get(), get(), get(), get(), get(), get()) }
     }
 }

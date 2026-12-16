@@ -6,11 +6,68 @@ import com.anki.loomi.model.*
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
+import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 按 Go 解析顺序核对真实 multipart 字节，验证进度、文件名和首次分片序号。 */
+    @Test fun attachmentMultipartSendsMetaThumbnailThenOriginal() = runTest {
+        val attachment = ChatAttachment("media", "thumb", "file", "文档.pdf", "application/pdf", 4096)
+        val dir = kotlin.io.path.createTempDirectory().toFile()
+        val key = messageKey()
+        val source = File(dir, "local.bin").apply { writeBytes(ByteArray(4096) { 65 }) }
+        val thumb = File(dir, "small.jpg").apply { writeText("sample-thumb") }
+        val pick = PreparedMedia(source.path, thumb.path, attachment.name, attachment.mime, "file", source.length())
+        val calls = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            val path = request.url.encodedPath.removePrefix("/api/v1/")
+            calls.add(path)
+            assertEquals("Bearer old-access", request.headers[HttpHeaders.Authorization])
+            val raw = request.body.toByteArray().decodeToString()
+            when (path) {
+                "chat/media" -> {
+                    val tags = listOf("name=meta", "name=thumb", "name=file").map { raw.replace("\"", "").indexOf(it) }
+                    assertTrue(tags.first() >= 0 && tags[0] < tags[1] && tags[1] < tags[2])
+                    assertTrue(raw.contains("\"part_index\":0") && raw.contains("文档.pdf"))
+                    assertTrue(raw.contains("sample-thumb") && raw.contains("A".repeat(4096)))
+                    assertFalse(raw.contains(source.path))
+                    respondOk(codec.encodeToString(attachment))
+                }
+                "chat/media/send" -> {
+                    val json = codec.parseToJsonElement(raw).jsonObject
+                    assertEquals("media", json.getValue("media_ids").jsonArray.single().jsonPrimitive.content)
+                    assertEquals(key, json.getValue("message").jsonObject.getValue("client_msg_id").jsonPrimitive.content)
+                    respondOk(codec.encodeToString(Message(id = "id", msgType = "markdown",
+                        attachmentsJson = codec.encodeToString(listOf(attachment)))))
+                }
+                "chat/media/cancel" -> respondOk("""{"ok":true}""")
+                "media/sign/media" -> respondOk("""{"url":"/api/v1/media/download/media?signature=test","expires_at":1}""")
+                "media/download/media" -> respondOk("A".repeat(4096))
+                else -> error("unexpected request")
+            }
+        }
+        try {
+            HttpClient(engine).use { client ->
+                val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+                val progress = mutableListOf<Int>()
+                val uploaded = api.uploadAttachment(pick, "pair", key, 0, "s") { progress.add(it) }
+                assertEquals(100, progress.last())
+                val msg = api.sendAttachments("pair", Outgoing(key, "file", mediaId = uploaded.mediaId),
+                    listOf(uploaded.mediaId), "s")
+                assertEquals(listOf(attachment), msg.chatAttachments())
+                assertEquals(listOf("chat/media", "chat/media/send"), calls)
+                val target = File(dir, "received.bin")
+                api.downloadAttachment(uploaded.mediaId, target, "s") { progress.add(it) }
+                assertArrayEquals(source.readBytes(), target.readBytes())
+                assertEquals(100, progress.last())
+                api.cancelAttachments("pair", messageKey(), "s")
+                assertEquals("chat/media/cancel", calls.last())
+            }
+        } finally { dir.deleteRecursively() }
+    }
+
     private val initial = Session(User("u"), "s", "old-access", "old-refresh", Long.MAX_VALUE)
     private val storage = object : Vault {
         override val session = MutableStateFlow<Session?>(initial)

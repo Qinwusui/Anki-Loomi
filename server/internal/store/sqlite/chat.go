@@ -9,7 +9,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const messages = "SELECT id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,media_id,quote_msg_id,recalled_at,read_at,created_at,quote_question_id,quote_question_title,quote_question_answers_json,quote_post_id,quote_post_author_id,quote_post_title,quote_post_excerpt,quote_post_media_id,quote_tx_id,quote_tx_type,quote_tx_category,quote_tx_amount_cents,quote_tx_currency,quote_tx_account_name,quote_tx_to_account_name,quote_tx_operator_id,quote_tx_note,quote_tx_occurred_at,quote_tx_receipt_media_id,EXISTS(SELECT 1 FROM cycle_chat_cards WHERE message_id=messages.id) AS cycle_card FROM messages WHERE couple_id=?"
+const messages = "SELECT id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,media_id,quote_msg_id,recalled_at,read_at,created_at,quote_question_id,quote_question_title,quote_question_answers_json,quote_post_id,quote_post_author_id,quote_post_title,quote_post_excerpt,quote_post_media_id,quote_tx_id,quote_tx_type,quote_tx_category,quote_tx_amount_cents,quote_tx_currency,quote_tx_account_name,quote_tx_to_account_name,quote_tx_operator_id,quote_tx_note,quote_tx_occurred_at,quote_tx_receipt_media_id,attachments_json,EXISTS(SELECT 1 FROM cycle_chat_cards WHERE message_id=messages.id) AS cycle_card FROM messages WHERE couple_id=?"
 
 // History returns a bounded page. Clients continue from the last sequence.
 func (s *scope) History(ctx context.Context, after int64) (store.Rows, error) {
@@ -18,16 +18,21 @@ func (s *scope) History(ctx context.Context, after int64) (store.Rows, error) {
 
 // Send binds retries to the original author and never broadcasts a duplicate.
 func (s *scope) Send(ctx context.Context, m store.Message) (store.Row, bool, error) {
+	return s.send(ctx, m, "")
+}
+
+// send 复用引用快照和序号分配，attachments 仅接受当前事务根据暂存记录生成的 JSON。
+func (s *scope) send(ctx context.Context, m store.Message, attachments string) (store.Row, bool, error) {
 	if !s.write {
 		return nil, false, store.Forbidden
 	}
-	key, e := uuid.Parse(m.ClientMsgID)
-	if e != nil || key.Version() != 7 || key.Variant() != uuid.RFC4122 || key.String() != m.ClientMsgID {
+	if !validClient(m.ClientMsgID) {
 		return nil, false, store.Bad
 	}
 	old, e := one(list(ctx, s.t, messages+" AND client_msg_id=?", s.cid, m.ClientMsgID))
 	if e == nil {
-		if old["sender_id"] != s.uid || old["cycle_card"] == int64(1) {
+		original, _ := old["attachments_json"].(string)
+		if old["sender_id"] != s.uid || old["cycle_card"] == int64(1) || original != attachments {
 			return nil, false, store.Conflict
 		}
 		return old, false, nil
@@ -55,8 +60,13 @@ func (s *scope) Send(ctx context.Context, m store.Message) (store.Row, bool, err
 	default:
 		return nil, false, store.Bad
 	}
-	if m.MediaID != "" {
+	if m.MediaID != "" && attachments == "" {
 		if _, e = s.Media(ctx, m.MediaID); e != nil {
+			return nil, false, e
+		}
+	}
+	if attachments == "" || (m.MsgType != "markdown" && m.MsgType != "quote") {
+		if e = s.checkInline(ctx, m.ContentMD, nil); e != nil {
 			return nil, false, e
 		}
 	}
@@ -97,14 +107,14 @@ func (s *scope) Send(ctx context.Context, m store.Message) (store.Row, bool, err
 		}
 	}
 	mid := id()
-	e = exec(ctx, s.t, `INSERT INTO messages(id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,media_id,quote_msg_id,recalled_at,read_at,created_at,quote_question_id,quote_question_title,quote_question_answers_json,quote_post_id,quote_post_author_id,quote_post_title,quote_post_excerpt,quote_post_media_id,quote_tx_id,quote_tx_type,quote_tx_category,quote_tx_amount_cents,quote_tx_currency,quote_tx_account_name,quote_tx_to_account_name,quote_tx_operator_id,quote_tx_note,quote_tx_occurred_at,quote_tx_receipt_media_id)
- SELECT ?,?,?,?,coalesce(max(seq),0)+1,?,?,nullif(?,''),nullif(?,''),NULL,NULL,?,nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),?,nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),?,nullif(?,'') FROM messages WHERE couple_id=?`,
+	e = exec(ctx, s.t, `INSERT INTO messages(id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,media_id,quote_msg_id,recalled_at,read_at,created_at,quote_question_id,quote_question_title,quote_question_answers_json,quote_post_id,quote_post_author_id,quote_post_title,quote_post_excerpt,quote_post_media_id,quote_tx_id,quote_tx_type,quote_tx_category,quote_tx_amount_cents,quote_tx_currency,quote_tx_account_name,quote_tx_to_account_name,quote_tx_operator_id,quote_tx_note,quote_tx_occurred_at,quote_tx_receipt_media_id,attachments_json)
+ SELECT ?,?,?,?,coalesce(max(seq),0)+1,?,?,nullif(?,''),nullif(?,''),NULL,NULL,?,nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),?,nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),nullif(?,''),?,nullif(?,''),nullif(?,'') FROM messages WHERE couple_id=?`,
 		mid, s.cid, s.uid, m.ClientMsgID, m.MsgType, m.ContentMD, m.MediaID, m.QuoteMsgID, s.now,
 		m.QuoteQuestionID, questionTitle, questionAnswers,
 		m.QuotePostID, postSnap.AuthorID, postSnap.Title, postSnap.Excerpt, postSnap.MediaID,
 		m.QuoteTxID, txSnap.Type, txSnap.Category, txSnap.AmountCents, txSnap.Currency,
 		txSnap.AccountName, txSnap.ToAccountName, txSnap.OperatorID, txSnap.Note, txSnap.OccurredAt,
-		txSnap.ReceiptMediaID, s.cid)
+		txSnap.ReceiptMediaID, attachments, s.cid)
 	if e != nil {
 		return nil, false, e
 	}
@@ -159,7 +169,7 @@ func (s *scope) Recall(ctx context.Context, mid string) error {
 	if !s.write {
 		return store.Forbidden
 	}
-	return change(ctx, s.t, "UPDATE messages SET recalled_at=?,content_md='',media_id=NULL,quote_msg_id=NULL,quote_question_id=NULL,quote_question_title=NULL,quote_question_answers_json=NULL,quote_post_id=NULL,quote_post_author_id=NULL,quote_post_title=NULL,quote_post_excerpt=NULL,quote_post_media_id=NULL,quote_tx_id=NULL,quote_tx_type=NULL,quote_tx_category=NULL,quote_tx_amount_cents=NULL,quote_tx_currency=NULL,quote_tx_account_name=NULL,quote_tx_to_account_name=NULL,quote_tx_operator_id=NULL,quote_tx_note=NULL,quote_tx_occurred_at=NULL,quote_tx_receipt_media_id=NULL WHERE couple_id=? AND sender_id=? AND id=? AND recalled_at IS NULL", s.now, s.cid, s.uid, mid)
+	return change(ctx, s.t, "UPDATE messages SET recalled_at=?,content_md='',media_id=NULL,attachments_json=NULL,quote_msg_id=NULL,quote_question_id=NULL,quote_question_title=NULL,quote_question_answers_json=NULL,quote_post_id=NULL,quote_post_author_id=NULL,quote_post_title=NULL,quote_post_excerpt=NULL,quote_post_media_id=NULL,quote_tx_id=NULL,quote_tx_type=NULL,quote_tx_category=NULL,quote_tx_amount_cents=NULL,quote_tx_currency=NULL,quote_tx_account_name=NULL,quote_tx_to_account_name=NULL,quote_tx_operator_id=NULL,quote_tx_note=NULL,quote_tx_occurred_at=NULL,quote_tx_receipt_media_id=NULL WHERE couple_id=? AND sender_id=? AND id=? AND recalled_at IS NULL", s.now, s.cid, s.uid, mid)
 }
 func (s *scope) Read(ctx context.Context, seq int64) error {
 	if !s.write {
@@ -167,9 +177,15 @@ func (s *scope) Read(ctx context.Context, seq int64) error {
 	}
 	return exec(ctx, s.t, "UPDATE messages SET read_at=? WHERE couple_id=? AND sender_id<>? AND seq<=? AND read_at IS NULL", s.now, s.cid, s.uid, seq)
 }
+
+// Media 限制旧式绑定场景，附件不得被再次设为语音、相册、账本或其他资源。
 func (s *scope) Media(ctx context.Context, mid string) (store.Media, error) {
+	return s.lookupAsset(ctx, mid, legacyMediaOnly)
+}
+
+func (s *scope) lookupAsset(ctx context.Context, mid, condition string) (store.Media, error) {
 	var m store.Media
-	e := s.t.QueryRowContext(ctx, "SELECT id,mime_type,size_bytes,storage_path,duration_sec FROM media_assets WHERE id=? AND couple_id=?", mid, s.cid).Scan(&m.ID, &m.MimeType, &m.SizeBytes, &m.StoragePath, &m.DurationSec)
+	e := s.t.QueryRowContext(ctx, "SELECT id,mime_type,size_bytes,storage_path,duration_sec FROM media_assets WHERE id=? AND couple_id=?"+condition, mid, s.cid).Scan(&m.ID, &m.MimeType, &m.SizeBytes, &m.StoragePath, &m.DurationSec)
 	if errors.Is(e, sql.ErrNoRows) {
 		e = store.Missing
 	}

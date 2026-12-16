@@ -108,7 +108,7 @@ func (a *API) asset(c *gin.Context) (store.Media, string, error) {
 	e := a.Pairs.Within(ctx, user(c).ID, false, func(g store.Group) error {
 		cid = g.Pair.ID
 		var err error
-		m, err = g.Chat.Media(ctx, c.Param("id"))
+		m, err = g.Attachments.Download(ctx, c.Param("id"))
 		return err
 	})
 	return m, cid, e
@@ -136,6 +136,13 @@ func (a *API) download(c *gin.Context) (any, error) {
 		return nil, store.Missing
 	}
 	defer f.Close()
+	// 仅对已鉴权并验签的下载放宽写超时，给慢速连接留出完整传输时间。
+	if e = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(190 * time.Second)); e != nil && !errors.Is(e, http.ErrNotSupported) {
+		return nil, e
+	}
+	if m.MimeType == "application/octet-stream" {
+		c.Header("Content-Disposition", "attachment")
+	}
 	c.Header("Content-Type", m.MimeType)
 	http.ServeContent(c.Writer, c.Request, m.ID, time.Time{}, f)
 	return nil, nil

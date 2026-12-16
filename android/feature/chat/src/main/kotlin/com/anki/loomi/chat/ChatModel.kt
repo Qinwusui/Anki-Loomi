@@ -2,12 +2,7 @@ package com.anki.loomi.chat
 
 import android.app.Application
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Matrix
-import android.media.ExifInterface
 import android.net.Uri
-import com.anki.loomi.designsystem.isAnimatedImageFile
 import androidx.compose.runtime.Immutable
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
@@ -15,6 +10,8 @@ import com.anki.loomi.sync.*
 import com.anki.loomi.webrtc.Calls
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.decodeFromJsonElement
 import java.io.File
@@ -23,7 +20,14 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-data class Pending(val value: Outgoing, val failed: Boolean, val queuedAtSec: Long = now())
+/** 合并所有待发气泡，毫秒时间保留同秒内多选与文字的顺序。 */
+data class Pending(
+    val value: Outgoing,
+    val failed: Boolean,
+    val queuedAtSec: Long = now(),
+    val transfer: MediaTransfer? = null,
+    val queuedAtMs: Long = queuedAtSec * 1000L,
+)
 
 enum class MsgStatus { Sending, Failed, Sent, Read }
 
@@ -57,6 +61,10 @@ data class BubbleItem(
     val createdAt: Long,
     /** 只由服务端信封标志确定，不从文字推断。 */
     val isCycleCard: Boolean = false,
+    /** 服务端确认的原件与缩略图配对，撤回后为空。 */
+    val attachments: List<ChatAttachment> = emptyList(),
+    /** 本地待发任务，收到相同 clientMsgId 后移除。 */
+    val transfer: MediaTransfer? = null,
 ) : ChatListItem {
     override val contentType: String
         get() = when {
@@ -66,6 +74,7 @@ data class BubbleItem(
             msgType == "image" -> "image"
             msgType == "voice" -> "voice"
             msgType == "video" -> "video"
+            msgType == "file" -> "file"
             else -> "text"
         }
 }
@@ -96,8 +105,10 @@ data class DraftInlineImage(
     val token: String,
     val localFile: File,
     val mediaId: String? = null,
-    val uploading: Boolean = true,
+    val uploading: Boolean = false,
     val failed: Boolean = false,
+    /** 仅记录私有副本与原图选项，不持久化系统选择器的临时授权。 */
+    val pick: MediaPick? = null,
 )
 
 @Immutable
@@ -148,6 +159,12 @@ data class State(
     val cycleCards: Map<String, CycleCard> = emptyMap(),
     /** 正在按可见消息 ID 请求投影。 */
     val cycleLoading: Boolean = false,
+    /** 原件下载进度按媒体 ID 去重。 */
+    val downloads: Map<String, Int> = emptyMap(),
+    /** 消费后立即清空，避免重组时重复打开。 */
+    val openedMedia: OpenedMedia? = null,
+    /** 插入的图片尚未全部复制到当前会话的草稿目录。 */
+    val preparingImages: Boolean = false,
 )
 
 sealed interface Intent {
@@ -172,6 +189,22 @@ sealed interface Intent {
     data class Recall(val messageId: String) : Intent
     data class Attach(val uri: Uri, val voice: Boolean = false, val forcedKind: String? = null) : Intent
     data class InsertImageMd(val uri: Uri) : Intent
+    /** 每个选取项都是独立的待发消息。 */
+    data class SendAttachments(val picks: List<MediaPick>) : Intent
+    /** 图片只进入本地草稿，点击发送后才上传。 */
+    data class InsertImages(val picks: List<MediaPick>) : Intent
+    /** 取消整个气泡中的上传。 */
+    data class CancelUpload(val id: String) : Intent
+    /** 仅显式重试失败任务。 */
+    data class RetryUpload(val id: String) : Intent
+    /** 请求原件并在完成时自动打开。 */
+    data class OpenAttachment(val id: String, val kind: String, val name: String = "", val mime: String = "") : Intent
+    /** 界面已接收本次打开请求。 */
+    data object MediaConsumed : Intent
+    /** 可见区域的预览 ID，旧消息的原件 ID 只允许查缓存。 */
+    data class VisibleThumbnails(val ids: List<String>) : Intent
+    /** 完整本地预览已进入聊天列表的绘制流程。 */
+    data class PreviewPresented(val id: String) : Intent
     data class RemoveInlineImage(val token: String) : Intent
     data class RetryInlineImage(val token: String) : Intent
     data class Open(val id: String) : Intent
@@ -206,13 +239,18 @@ const val NUDGE_SENTINEL: String = "[[loomi:nudge]]"
 
 private val QUOTE_MD_IMG_REGEX = Regex("!\\[[^\\]]*]\\(loomi://media/([a-zA-Z0-9_-]+)\\)")
 private val QUOTE_RAW_URI_REGEX = Regex("loomi://media/[a-zA-Z0-9_-]+")
+/** 历史内嵌链接中可能出现的媒体 ID，由列表和下载入口统一解析。 */
+internal val mdMediaRegex = Regex("loomi://media/([a-zA-Z0-9_-]+)")
 
 /** 净化引用预览文本（绝不暴露 loomi:// 链接），并提取首张缩略图 mediaId。 */
 internal fun summarizeQuote(msg: Message?): Pair<String, String?> {
     if (msg == null || msg.recalledAt != null) return "引用消息" to null
     if (msg.cycleCard == 1) return CYCLE_PLACEHOLDER to null
     val firstInlineId = QUOTE_MD_IMG_REGEX.find(msg.contentMd)?.groupValues?.getOrNull(1)
-    val thumbId = msg.mediaId?.takeIf { msg.msgType == "image" || msg.msgType == "sticker" } ?: firstInlineId
+    val attachments = msg.chatAttachments()
+    val file = attachments.singleOrNull { it.kind == "file" }
+    if (file != null) return "[文件] ${file.name}".take(45) to file.thumbId.ifBlank { null }
+    val thumbId = attachments.previewId(msg.mediaId?.takeIf { msg.msgType in listOf("image", "sticker", "video") } ?: firstInlineId)
     val cleaned = msg.contentMd
         .replace(QUOTE_MD_IMG_REGEX, "[图片]")
         .replace(QUOTE_RAW_URI_REGEX, "")
@@ -233,7 +271,9 @@ fun summarizeBubbleQuote(item: BubbleItem): Pair<String, String?> {
     if (item.recalled) return "引用消息" to null
     if (item.isCycleCard) return CYCLE_PLACEHOLDER to null
     val firstInlineId = QUOTE_MD_IMG_REGEX.find(item.contentMd)?.groupValues?.getOrNull(1)
-    val thumbId = item.mediaId?.takeIf { item.msgType == "image" || item.msgType == "sticker" } ?: firstInlineId
+    val file = item.attachments.singleOrNull { it.kind == "file" }
+    if (file != null) return "[文件] ${file.name}".take(28) to file.thumbId.ifBlank { null }
+    val thumbId = item.attachments.previewId(item.mediaId?.takeIf { item.msgType in listOf("image", "sticker", "video") } ?: firstInlineId)
     val cleaned = item.contentMd
         .replace(QUOTE_MD_IMG_REGEX, "[图片]")
         .replace(QUOTE_RAW_URI_REGEX, "")
@@ -318,7 +358,7 @@ internal fun previewDraftMarkdown(text: String, blocks: List<DraftInlineImage>):
 }
 
 @Serializable
-private data class PersistedImg(val token: String, val path: String, val mediaId: String? = null)
+private data class PersistedImg(val token: String, val path: String, val mediaId: String? = null, val pick: MediaPick? = null)
 
 @Serializable
 private data class PersistedDraft(val text: String = "", val images: List<PersistedImg> = emptyList())
@@ -392,6 +432,7 @@ fun buildChatItems(
                 compactWithPrev = false,
                 stickerOnly = sticker,
                 createdAt = p.queuedAtSec,
+                transfer = p.transfer,
             )
         )
     }
@@ -426,7 +467,10 @@ fun buildChatItems(
             }
             return@forEach
         }
-        if (query.isNotBlank() && (m.recalledAt != null || !m.contentMd.contains(query, ignoreCase = true))) return@forEach
+        val attachments = if (m.recalledAt == null) m.chatAttachments() else emptyList()
+        // 旧客户端收到的是兼容文案，新客户端用真实文件元信息还原气泡。
+        val file = attachments.singleOrNull { it.kind == "file" }
+        if (query.isNotBlank() && (m.recalledAt != null || !(file?.name ?: m.contentMd).contains(query, ignoreCase = true))) return@forEach
         val zdt = Instant.ofEpochSecond(m.createdAt).atZone(zone)
         val qMsg = m.quoteMsgId?.let { byId[it] }
         val (qPreview, qMediaId) = if (m.quoteMsgId != null) summarizeQuote(qMsg) else (null to null)
@@ -447,10 +491,11 @@ fun buildChatItems(
                 seq = m.seq,
                 mine = m.senderId == myUid,
                 status = status,
-                msgType = m.msgType,
-                contentMd = m.cycleCaption(),
+                msgType = file?.kind ?: m.msgType,
+                contentMd = if (file == null) m.cycleCaption() else "",
+                attachments = attachments,
                 isCycleCard = m.cycleCard == 1 && m.recalledAt == null,
-                mediaId = m.mediaId,
+                mediaId = file?.mediaId ?: m.mediaId,
                 quoteMsgId = m.quoteMsgId,
                 quotePreview = qPreview,
                 quoteMediaId = qMediaId,
@@ -488,11 +533,20 @@ fun buildChatItems(
         result.add(item)
         val currDate = dateOf(curr)
         if (older == null || dateOf(older) != currDate) {
-            result.add(DateDividerItem(stableKey = "date_$currDate", label = currDate))
+            // 跨日保留的失败任务位于最新消息之前，同一天可能形成两个分组。
+            result.add(DateDividerItem(stableKey = "date_${currDate}_${curr.stableKey}", label = currDate))
         }
     }
     return result
 }
+
+/** 在 IO 调度器解析消息，保留全部历史缩略图 ID 以支持搜索结果中的引用。 */
+private data class ChatPage(
+    val messages: List<Message>,
+    val items: List<ChatListItem>,
+    val hasMore: Boolean,
+    val thumbnails: Set<String>,
+)
 
 /** Chat 的单向状态入口。输入框草稿与消息流解耦，避免打字时触发全列表重组。 */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -502,18 +556,22 @@ class ChatViewModel(
     private val calls: Calls,
     private val context: Application,
     private val io: CoroutineDispatcher,
+    private val transfers: MediaTransfers,
 ) : ScreenModel<State, Intent>(State()) {
     private val member = sync.member.value
     private val cache = File(context.cacheDir, "session-media/" + member.uid + "/" + member.pair.id)
     private val prefetching = java.util.Collections.synchronizedSet(mutableSetOf<String>())
-    private val mdMediaRegex = Regex("loomi://media/([a-zA-Z0-9_-]+)")
+    private val thumbnailSlots = Semaphore(3)
+    private var thumbnailIds: Set<String> = emptySet()
+    private var pendingUris: Set<String> = emptySet()
+    private val opened = ArrayDeque<Pair<String, OpenedMedia>>()
     private val decodedCache = HashMap<Long, Pair<String, Message>>()
     private val pageLimit = MutableStateFlow(60)
     private val searchQuery = MutableStateFlow("")
     private var maxKnownSeq: Long = -1L
     private var nextInlineImgNo: Int = 1
-    /** 从选取图片到生成草稿块之间，卡片不能抢占先前的图片操作。 */
-    private var preparingImages: Int = 0
+    private val draftDirectory = File(context.filesDir, "chat-drafts/${member.key}")
+    private var draftCopy: Job? = null
     private var lastTypingSentAtMs: Long = 0L
     private var typingActiveSent: Boolean = false
     private var typingIdleJob: Job? = null
@@ -672,7 +730,9 @@ class ChatViewModel(
             val pendingFlow = timeline.pending(member.key)
             val countFlow = timeline.messageCount(member.key)
 
-            combine(messagesFlow, pendingFlow, countFlow, searchQuery) { rows, outbox, totalCount, q ->
+            val tasks = transfers.tasks.map { list -> list.filter { it.owner == member.key } }
+            val structural = tasks.map { list -> list.map { it.copy(progress = 0) } }.distinctUntilChanged()
+            combine(messagesFlow, pendingFlow, countFlow, searchQuery, structural) { rows, outbox, totalCount, q, jobs ->
                 withContext(io) {
                     val zone = ZoneId.systemDefault()
                     val today = LocalDate.now(zone)
@@ -681,12 +741,16 @@ class ChatViewModel(
                         if (cached != null && cached.first == row.payload) cached.second
                         else codec.decodeFromString<Message>(row.payload).also { decodedCache[row.seq] = row.payload to it }
                     }
-                    val pend = outbox.map { Pending(codec.decodeFromString(it.payload), it.failed, it.queued / 1000L) }
+                    val ordinary = outbox.map { Pending(codec.decodeFromString(it.payload), it.failed, it.queued / 1000L, queuedAtMs = it.queued) }
+                    val pend = mergePending(member.key, ordinary, jobs)
                     val items = buildChatItems(decoded, pend, member.uid, q, zone, today)
-                    Triple(decoded, items, totalCount > decoded.size)
+                    val thumbnails = decoded.asSequence().flatMap { it.chatAttachments() }
+                        .map { it.thumbId }.filter { it.isNotBlank() }.toSet()
+                    ChatPage(decoded, items, totalCount > decoded.size, thumbnails)
                 }
-            }.collect { (decoded, items, hasMore) ->
+            }.onEach { (decoded, items, _, thumbnails) ->
                 cycles.reconcile(items)
+                thumbnailIds = thumbnails
                 val newestSeq = decoded.firstOrNull()?.seq ?: 0L
                 val prevMax = maxKnownSeq
                 if (prevMax < 0L) {
@@ -700,8 +764,13 @@ class ChatViewModel(
                         accept(Intent.MarkRead)
                     }
                 }
-                reduce { copy(items = items, hasMore = hasMore) }
                 prefetchMedia(decoded)
+            }.combine(tasks) { page, jobs ->
+                page.items.withProgress(jobs) to page.hasMore
+            }.collect { (items, hasMore) ->
+                val previews = pendingPreviews(items)
+                reduce { copy(items = items, hasMore = hasMore, media = media - pendingUris + previews) }
+                pendingUris = previews.keys
             }
         }
 
@@ -747,16 +816,11 @@ class ChatViewModel(
     }
 
     private fun prefetchMedia(list: List<Message>) {
-        val byId = list.associateBy { it.id }
         val ids = buildSet {
             list.take(30).forEach { msg ->
                 if (msg.recalledAt == null) {
                     val mid = msg.mediaId
-                    if (!mid.isNullOrBlank() && msg.msgType in listOf("image", "sticker", "voice")) add(mid)
-                    mdMediaRegex.findAll(msg.contentMd).forEach { add(it.groupValues[1]) }
-                    msg.quoteMsgId?.let { qid ->
-                        summarizeQuote(byId[qid]).second?.let(::add)
-                    }
+                    if (!mid.isNullOrBlank() && msg.msgType in listOf("sticker", "voice")) add(mid)
                     msg.quotePostMediaId?.takeIf { it.isNotBlank() }?.let(::add)
                     msg.quoteTxReceiptMediaId?.takeIf { it.isNotBlank() }?.let(::add)
                 }
@@ -790,6 +854,66 @@ class ChatViewModel(
         }
     }
 
+    /** 下载时绑定当前登录会话，并防止切换配对后继续显示前一对的文件。 */
+    private suspend fun currentSession(): String? {
+        val session = api.sessions.first() ?: return null
+        val active = sync.member.value
+        return session.sessionId.takeIf { session.user.id == member.uid && active.key == member.key && active.paired }
+    }
+
+    /** 服务端声明过的可见缩略图才联网。无预览的媒体与旧消息仅查询已有缓存。 */
+    private fun showThumbnails(ids: List<String>) {
+        for (id in ids.distinct()) {
+            if (!attachmentId.matches(id) || id in state.value.media || !prefetching.add(id)) continue
+            perform {
+                try {
+                    safely {
+                        val file = thumbnailSlots.withPermit {
+                            val session = if (id in thumbnailIds) currentSession() else null
+                            withContext(io) {
+                                cachedAttachment(cache, id, if (session == null) null else { tmp ->
+                                    api.downloadAttachment(id, tmp, session) {}
+                                })
+                            }
+                        }
+                        if (file != null && sync.member.value.key == member.key) {
+                            reduce { copy(media = media + (id to file)) }
+                        }
+                    }
+                } finally {
+                    prefetching.remove(id)
+                }
+            }
+        }
+    }
+
+    /** 点击才下载原件。按 ID 去重，同时完成的多次点击按完成顺序逐个交给界面。 */
+    private fun openAttachment(request: Intent.OpenAttachment) {
+        val id = request.id
+        val s = state.value
+        if (!attachmentId.matches(id) || id in s.downloads || opened.any { it.first == id }) return
+        if (!s.items.containsAttachment(id)) return
+        reduce { copy(downloads = downloads + (id to 0)) }
+        perform {
+            try {
+                val session = currentSession() ?: return@perform
+                val file = withContext(io) {
+                    cachedAttachment(cache, id) { tmp ->
+                        api.downloadAttachment(id, tmp, session) { progress ->
+                            reduce { copy(downloads = downloads + (id to progress.coerceIn(0, 100))) }
+                        }
+                    }
+                } ?: return@perform
+                if (session != currentSession() || !state.value.items.containsAttachment(id)) return@perform
+                opened.addLast(id to OpenedMedia(file, request.kind, request.name, request.mime))
+                reduce { copy(media = media + (id to file), openedMedia = opened.first().second) }
+            } finally {
+                reduce { copy(downloads = downloads - id) }
+            }
+        }
+    }
+
+    /** 语音消息保留原有的录音采集和临时文件流程。 */
     private suspend fun copyUriToTemp(uri: Uri): File = withContext(io) {
         val target = File.createTempFile("upload", ".bin", context.cacheDir)
         try {
@@ -807,68 +931,17 @@ class ChatViewModel(
                     }
                 }
             }
+            require(target.length() > 0L)
             target
         } catch (e: Exception) { target.delete(); throw e }
     }
 
-    private suspend fun prepareChatImage(uri: Uri): File = withContext(io) {
-        val raw = copyUriToTemp(uri)
-        val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
-        if (mime == "image/gif" || isAnimatedImageFile(raw) || (raw.length() in 1..409_600L && mime != "image/heic" && mime != "image/heif")) {
-            return@withContext raw
-        }
-        try {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(raw.absolutePath, bounds)
-            val w = bounds.outWidth
-            val h = bounds.outHeight
-            if (w <= 0 || h <= 0) return@withContext raw
-            var sample = 1
-            while (w / sample > 2048 || h / sample > 2048) sample *= 2
-            val decoded = BitmapFactory.decodeFile(raw.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
-                ?: return@withContext raw
-            val orientation = runCatching {
-                ExifInterface(raw.absolutePath).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-            val matrix = Matrix().apply {
-                when (orientation) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> postRotate(90f)
-                    ExifInterface.ORIENTATION_ROTATE_180 -> postRotate(180f)
-                    ExifInterface.ORIENTATION_ROTATE_270 -> postRotate(270f)
-                }
-                val maxDim = maxOf(decoded.width, decoded.height)
-                if (maxDim > 2048) {
-                    val scale = 2048f / maxDim.toFloat()
-                    postScale(scale, scale)
-                }
-            }
-            val bmp = if (matrix.isIdentity) decoded else {
-                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true).also {
-                    if (it !== decoded) decoded.recycle()
-                }
-            }
-            val out = File.createTempFile("chat_opt", ".jpg", context.cacheDir)
-            out.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 86, it) }
-            bmp.recycle()
-            raw.delete()
-            out
-        } catch (_: Throwable) {
-            raw
-        }
-    }
-
-    private suspend fun attach(uri: Uri, voice: Boolean, forcedKind: String? = null) {
-        val isImage = forcedKind == "image" || (!voice && forcedKind == null && context.contentResolver.getType(uri).orEmpty().lowercase().startsWith("image/"))
-        val file = if (isImage) prepareChatImage(uri) else copyUriToTemp(uri)
+    /** 录音沿用语音上传和播放协议。文件选择器中的音频由独立附件队列处理。 */
+    private suspend fun attachVoice(uri: Uri) {
+        val file = copyUriToTemp(uri)
         try {
             val media = api.upload(file)
-            val kind = when {
-                forcedKind != null -> forcedKind
-                voice -> "voice"
-                media.mimeType.startsWith("image") -> "image"
-                media.mimeType.startsWith("video") -> "video"
-                else -> "voice"
-            }
+            val kind = "voice"
             val cached = withContext(io) {
                 cache.mkdirs()
                 File(cache, "${media.id}.bin").also { dst -> file.copyTo(dst, overwrite = true) }
@@ -886,34 +959,75 @@ class ChatViewModel(
         } finally { file.delete() }
     }
 
-    private fun uploadInlineImage(item: DraftInlineImage) {
-        perform {
+    /** 在主线程同步移交给应用级队列，离开聊天页不取消任务。 */
+    private fun sendAttachments(picks: List<MediaPick>) {
+        val jobs = standaloneTransfers(member.key, picks, System.currentTimeMillis())
+        require(sync.member.value.key == member.key && sync.member.value.writable)
+        transfers.enqueue(member, jobs.map { it.copy(urgent = state.value.urgent && state.value.partnerFocus != null) })
+        reduce {
+            copy(
+                unreadCount = 0,
+                pendingScrollToKey = jobs.last().message.clientMsgId,
+                scrollToBottomTick = scrollToBottomTick + 1,
+            )
+        }
+    }
+
+    /** 批量插图只复制到当前配对的私有目录，整批成功后一次写入草稿。 */
+    private fun insertImages(picks: List<MediaPick>) {
+        val s = state.value
+        if (s.preparingImages) return emit("请等待上一批图片处理完成")
+        if (picks.isEmpty()) return
+        if (picks.size + s.draftImages.size > 9) return emit("一条消息最多插入 9 张图片")
+        if (picks.any { it.kind != "image" || it.sizeBytes > 67_108_864L }) return emit("请选择不超过 64 MiB 的图片")
+        reduce { copy(preparingImages = true) }
+        draftCopy = perform {
+            val staged = mutableListOf<Pair<MediaPick, File>>()
+            var adopted = false
             try {
-                val media = api.upload(item.localFile)
-                val cached = withContext(io) {
-                    cache.mkdirs()
-                    File(cache, "${media.id}.bin").also { dst -> item.localFile.copyTo(dst, overwrite = true) }
+                withContext(io) {
+                    draftDirectory.mkdirs()
+                    for (pick in picks) {
+                        ensureActive()
+                        val uri = Uri.parse(pick.uri)
+                        require(uri.scheme == "content")
+                        val file = File(draftDirectory, "${messageKey()}.bin")
+                        stageSource(context, uri, file)
+                        staged.add(pick.copy(uri = Uri.fromFile(file).toString(), sizeBytes = file.length(), mediaId = "") to file)
+                    }
                 }
-                val updated = state.value.draftImages.map {
-                    if (it.token == item.token) it.copy(mediaId = media.id, uploading = false, failed = false)
-                    else it
+                if (sync.member.value.key != member.key || state.value.pendingCycle != null) return@perform
+                var text = _draft.value
+                val images = state.value.draftImages.toMutableList()
+                for ((pick, file) in staged) {
+                    var token: String
+                    do { token = "[图片${nextInlineImgNo++}]" } while (token in text)
+                    if (text.isNotBlank() && !text.endsWith("\n") && !text.endsWith(" ")) text += " "
+                    text += "$token "
+                    images.add(DraftInlineImage(token, file, pick = pick.copy(token = token)))
                 }
-                reduce {
-                    copy(
-                        media = this.media + (media.id to cached),
-                        draftImages = updated,
-                    )
+                _draft.value = text
+                reduce { copy(draftImages = images.toList()) }
+                draftSaveJob?.cancel()
+                persistDraft(text, images)
+                adopted = true
+            } catch (_: MediaPreparationException) {
+                emit("图片读取失败，请选择可用且不超过 64 MiB 的图片")
+            } finally {
+                if (!adopted) withContext(NonCancellable + io) { staged.forEach { it.second.delete() } }
+                reduce { copy(preparingImages = false) }
+            }
+        }
+    }
+
+    /** 只删除用户从草稿中移除的图片。发送后的副本由上传队列在成功或取消时释放。 */
+    private fun discardImages(images: List<DraftInlineImage>) {
+        if (images.isEmpty()) return
+        perform {
+            withContext(io) {
+                images.forEach { block ->
+                    if (block.localFile.parentFile == draftDirectory) block.localFile.delete()
                 }
-                scheduleDraftPersist(_draft.value, updated)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                reduce {
-                    copy(draftImages = draftImages.map {
-                        if (it.token == item.token) it.copy(uploading = false, failed = true) else it
-                    })
-                }
-                emit("图片上传失败，可点击缩略图重试")
             }
         }
     }
@@ -923,14 +1037,21 @@ class ChatViewModel(
         val saved = runCatching { codec.decodeFromString<PersistedDraft>(raw) }.getOrNull() ?: return
         val restoredImgs = saved.images.mapNotNull { img ->
             val file = File(img.path)
-            if (file.exists() && file.length() > 0L) {
-                DraftInlineImage(token = img.token, localFile = file, mediaId = img.mediaId, uploading = false, failed = img.mediaId == null)
-            } else null
+            if (file.parentFile in setOf(context.cacheDir, draftDirectory) && file.exists() && file.length() > 0L) {
+                val pick = img.pick?.takeIf { file.parentFile == draftDirectory }
+                    ?.copy(uri = Uri.fromFile(file).toString(), token = img.token, mediaId = "")
+                DraftInlineImage(
+                    token = img.token, localFile = file, mediaId = img.mediaId,
+                    failed = img.mediaId.isNullOrBlank() && pick == null, pick = pick,
+                )
+            } else DraftInlineImage(img.token, file, img.mediaId, failed = img.mediaId.isNullOrBlank())
         }
         val maxIdx = restoredImgs.mapNotNull { Regex("\\[图片(\\d+)]").matchEntire(it.token)?.groupValues?.getOrNull(1)?.toIntOrNull() }.maxOrNull() ?: 0
         nextInlineImgNo = maxOf(nextInlineImgNo, maxIdx + 1)
         _draft.value = saved.text
-        val mediaMap = restoredImgs.mapNotNull { b -> b.mediaId?.let { it to b.localFile } }.toMap()
+        val mediaMap = restoredImgs.mapNotNull { b ->
+            b.mediaId?.takeIf { b.localFile.isFile }?.let { it to b.localFile }
+        }.toMap()
         if (restoredImgs.isNotEmpty() || mediaMap.isNotEmpty()) {
             reduce { copy(draftImages = restoredImgs, media = media + mediaMap) }
         }
@@ -964,7 +1085,7 @@ class ChatViewModel(
         }
         val payload = PersistedDraft(
             text = text,
-            images = blocks.map { PersistedImg(it.token, it.localFile.absolutePath, it.mediaId) },
+            images = blocks.map { PersistedImg(it.token, it.localFile.absolutePath, it.mediaId, it.pick) },
         )
         draftPrefs.edit().putString(member.key, codec.encodeToString(payload)).apply()
     }
@@ -975,7 +1096,7 @@ class ChatViewModel(
             typingIdleJob?.cancel()
             if (typingActiveSent) {
                 typingActiveSent = false
-                launch { runCatching { api.signal("chat.typing", Typing(false)) } }
+                launch { safely { api.signal("chat.typing", Typing(false)) } }
             }
             return
         }
@@ -983,21 +1104,29 @@ class ChatViewModel(
         if (!typingActiveSent || nowMs - lastTypingSentAtMs >= 2500L) {
             typingActiveSent = true
             lastTypingSentAtMs = nowMs
-            launch { runCatching { api.signal("chat.typing", Typing(true)) } }
+            launch { safely { api.signal("chat.typing", Typing(true)) } }
         }
         typingIdleJob?.cancel()
         typingIdleJob = launch {
             delay(4000)
             if (typingActiveSent) {
                 typingActiveSent = false
-                runCatching { api.signal("chat.typing", Typing(false)) }
+                safely { api.signal("chat.typing", Typing(false)) }
             }
         }
     }
 
+    private var handingOff = false
+
+    /** 聊天窗口退出后不阻塞已经离屏的预览。 */
+    internal fun mediaWindow(active: Boolean): Unit = transfers.chatActive(active)
+
     /** 保留卡片之外的原草稿，拒绝待发期间混用附件或普通发送。 */
     override fun accept(intent: Intent): Unit {
         val s = state.value
+        if (handingOff && (intent is Intent.Type || intent is Intent.Send || intent == Intent.ClearDraft ||
+                intent is Intent.RemoveInlineImage || intent is Intent.InsertImages || intent is Intent.RetryInlineImage ||
+                intent is Intent.Quote || intent is Intent.AttachCycle)) return
         if (s.cycleSending && (intent is Intent.Type || intent == Intent.ClearDraft)) return
         if (s.pendingCycle != null && intent.conflictsWithCycle()) {
             emit("请先移除或发送日历卡片")
@@ -1005,7 +1134,7 @@ class ChatViewModel(
         }
         when (intent) {
             is Intent.AttachCycle -> {
-                if (preparingImages > 0) emit("图片正在处理，请稍后重新选择卡片")
+                if (s.preparingImages) emit("图片正在处理，请稍后重新选择卡片")
                 else cycles.attach(intent.pending)
             }
             is Intent.SendCycle -> cycles.submit(intent.token, _draft.value)
@@ -1016,6 +1145,7 @@ class ChatViewModel(
                 val (nextText, nextBlocks) = reconcileDraftBlocks(_draft.value, intent.text, s.draftImages)
                 _draft.value = nextText
                 if (nextBlocks != s.draftImages) {
+                    discardImages(s.draftImages - nextBlocks.toSet())
                     reduce { copy(draftImages = nextBlocks) }
                 }
                 scheduleDraftPersist(nextText, nextBlocks)
@@ -1091,6 +1221,8 @@ class ChatViewModel(
             Intent.ClearHighlight -> reduce { copy(jumpToMsgKey = null) }
             Intent.ClearPendingScroll -> reduce { copy(pendingScrollToKey = null) }
             Intent.ClearDraft -> {
+                draftCopy?.cancel()
+                discardImages(s.draftImages)
                 _draft.value = ""
                 nextInlineImgNo = 1
                 reduce { copy(draftImages = emptyList()) }
@@ -1100,12 +1232,12 @@ class ChatViewModel(
             is Intent.Send -> perform {
                 val isSticker = intent.sticker.isNotEmpty()
                 if (!isSticker) {
-                    if (s.draftImages.any { it.uploading }) {
-                        emit("图片正在上传，请稍候…")
+                    if (s.preparingImages || s.draftImages.any { it.uploading }) {
+                        emit("图片正在处理，请稍候…")
                         return@perform
                     }
-                    if (s.draftImages.any { it.failed || it.mediaId.isNullOrBlank() }) {
-                        emit("有图片上传失败，请重试或移除")
+                    if (s.draftImages.any { it.failed }) {
+                        emit("有图片未准备好，请重试或移除")
                         return@perform
                     }
                 }
@@ -1150,6 +1282,19 @@ class ChatViewModel(
                     quoteTxReceiptMediaId = tx?.receiptMediaId.orEmpty(),
                 )
                 require(value.contentMd.isNotBlank() && codec.encodeToString(value).toByteArray().size <= 65536)
+                val task = if (isSticker) null else inlineTransfer(member.key, value, s.draftImages, System.currentTimeMillis())
+                // 队列接收失败时保留草稿，原有文字和贴纸仍使用普通发件箱。
+                if (task != null) {
+                    handingOff = true
+                    try {
+                        // 交接只等待本机事务，不等待网络。退出页面时也必须完成写盘后才能清除原草稿。
+                        withContext(NonCancellable) {
+                            transfers.enqueueDurably(member, listOf(task.copy(urgent = s.urgent && s.partnerFocus != null)))
+                        }
+                    } finally {
+                        handingOff = false
+                    }
+                }
                 if (!isSticker) {
                     _draft.value = ""
                     nextInlineImgNo = 1
@@ -1169,8 +1314,10 @@ class ChatViewModel(
                         draftImages = if (isSticker) draftImages else emptyList(),
                     )
                 }
-                sync.enqueue(value)
-                if (s.urgent && s.partnerFocus != null) api.signal("chat.urgent", value)
+                if (task == null) {
+                    sync.enqueue(value)
+                    if (s.urgent && s.partnerFocus != null) api.signal("chat.urgent", value)
+                }
             }
             is Intent.Retry -> perform { sync.retry(intent.clientMsgId) }
             is Intent.ReactMessage -> perform {
@@ -1201,7 +1348,11 @@ class ChatViewModel(
                         emit("请先移除或发送日历卡片")
                         return@perform
                     }
-                    attach(intent.uri, intent.voice, intent.forcedKind)
+                    if (intent.voice) attachVoice(intent.uri)
+                    else {
+                        val pick = withContext(io) { inspectMedia(context, intent.uri, intent.forcedKind) }
+                        accept(Intent.SendAttachments(listOf(pick)))
+                    }
                 } finally {
                     if (intent.voice && intent.uri.scheme == "file") {
                         val file = File(requireNotNull(intent.uri.path))
@@ -1210,34 +1361,52 @@ class ChatViewModel(
                 }
             }
             is Intent.InsertImageMd -> perform {
-                preparingImages++
-                val file = try { prepareChatImage(intent.uri) } finally { preparingImages-- }
-                val token = "[图片${nextInlineImgNo++}]"
-                val cur = _draft.value
-                val prefix = if (cur.isNotBlank() && !cur.endsWith("\n") && !cur.endsWith(" ")) "$cur " else cur
-                val nextText = "$prefix$token "
-                _draft.value = nextText
-                val item = DraftInlineImage(token = token, localFile = file, uploading = true)
-                val nextBlocks = state.value.draftImages + item
-                reduce { copy(draftImages = nextBlocks) }
-                scheduleDraftPersist(nextText, nextBlocks)
-                uploadInlineImage(item)
+                val pick = withContext(io) { inspectMedia(context, intent.uri, "image") }
+                accept(Intent.InsertImages(listOf(pick)))
+            }
+            is Intent.InsertImages -> insertImages(intent.picks)
+            is Intent.SendAttachments -> perform { sendAttachments(intent.picks) }
+            is Intent.CancelUpload -> if (sync.member.value.key == member.key) transfers.cancel(intent.id)
+            is Intent.RetryUpload -> if (sync.member.value.key == member.key) transfers.retry(intent.id)
+            is Intent.OpenAttachment -> openAttachment(intent)
+            is Intent.VisibleThumbnails -> showThumbnails(intent.ids)
+            is Intent.PreviewPresented -> transfers.previewPresented(intent.id)
+            Intent.MediaConsumed -> {
+                opened.removeFirstOrNull()
+                while (opened.isNotEmpty() && !state.value.items.containsAttachment(opened.first().first)) {
+                    opened.removeFirst()
+                }
+                reduce { copy(openedMedia = opened.firstOrNull()?.second) }
             }
             is Intent.RemoveInlineImage -> {
                 val next = _draft.value.replace(intent.token, "").replace(Regex(" {2,}"), " ")
                 val nextBlocks = s.draftImages.filterNot { it.token == intent.token }
+                discardImages(s.draftImages - nextBlocks.toSet())
                 _draft.value = next
                 reduce { copy(draftImages = nextBlocks) }
                 scheduleDraftPersist(next, nextBlocks)
             }
             is Intent.RetryInlineImage -> {
-                val target = s.draftImages.firstOrNull { it.token == intent.token } ?: return
-                reduce {
-                    copy(draftImages = draftImages.map {
-                        if (it.token == intent.token) it.copy(uploading = true, failed = false) else it
-                    })
+                // 旧版本中断上传的临时图片也只迁移至私有草稿，确认发送前不上传。
+                val target = s.draftImages.firstOrNull { it.token == intent.token && it.failed } ?: return
+                if (s.preparingImages) return
+                reduce { copy(preparingImages = true) }
+                draftCopy = perform {
+                    try {
+                        val file = File(draftDirectory, "${messageKey()}.bin")
+                        withContext(io) {
+                            draftDirectory.mkdirs()
+                            stageSource(context, Uri.fromFile(target.localFile), file)
+                        }
+                        val pick = MediaPick(Uri.fromFile(file).toString(), "照片", "image/jpeg", "image", token = target.token)
+                        val migrated = target.copy(localFile = file, failed = false, pick = pick)
+                        if (target !in state.value.draftImages) return@perform discardImages(listOf(migrated))
+                        reduce { copy(draftImages = draftImages.map { if (it == target) migrated else it }) }
+                        scheduleDraftPersist(_draft.value, state.value.draftImages)
+                    } finally {
+                        reduce { copy(preparingImages = false) }
+                    }
                 }
-                uploadInlineImage(target)
             }
             is Intent.Open -> perform {
                 require(intent.id.matches(Regex("[a-f0-9-]{36}")))

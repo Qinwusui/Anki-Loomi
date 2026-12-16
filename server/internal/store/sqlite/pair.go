@@ -82,7 +82,7 @@ func (d *DB) UpdateSpace(ctx context.Context, uid, coverMediaID, bio string) (st
 		}
 		if coverMediaID != "" {
 			var exists int
-			if err := t.QueryRowContext(ctx, "SELECT 1 FROM media_assets WHERE id=? AND couple_id=?", coverMediaID, p.ID).Scan(&exists); err != nil {
+			if err := t.QueryRowContext(ctx, "SELECT 1 FROM media_assets WHERE id=? AND couple_id=?"+legacyMediaOnly, coverMediaID, p.ID).Scan(&exists); err != nil {
 				return store.Missing
 			}
 		}
@@ -179,7 +179,7 @@ func (d *DB) Within(ctx context.Context, uid string, write bool, fn func(store.G
 			return store.Cooling
 		}
 		s := &scope{t, uid, p.ID, now, write}
-		return fn(store.Group{Pair: p, Chat: s, Social: s, Finance: s, Location: s})
+		return fn(store.Group{Pair: p, Chat: s, Attachments: s, Social: s, Finance: s, Location: s})
 	})
 	if err != nil {
 		return err

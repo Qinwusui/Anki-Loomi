@@ -211,6 +211,8 @@ data class Message(
     @SerialName("recalled_at") val recalledAt: Long? = null,
     /** 仅保存消息类型标记，真实字段另经在线权限校验取回。 */
     @SerialName("cycle_card") @Serializable(with = FlexIntSerializer::class) val cycleCard: Int = 0,
+    /** 完成上传并确认消息后才会出现的附件列表。 */
+    @SerialName("attachments_json") val attachmentsJson: String? = null,
     @SerialName("read_at") val readAt: Long? = null,
     @SerialName("created_at") val createdAt: Long = 0L,
 )

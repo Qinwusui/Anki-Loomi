@@ -11,6 +11,7 @@ import io.ktor.client.request.forms.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.utils.io.jvm.javaio.*
+import io.ktor.utils.io.readAvailable
 import kotlinx.io.asSource
 import kotlinx.io.buffered
 import io.ktor.websocket.*
@@ -106,7 +107,9 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
             throw RequestFailure(401, "登录状态已变更，请重新进入")
         val response = request(session.accessToken)
         if (response.status.value != 401) return response
-        return request(rotation.token(session).accessToken)
+        val refreshed = rotation.token(session)
+        if (refreshed.sessionId != session.sessionId) throw RequestFailure(401, "登录状态已变更")
+        return request(refreshed.accessToken)
     }
 
     private suspend inline fun <reified T> call(path: String, body: String? = null,
@@ -298,6 +301,109 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     }
 
     suspend fun sign(id: String): Signed = call("media/sign/$id")
+
+    /** 仅发送展示元数据、可选小图与原件。每次鉴权重试都重新打开流。 */
+    suspend fun uploadAttachment(
+        pick: PreparedMedia, coupleId: String, clientId: String, index: Int,
+        sessionId: String, progress: (Int) -> Unit,
+    ): ChatAttachment = withContext(io) {
+        val file = File(pick.path)
+        val thumb = pick.thumbPath.takeIf { it.isNotEmpty() }?.let(::File)
+        require(index in 0..8 && file.isFile && file.length() == pick.sizeBytes && pick.sizeBytes in 1..67_108_864L)
+        require(thumb == null || thumb.isFile && thumb.length() in 1..524_288L)
+        val meta = buildJsonObject {
+            put("couple_id", coupleId)
+            put("client_msg_id", clientId)
+            put("part_index", index)
+            put("kind", pick.kind)
+            put("name", safeAttachmentName(pick.name))
+            put("mime", pick.mime)
+            put("duration_ms", pick.durationMs)
+        }
+        var last = -1
+        val uploaded = decode<ChatAttachment>(authorized(sessionId) { token ->
+            client.post("$base/api/v1/chat/media") {
+                bearerAuth(token)
+                timeout { requestTimeoutMillis = 195_000 }
+                val multipart = MultiPartFormDataContent(formData {
+                    append("meta", meta.toString())
+                    if (thumb != null) append("thumb",
+                        InputProvider(thumb.length()) { thumb.inputStream().asSource().buffered() },
+                        Headers.build {
+                            append(HttpHeaders.ContentDisposition, "filename=preview.jpg")
+                            append(HttpHeaders.ContentType, "image/jpeg")
+                        })
+                    append("file", InputProvider(pick.sizeBytes) { file.inputStream().asSource().buffered() },
+                        Headers.build { append(HttpHeaders.ContentDisposition, "filename=asset") })
+                })
+                onUpload { sent, total ->
+                    val percent = ((sent * 100) / (total ?: pick.sizeBytes).coerceAtLeast(1L)).coerceIn(0, 99).toInt()
+                    if (percent > last) { last = percent; progress(percent) }
+                }
+                setBody(multipart)
+            }
+        })
+        check(uploaded.mediaId.isNotBlank() && uploaded.sizeBytes == pick.sizeBytes && uploaded.kind == pick.kind)
+        progress(100)
+        uploaded
+    }
+
+    /** 只有所有分片上传成功才提交一条聊天消息，保留原来的消息标识。 */
+    suspend fun sendAttachments(
+        coupleId: String, message: Outgoing, ids: List<String>, sessionId: String,
+    ): Message {
+        require(ids.size in 1..9 && ids.distinct().size == ids.size)
+        val body = buildJsonObject {
+            put("couple_id", coupleId)
+            put("message", codec.encodeToJsonElement(message))
+            put("media_ids", codec.encodeToJsonElement(ids))
+        }
+        return call("chat/media/send", body.toString(), expectedSessionId = sessionId)
+    }
+
+    /** 仅取消同一会话的待发附件。已送达时由服务端明确返回冲突。 */
+    suspend fun cancelAttachments(coupleId: String, clientId: String, sessionId: String): Unit {
+        val body = buildJsonObject { put("couple_id", coupleId); put("client_msg_id", clientId) }
+        call<Accepted>("chat/media/cancel", body.toString(), expectedSessionId = sessionId)
+    }
+
+    /** 选中后才获取签名和原件。调用者提供独占的临时路径，完整读完后才报告完成。 */
+    suspend fun downloadAttachment(
+        id: String, file: File, sessionId: String, progress: (Int) -> Unit,
+    ): Unit = withContext(io) {
+        require(id.matches(Regex("[A-Za-z0-9_-]{1,128}")))
+        val path = call<Signed>("media/sign/$id", expectedSessionId = sessionId).url
+        require(path.startsWith("/api/v1/media/download/$id?"))
+        val session = rotation.token()
+        if (session.sessionId != sessionId) throw RequestFailure(401, "登录状态已变更")
+        client.prepareGet(base + path) {
+            bearerAuth(session.accessToken)
+            timeout { requestTimeoutMillis = 180_000 }
+        }.execute { response ->
+            if (!response.status.isSuccess()) throw RequestFailure(response.status.value, "附件暂不可用或已撤回")
+            val length = response.contentLength()
+            val input = response.bodyAsChannel()
+            val buffer = ByteArray(64 * 1024)
+            var received = 0L
+            var last = -1
+            file.outputStream().use { output ->
+                while (true) {
+                    ensureActive()
+                    val n = input.readAvailable(buffer, 0, buffer.size)
+                    if (n < 0) break
+                    received += n
+                    check(received <= 67_108_864L)
+                    output.write(buffer, 0, n)
+                    if (length != null && length > 0L) {
+                        val percent = (received * 100 / length).coerceAtMost(99L).toInt()
+                        if (percent > last) { last = percent; progress(percent) }
+                    }
+                }
+            }
+            check(received > 0 && (length == null || length == received))
+            progress(100)
+        }
+    }
     suspend fun download(id: String, file: File): Unit = withContext(io) {
         val path = sign(id).url
         require(path.startsWith("/api/v1/media/download/$id?"))

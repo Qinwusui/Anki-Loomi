@@ -10,5 +10,6 @@ class SyncBindings : KoinModuleProvider {
         single { Sync(get(), get(), get(), get()) }
         single { Reporter(get(), get(), get(), get(), get(), get()) }
         single { CycleAlerts(get(), get()) }
+        single { MediaTransfers(get(), get(), get(), get(), get()) }
     }
 }

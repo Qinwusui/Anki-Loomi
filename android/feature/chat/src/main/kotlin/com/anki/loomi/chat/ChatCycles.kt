@@ -28,6 +28,7 @@ private fun State.hasOtherAttachment(): Boolean = urgent || draftImages.isNotEmp
 
 /** 拦截旧界面迟到的事件。直接上传附件须在原清理块内拦截，以便释放录音文件。 */
 internal fun Intent.conflictsWithCycle(): Boolean = this is Intent.Send || this is Intent.InsertImageMd ||
+    this is Intent.SendAttachments || this is Intent.InsertImages ||
     this is Intent.Quote || this is Intent.QuoteQuestion || this is Intent.QuotePost ||
     this is Intent.QuoteTransaction || this == Intent.Pierce || this is Intent.RetryInlineImage ||
     this is Intent.RemoveInlineImage

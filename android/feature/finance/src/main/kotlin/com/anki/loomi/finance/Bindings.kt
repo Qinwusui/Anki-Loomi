@@ -7,6 +7,7 @@ import org.koin.core.module.dsl.viewModel
 /** 注册本模块的构造器及作用域。 */
 class FinanceBindings : KoinModuleProvider {
     override val bindings: Module = module {
+        viewModel { AnalysisModel(get(), get()) }
         viewModel { FinanceViewModel(get(), get(), get(), get()) }
     }
 }

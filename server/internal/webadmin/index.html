@@ -13,6 +13,20 @@
 <div id="panel" hidden><small id="role"></small><h1 id="welcome"></h1>
 <section id="health" hidden><h2>服务状态</h2><div id="metrics"></div></section>
 <section><div class="row"><h2 id="scope">我的设备</h2><button class="quiet" id="reload">刷新</button></div><div id="devices"></div></section>
+<section id="financeAI" hidden>
+<h2>账单 AI 分析</h2>
+<p>与文字分析共用 Gemini 密钥，两个服务可独立开关。更换密钥后须重新确认付费项目。</p>
+<div id="financeControls">
+<fieldset><legend>云分析 · <span id="financeStatus" aria-live="polite"></span></legend>
+<div id="financePaidRow">
+<label><input type="checkbox" id="financePaid">我已确认当前密钥所属的 Gemini 项目已启用付费服务</label>
+</div>
+<button id="financeToggle" disabled>启用云分析</button></fieldset>
+<fieldset><legend>账号测试模式</legend>
+<label>选择账号<select id="financeAccount"></select></label>
+<span>测试报告单独保存，不限次数，仍会产生模型费用。关闭后继续使用原有正式额度。测试账号也须启用云分析。</span>
+<button id="financeTestToggle" disabled>开启测试模式</button></fieldset>
+</div></section>
 <section id="providers" hidden><h2>服务配置</h2><p>保存后下次请求生效。密钥留空保留原值，更换 SMTP 主机或账号时请重新填写密码。</p>
 <form id="settings"><div id="fields"></div><button>保存配置</button><button type="button" id="demoDecision">本地模拟 · 晚餐试算</button><button type="button" id="tryDecision">联网试连 Gemini（虚构数据）</button></form></section>
 </div></main></body></html>

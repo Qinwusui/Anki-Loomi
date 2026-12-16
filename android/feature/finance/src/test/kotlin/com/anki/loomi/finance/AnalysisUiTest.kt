@@ -1,0 +1,75 @@
+package com.anki.loomi.finance
+
+import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import com.anki.loomi.designsystem.FluentGlassTheme
+import com.anki.loomi.model.*
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.ConscryptMode
+import java.time.YearMonth
+
+/** 在本机 JVM 运行预览确认路径，避免向任何真实服务发请求。 */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.LEGACY)
+@ConscryptMode(ConscryptMode.Mode.OFF)
+@Config(sdk = [30], application = Application::class, qualifiers = "w360dp-h760dp")
+class AnalysisUiTest {
+    @get:Rule val ui = createComposeRule()
+    private val month = YearMonth.of(2026, 12)
+    private val ready = BillSnapshot(enabled = true, mineAvailable = true, sharedAvailable = true)
+    private val ledger = State(accounts = listOf(
+        Account("a", "p", "me", "personal", name = "工资"),
+        Account("b", "p", "partner", "personal", name = "对方"),
+    ), month = month)
+    private val initial = AnalysisState.open(Membership("me", Couple("p", status = "active")), ledger, month)
+        .receive(ready, null)
+
+    @Test fun authorizationRequiresSecondTap(): Unit {
+        var state by mutableStateOf(initial)
+        val actions = mutableListOf<AnalysisIntent>()
+        ui.setContent {
+            FluentGlassTheme { AnalysisPanel(state, emptyList(), {}, {}, { actions.add(it) }) }
+        }
+        ui.onNodeWithTag("bill.account.b").assertDoesNotExist()
+        ui.onNodeWithTag("bill.confirm").assertDoesNotExist()
+        ui.onNodeWithTag("bill.preview").performScrollTo().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        ui.runOnIdle {
+            assertEquals(AnalysisIntent.Preview, actions.single())
+            state = initial.receive(ready.copy(token = "once", preview = "摘要示例"), initial.preview())
+        }
+        ui.onNodeWithTag("bill.preview").assertDoesNotExist()
+        ui.onNodeWithTag("bill.confirm").performScrollTo().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        ui.runOnIdle { assertEquals(AnalysisIntent.Confirm, actions.last()) }
+    }
+
+    @Test fun partnersQuestionsCannotBeRemovedAndHistoryIsReadOnly(): Unit {
+        val report = BillReport(id = "j", shared = true, questions = listOf(
+            BillQuestion("theirs", false), BillQuestion("mine", true)))
+        val state = initial.receive(ready.copy(reports = listOf(report)), null).read("j")
+        ui.setContent { FluentGlassTheme { AnalysisPanel(state, emptyList(), {}, {}, {}) } }
+        ui.onNodeWithTag("bill.question.delete.theirs").assertDoesNotExist()
+        ui.onNodeWithTag("bill.question.delete.mine").assertExists()
+        ui.onNodeWithTag("bill.question").assertDoesNotExist()
+    }
+
+    @Test fun switchToPersonalBeforeAsking(): Unit {
+        val shared = BillReport("j", "g", shared = true, remaining = 2)
+        val mine = BillReport("p", "g", owner = true, remaining = 2)
+        val state = initial.receive(ready.copy(reports = listOf(shared, mine)), null).read("j")
+        val events = mutableListOf<AnalysisIntent>()
+        ui.setContent { FluentGlassTheme { AnalysisPanel(state, emptyList(), {}, {}, { events.add(it) }) } }
+        ui.onNodeWithTag("bill.ask.private").performScrollTo().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        ui.runOnIdle { assertEquals(AnalysisIntent.Read("p"), events.single()) }
+    }
+}

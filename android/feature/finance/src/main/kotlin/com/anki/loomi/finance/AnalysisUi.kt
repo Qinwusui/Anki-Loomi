@@ -1,0 +1,314 @@
+package com.anki.loomi.finance
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.anki.loomi.designsystem.*
+import com.anki.loomi.model.*
+import org.koin.compose.viewmodel.koinViewModel
+import java.time.Instant
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+
+/** 打开时才获取分析数据。关闭弹层同时销毁授权和私有问答。 */
+@Composable
+internal fun AnalysisRoute(ledger: State, member: Membership, onDismiss: () -> Unit,
+    onTransaction: (String) -> Unit): Unit {
+    val vm = koinViewModel<AnalysisModel>()
+    val state by vm.state.collectAsStateWithLifecycle()
+    val ids = remember(ledger.accounts) { ledger.accounts.map { it.id }.toSet() }
+    DisposableEffect(vm, member.key, ids) {
+        vm.accept(AnalysisIntent.Open(member, ledger))
+        onDispose { vm.accept(AnalysisIntent.Close) }
+    }
+    Notices(vm.effects)
+    val current = state ?: return
+    val stats by produceState<List<LiveBill>?>(null, current.report, current.combined, ledger.transactions) {
+        value = null
+        if (current.report != null) value = vm.liveBills(current, ledger.transactions)
+    }
+    AnalysisPanel(current, stats, onDismiss, onTransaction, vm::accept)
+}
+
+private val billTime = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(billZone)
+private val scopes = BillScope.entries.map { it.title }
+private val scopeTags = BillScope.entries.map { "bill.scope.${it.name}" }
+
+/** 输入、预览、报告和删除分屏，确认与编辑不能同时出现。 */
+@Composable
+internal fun AnalysisPanel(s: AnalysisState, live: List<LiveBill>?, onClose: () -> Unit,
+    onTransaction: (String) -> Unit, send: (AnalysisIntent) -> Unit): Unit {
+    val title = when {
+        s.deletion != null -> "确认删除"
+        s.pending != null -> "发送前核对"
+        s.report != null -> "账单报告"
+        else -> "AI 账单分析"
+    }
+    key(s.reportId, s.deletion, s.pending != null) {
+        FluentSheet(title, onClose, Modifier.testTag("bill.sheet")) {
+            if (s.notice.isNotBlank()) Text(s.notice, Modifier.testTag("bill.notice"))
+            when {
+                s.busy -> Muted("正在处理，请稍候…", Modifier.testTag("bill.busy"))
+                s.deletion != null -> DeletePanel(s, send)
+                s.pending != null -> {
+                    val picked = remember(s.pending, s.accounts) {
+                        s.accounts.filter { it.id in s.pending.accounts }.joinToString("、") { it.name }
+                    }
+                    if (picked.isNotBlank()) Muted("选择的账户（名称仅在本机展示） $picked")
+                    Muted("本次将发给 Gemini 的数据")
+                    Text(s.data.preview, Modifier.testTag("bill.payload"))
+                    Muted("AI 回答仅供参考。确认仅授权本次请求。")
+                    Actions {
+                        Action("返回修改", "bill.cancel") { send(AnalysisIntent.Cancel) }
+                        FluentButton(if (s.pending.details) "授权本次明细并发送" else "确认发送",
+                            ButtonStyle.Primary, Modifier.testTag("bill.confirm")) { send(AnalysisIntent.Confirm) }
+                    }
+                }
+                else -> {
+                    Actions {
+                        if (s.report != null) Action("返回列表", "bill.list") { send(AnalysisIntent.Read("")) }
+                        Action("刷新", "bill.refresh") { send(AnalysisIntent.Refresh) }
+                        if (s.data.testing) PillBadge("隔离测试 · 仅自己可见", Tone.Warning)
+                    }
+                    if (!s.ready) return@FluentSheet
+                    if (!s.data.enabled) Muted("账单 AI 暂未启用，仍可查看已有报告。")
+                    val current = s.report
+                    if (current == null) AnalysisPicker(s, send)
+                    else ReportPanel(s, current, live, onTransaction, send)
+                }
+            }
+        }
+    }
+}
+
+/** 配额和报告可见性在点击预览前即可查看。 */
+@Composable
+private fun AnalysisPicker(s: AnalysisState, send: (AnalysisIntent) -> Unit) {
+    val data = s.data
+    if (data.testing) Muted("测试分析与追问不限次数，不占正式额度。")
+    else {
+        val mine = if (data.mineAvailable) "1" else "0"
+        val shared = if (data.sharedAvailable) "1" else "0"
+        Heading("本周剩余  ·  个人 $mine/1  ·  共同 $shared/1")
+        Muted("个人每人一次，共同双方共用一次。北京时间周一 00:00 恢复。")
+        if (data.resetAt > 0) Muted("下次恢复 · ${billTime.format(Instant.ofEpochSecond(data.resetAt))}")
+    }
+    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        IconPill(Icons.Rounded.ChevronLeft, "上月", "bill.previous") {
+            send(AnalysisIntent.Month(s.month.minusMonths(1)))
+        }
+        Heading(s.month.toString())
+        if (s.month < s.latest) {
+            IconPill(Icons.Rounded.ChevronRight, "下月", "bill.next") {
+                send(AnalysisIntent.Month(s.month.plusMonths(1)))
+            }
+        } else Muted("本月")
+    }
+    FluentSegmentedControl(scopes, s.scope.ordinal, tags = scopeTags) {
+        send(AnalysisIntent.Scope(BillScope.entries[it]))
+    }
+    if (!data.testing) Muted(when (s.scope) {
+        BillScope.Mine -> "使用个人 1 次，报告与问答仅自己可见。"
+        BillScope.Shared -> "使用共同 1 次，双方均可查看和追问。"
+        BillScope.Combined -> "请各选至少一个账户。两类各用 1 次，个人和合计仅自己可见，共同部分双方可见。"
+    })
+    val candidates = remember(s.accounts, s.scope) { s.accounts.filter(s.scope::includes) }
+    if (candidates.isEmpty()) Muted("此范围暂无可选账户")
+    candidates.forEach { account ->
+        val active = account.id in s.selected
+        val kind = if (account.poolType == "shared") "共同" else "个人"
+        FluentButton("$kind · ${account.name} · ${account.currency}", if (active) ButtonStyle.Tonal else ButtonStyle.Ghost,
+            Modifier.fillMaxWidth().testTag("bill.account.${account.id}").semantics { selected = active },
+            if (active) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked) {
+            send(AnalysisIntent.Toggle(account.id))
+        }
+    }
+    if (data.enabled) ConsentPicker(s, send)
+    HorizontalDivider()
+    Heading("已生成的报告")
+    if (data.reports.isEmpty()) Muted("还没有报告")
+    data.reports.forEach { item ->
+        val status = when {
+            item.pendingDelete -> " · 待确认删除"
+            item.remaining == 0 -> " · 只读"
+            else -> ""
+        }
+        val kind = if (item.shared) "共同" else "个人"
+        Column {
+            Action("${item.month}  $kind  ·  ${item.audience(data.testing)}$status", "bill.read.${item.id}") {
+                send(AnalysisIntent.Read(item.id))
+            }
+            Muted("生成于 ${billTime.format(Instant.ofEpochSecond(item.createdAt))}")
+        }
+    }
+}
+
+/** 每个问题或报告都先预览，明细授权不从历史请求中继承。 */
+@Composable
+private fun ConsentPicker(s: AnalysisState, send: (AnalysisIntent) -> Unit) {
+    val selection = when {
+        s.details -> "附所选月脱敏明细"
+        s.reportId.isNotBlank() -> "汇总与报告 · 不含明细"
+        else -> "仅发送汇总"
+    }
+    Action(selection, "bill.details") { send(AnalysisIntent.Details) }
+    Muted(if (s.details) "每部分最多 200 笔，含日期、类型、分类、币种和金额。"
+        else "点上方可附所选月份明细。汇总与明细均排除账户名、备注和凭证。")
+    val valid = remember(s) { s.preview() != null }
+    FluentButton("预览发送内容与用量", ButtonStyle.Primary,
+        Modifier.fillMaxWidth().testTag("bill.preview"), enabled = valid) {
+        send(AnalysisIntent.Preview)
+    }
+}
+
+/** 测试账户的共同数据也只在本人的隔离区可见。 */
+private fun BillReport.audience(testing: Boolean): String =
+    if (shared && !testing) "双方可见" else "仅自己可见"
+
+/** 快照与实时数据分区。问答可见性与删除权限按当前单份报告判断。 */
+@Composable
+private fun ReportPanel(s: AnalysisState, report: BillReport, live: List<LiveBill>?,
+    onTransaction: (String) -> Unit, send: (AnalysisIntent) -> Unit) {
+    val sibling = s.sibling
+    val kind = when {
+        s.combined -> "个人与共同合计"
+        report.shared -> "共同"
+        else -> "个人"
+    }
+    Heading("${report.month} · $kind")
+    val visibility = report.audience(s.data.testing)
+    PillBadge(visibility, Tone.Primary)
+    val accountNames = remember(report, sibling, s.combined, s.accounts) {
+        val ids = if (s.combined) report.accounts + sibling?.accounts.orEmpty() else report.accounts
+        s.accounts.filter { it.id in ids }.joinToString("、") { it.name }
+    }
+    if (accountNames.isNotBlank()) Muted(accountNames)
+    Muted("快照 · ${billTime.format(Instant.ofEpochSecond(report.createdAt))} 北京时间")
+    if (sibling != null) {
+        Actions {
+            Action(if (sibling.shared) "查看共同" else "查看个人与合计", "bill.sibling") {
+                send(AnalysisIntent.Read(sibling.id))
+            }
+            if (!report.shared) Action(if (s.combined) "仅看个人" else "合并查看", "bill.combine") {
+                send(AnalysisIntent.Combine)
+            }
+        }
+    }
+    val totals = remember(report, sibling, s.combined) { s.aggregate() }
+    totals.forEach { SummaryPanel(it, report.shared || s.combined, report.month == s.latest.toString()) }
+    if (s.combined) Muted("合计由程序按币种相加，分类对比和 AI 建议请分别查看。")
+    else {
+        Heading("AI 解读与建议")
+        Text(report.answer)
+        Muted("AI 生成内容仅供参考，金额以账本统计为准。")
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Heading("实时收支")
+        if (live == null) Muted("更新中…")
+        else if (live.isEmpty()) Muted("当前没有可匹配的收支")
+        live.orEmpty().forEach { stat ->
+            Text("${stat.currency} · 收入 ${money(stat.income)} · 支出 ${money(stat.expense)}（${stat.count} 笔）")
+            if (stat.added > 0) PillBadge("快照后新增 ${stat.added} 笔，未计入报告", Tone.Warning)
+            if (stat.large.isNotEmpty()) Muted("大额支出超过同币种支出中位数的 3 倍，点击查看流水。")
+            stat.large.forEach { tx ->
+                val date = billTime.format(Instant.ofEpochSecond(tx.occurredAt))
+                Action("大额支出 · ${money(tx.amountCents)} · $date", "bill.tx.${tx.id}") { onTransaction(tx.id) }
+            }
+        }
+    }
+    HorizontalDivider()
+    Heading(if (report.shared) "共同问答 · $visibility" else "个人及合并问答 · $visibility")
+    report.questions.forEach { item ->
+        val who = if (item.mine) "我" else "伴侣"
+        Text("$who · ${item.question}")
+        Text(item.answer)
+        if (item.mine) Action("删除这组问答", "bill.question.delete.${item.id}") {
+            send(AnalysisIntent.Delete(item.id))
+        }
+    }
+    if (report.remaining == 0) Muted("历史报告或追问已用完，仅可查看。")
+    else if (s.data.enabled) {
+        if (report.remaining < 0) Muted("本周测试追问不限次数")
+        else Muted("同次生成共 2 次追问，剩余 ${report.remaining} 次。共同部分由双方共用。")
+        if (report.shared && !s.data.testing) {
+            PillBadge("问题和回答均对伴侣可见", Tone.Warning)
+            Muted("个人问题请切换到个人报告再提问。")
+            if (sibling != null) Action("转到个人报告", "bill.ask.private") {
+                send(AnalysisIntent.Read(sibling.id))
+            }
+        }
+        Muted("问题原文也将发给 Gemini，请勿填写隐私信息。")
+        FluentInput("$kind · 提问（最多 300 字）", s.question, Modifier.testTag("bill.question"), lines = 3) {
+            send(AnalysisIntent.Ask(it))
+        }
+        ConsentPicker(s, send)
+    }
+    if (!s.combined) {
+        if (report.requestedByMe) Muted("已申请删除，等待伴侣确认。")
+        else {
+            val label = when {
+                report.pendingDelete -> "确认伴侣的删除申请"
+                report.shared && !s.data.testing -> "申请共同删除"
+                else -> "删除报告"
+            }
+            FluentButton(label, ButtonStyle.Danger, Modifier.testTag("bill.delete")) { send(AnalysisIntent.Delete()) }
+        }
+    }
+}
+
+/** 展示服务端计算的分币种明细和环比原因，转账等独立列示。 */
+@Composable
+private fun SummaryPanel(total: BillTotal, shared: Boolean, current: Boolean) {
+    Heading("${total.currency} · 结余 ${money(total.income - total.expense)}")
+    Text("收入 ${money(total.income)} · 支出 ${money(total.expense)}")
+    Muted("上月同期收入 ${money(total.previousIncome)} · 支出 ${money(total.previous)} · 结余 ${money(total.previousIncome - total.previous)}")
+    if (current) Muted("按日均支出预计全月 ${money(total.forecast)}")
+    if (shared) Muted(when {
+        total.split > 0 -> "共同均摊 · 预计应收 ${money(total.split)}"
+        total.split < 0 -> "共同均摊 · 预计应付 ${money(-total.split)}"
+        else -> "共同均摊 · 已平衡"
+    })
+    Muted("已排除转账 ${money(total.transfer)} · 期初 ${money(total.opening)} · 结清 ${money(total.settlement)}")
+    total.categories.forEach { group ->
+        Text("${group.category} · ${money(group.expense)} · ${group.driver}")
+        Muted("${group.count} 笔 · 客单价 ${money(group.average)}，上月同期 ${group.previousCount} 笔 · 客单价 ${money(group.previousAverage)}")
+        if (group.largeCount > 0) Muted("大额 ${group.largeCount} 笔，共 ${money(group.largeCents)}")
+    }
+}
+
+/** 明确区分发起申请和不可逆的最终删除，不暗示返还额度。 */
+@Composable
+private fun DeletePanel(s: AnalysisState, send: (AnalysisIntent) -> Unit) {
+    val report = s.report ?: return
+    Text(when {
+        s.deletion?.action == BillAction.DeleteQuestion -> "删除自己提出的问题和对应回答？追问次数不会返还。"
+        report.pendingDelete -> "伴侣已申请删除。确认后双方将无法再查看此报告和问答。"
+        report.shared && !s.data.testing -> "申请删除共同报告和问答？待伴侣确认后才会删除。"
+        else -> "删除本报告及其问答？删除后不会返还额度。"
+    })
+    Actions {
+        Action("取消", "bill.cancel") { send(AnalysisIntent.Cancel) }
+        FluentButton("确认", ButtonStyle.Danger, Modifier.testTag("bill.delete.confirm")) { send(AnalysisIntent.Confirm) }
+    }
+}
+
+/** 分析选择与预览入口。 */
+@Preview @Composable
+private fun AnalysisPreview() {
+    FluentGlassTheme {
+        val month = YearMonth.of(2026, 12)
+        AnalysisPanel(AnalysisState(emptyList(), month, month, true,
+            data = BillSnapshot(enabled = true), ready = true), emptyList(), {}, {}, {})
+    }
+}

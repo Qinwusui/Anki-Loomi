@@ -84,6 +84,8 @@ fun FinanceScreen(
     val context = LocalContext.current
     val editable = remember(s.accounts, member.uid) { s.accounts.filter { it.editableBy(member.uid) } }
     val pools = remember(s.accounts, member.uid) { s.accounts.groupBy { it.pool(member.uid) } }
+    // 关闭或切换配对时销毁分析会话，明细授权不进入保存状态。
+    var analysis by remember(member.key, member.writable) { mutableStateOf(false) }
     var editor by rememberSaveable { mutableStateOf<Editor?>(null) }
     var editingAccount by remember { mutableStateOf<Account?>(null) }
     var renameText by rememberSaveable { mutableStateOf("") }
@@ -112,6 +114,7 @@ fun FinanceScreen(
     var highlightedTxId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(targetTransactionTick, targetTransactionId) {
         val id = targetTransactionId ?: return@LaunchedEffect
+        analysis = false
         pendingTargetTxId = id
         editor = null
     }
@@ -152,6 +155,12 @@ fun FinanceScreen(
         if (f.source.isNotBlank()) edit(Form())
         editor = Editor.Account
     }
+    if (analysis) {
+        AnalysisRoute(s, member, onDismiss = { analysis = false }, onTransaction = { id ->
+            analysis = false
+            pendingTargetTxId = id
+        })
+    }
     FluentPage("finance", listState = listState, detailState = detailState, top = {
         FluentTopBar("账本", "花销与资产") {
             if (member.writable) {
@@ -183,6 +192,10 @@ fun FinanceScreen(
                     Heading(s.month.toString())
                     IconPill(Icons.Rounded.ChevronRight, "下月", "next") { send(Intent.Month(s.month.plusMonths(1))) }
                     IconPill(Icons.Rounded.Refresh, "刷新", "finance.refresh") { send(Intent.Refresh) }
+                }
+                if (member.writable) {
+                    FluentButton("AI 账单分析", ButtonStyle.Tonal, Modifier.testTag("bill.open"),
+                        Icons.Rounded.AutoAwesome) { analysis = true }
                 }
                 if (s.summary.isEmpty()) Muted("本月暂无流水")
                 s.summary.forEach { summary ->

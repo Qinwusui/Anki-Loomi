@@ -113,23 +113,25 @@ class FluentHostTest {
         node("date.title").assertIsDisplayed()
     }
 
-    /** 切页中途和稳定后，原附件与输入栏区域应显示完全相同的广场像素。 */
-    @Test fun chatToPlazaClearsEditingAndDoesNotCrossFade() {
+    /** 从聊天返回此刻时，原附件与输入栏区域不应残留聊天像素。 */
+    @Test fun chatToHomeClearsEditingAndDoesNotCrossFade() {
         val toolbar = Mockito.mock(TextToolbar::class.java)
         val autofill = Mockito.mock(AutofillManager::class.java)
         val chat = Chat(items = com.anki.loomi.chat.buildChatItems(listOf(Message(id = "photo", msgType = "image", mediaId = "img")), emptyList(), "mine"))
         paired {
             CompositionLocalProvider(LocalTextToolbar provides toolbar, LocalAutofillManager provides autofill) {
-                Dashboard { tab, back, _, _, _ ->
+                Dashboard { tab, back, _, _, links ->
                     when (tab) {
+                        Tab.Home -> HomeScreen(Home(), onOpenChat = links.openChat) {}
                         Tab.Chat -> ChatScreen(chat, "", false, {}, back) {}
                         Tab.Plaza -> PlazaScreen(Plaza()) {}
-                        Tab.Home, Tab.Settings, Tab.Finance, Tab.Anniversary -> FluentTopBar(tab.label, "")
+                        Tab.Settings, Tab.Finance, Tab.Anniversary -> FluentTopBar(tab.label, "")
                     }
                 }
             }
         }
-        node("nav.Chat").performClick()
+        node("nav.Chat").assertDoesNotExist()
+        node("home.chat").performClick()
         node("nav.capsule").assertDoesNotExist()
         node("chat.input").performClick().assertIsFocused()
         val regions = listOf("media.img", "composer").map { node(it).fetchSemanticsNode().boundsInRoot }
@@ -224,12 +226,13 @@ class FluentHostTest {
         ui.setContent {
             FluentGlassTheme(ThemeConfig(mode = Mode.Dark)) {
                 CompositionLocalProvider(LocalInspectionMode provides true, LocalMember provides member.copy(pair = member.pair.copy(status = "cooling_off"))) {
-                    HomeScreen(Home(days = 529)) {}
+                    HomeScreen(Home(days = 529), onOpenChat = {}) {}
                 }
             }
         }
         node("partner").assertIsDisplayed()
         node("nudge").assertDoesNotExist()
+        node("home.chat").assertIsDisplayed()
         node("daily.open").assertDoesNotExist()
     }
 
@@ -240,7 +243,7 @@ class FluentHostTest {
             listOf(Entry("a1", authorId = "mine", content = "一直想你"), Entry("a1", authorId = "partner", content = "想你了")),
         )
         paired {
-            HomeScreen(Home(questions = listOf(question)), onQuoteToChat = { quoted = it }) {}
+            HomeScreen(Home(questions = listOf(question)), onOpenChat = {}, onQuoteToChat = { quoted = it }) {}
         }
         ui.onNode(hasTestTag("home.list") or hasTestTag("home.master"))
             .performScrollToNode(hasTestTag("daily.quote.q1"))

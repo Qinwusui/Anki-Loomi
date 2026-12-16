@@ -222,6 +222,7 @@ class MainActivity : ComponentActivity() {
                                 else -> Dashboard(onInChatChanged = { inChat = it }) { tab, back, dial, consumed, links ->
                                     when (tab) {
                                         Tab.Home -> HomeRoute(
+                                            onOpenChat = links.openChat,
                                             dailyTargetId = links.dailyTargetId,
                                             dailyTargetTick = links.dailyTargetTick,
                                             onDailyTargetConsumed = links.consumeDailyTarget,
@@ -287,7 +288,8 @@ internal enum class Tab(val label: String, val icon: ImageVector) {
     Anniversary("纪念", Icons.Rounded.Favorite), Settings("设置", Icons.Rounded.Settings)
 }
 
-internal val mainTabs = Tab.entries.filterNot { it == Tab.Settings }
+/** 手机底栏与平板侧栏共用四个入口，聊天和设置仍可作为独立页面打开。 */
+internal val mainTabs = listOf(Tab.Home, Tab.Plaza, Tab.Finance, Tab.Anniversary)
 
 internal fun destinations(active: Tab, settings: Boolean): List<Tab> = buildList {
     add(Tab.Home)
@@ -295,8 +297,9 @@ internal fun destinations(active: Tab, settings: Boolean): List<Tab> = buildList
     if (settings) add(Tab.Settings)
 }
 
-/** 跨 Tab 的引用握手与回跳定位：业务页发起，聊天页消费引用，聊天页回跳时由目标页定位。 */
+/** [openChat] 直接进入聊天，各引用入口另行传递引用内容和回跳位置。 */
 internal data class CrossTabLinks(
+    val openChat: () -> Unit,
     val pendingQuestionQuote: QuotedQuestion? = null,
     val pendingPostQuote: QuotedPost? = null,
     val pendingTransactionQuote: QuotedTransaction? = null,
@@ -402,6 +405,7 @@ internal fun Dashboard(
         select(Tab.Finance)
     }
     val links = CrossTabLinks(
+        openChat = { select(Tab.Chat) },
         pendingQuestionQuote = pendingQuestionQuote,
         pendingPostQuote = pendingPostQuote,
         pendingTransactionQuote = pendingTransactionQuote,

@@ -16,7 +16,8 @@ type Vote struct {
 	Ratings  []int  `json:"ratings"`
 	Flexible bool   `json:"flexible"`
 	Note     string `json:"note"`
-	Consent  bool   `json:"consent"`
+	// Consent is retained for older clients; provider availability controls evaluation.
+	Consent bool `json:"consent"`
 }
 
 // Request names exactly one revision, including the round being replaced.
@@ -147,7 +148,7 @@ func (r *Round) Apply(ctx context.Context, side int, q Request, id string, now i
 		r.Choice = -1
 		r.Mode = ""
 		r.Reminded = false
-		// Editing ends the prior authorization. The other person's vote is retained.
+		// Keep resetting the legacy client flag while retaining the other person's vote.
 		if p := r.Forms[1-side]; p != nil {
 			p.Consent = false
 		}
@@ -185,7 +186,8 @@ func (r *Round) Apply(ctx context.Context, side int, q Request, id string, now i
 	return text, nil
 }
 
-// rank excludes vetoes before any external work. Invalid or unavailable AI always falls back.
+// rank excludes vetoes and automatically evaluates notes when a provider is configured.
+// Invalid or unavailable AI falls back to the explicit ratings.
 func (r *Round) rank(ctx context.Context, judge Judge) {
 	r.Mode = "rules"
 	labels := []string{}
@@ -201,14 +203,12 @@ func (r *Round) rank(ctx context.Context, judge Judge) {
 	}
 	notes := [2]string{r.Forms[0].Note, r.Forms[1].Note}
 	var ai [][2]float64
-	if r.Forms[0].Consent && r.Forms[1].Consent && notes != [2]string{} {
+	if judge != nil && notes != [2]string{} {
 		r.Mode = "fallback"
-		if judge != nil {
-			values, e := judge.Evaluate(ctx, r.Title, labels, notes)
-			if e == nil && len(values) == len(labels) {
-				ai = values
-				r.Mode = "assisted"
-			}
+		values, e := judge.Evaluate(ctx, r.Title, labels, notes)
+		if e == nil && len(values) == len(labels) {
+			ai = values
+			r.Mode = "assisted"
 		}
 	}
 	for k, item := range r.Ranking {

@@ -5,7 +5,7 @@ const device=localStorage.loomiDevice ||= crypto.randomUUID();
 const groups=[
  ['邮件 · SMTP',['smtp_host','主机'],['smtp_port','端口','number'],['smtp_user','账号'],['smtp_from','发件邮箱','email'],['smtp_password','密码','password']],
  ['音视频 · TURN',['turn_host','主机'],['turn_port','端口','number'],['turn_tls_port','TLS 端口','number'],['turn_shared_secret','共享密钥','password']],
- ['AI 服务 · Gemini Decision 2',['decision_key','API Key（留空保留，未设置时使用服务器环境变量）','password'],['decision_enabled','启用本轮文字分析（仅限符合服务地区、年龄和数据使用条款的场景，需双方同意）','checkbox']],
+ ['AI 服务 · Gemini Decision 2',['decision_key','API Key（留空保留，未设置时使用服务器环境变量）','password'],['decision_enabled','启用自动文字分析（仅限符合服务地区、年龄和数据使用条款的场景）','checkbox']],
  ['天气与地图',['weather_provider','天气服务','select'],['weather_host','和风天气 API 主机'],['weather_key','天气密钥','password'],['map_provider','地图服务'],['map_key','地图密钥','password']]
 ];
 for(const [title,...items] of groups){

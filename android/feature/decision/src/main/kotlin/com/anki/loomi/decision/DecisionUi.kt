@@ -209,7 +209,7 @@ internal fun Panel(s: Screen, send: (Event) -> Unit): Unit {
                     Page.Topics -> Categories(send)
                     Page.Create -> Editor(s.topic, send)
                     Page.Replace -> Muted("本轮尚未结束。发送新邀请将结束当前决定，并清除双方本轮填写的偏好。")
-                    Page.Revise -> Muted("重新填写会清除当前推荐和确认，保留对方的选择，并取消本轮文字分析授权。")
+                    Page.Revise -> Muted("重新填写会清除当前推荐和确认，保留对方的选择。重新提交后会按新的偏好生成推荐。")
                     Page.Current -> if (r != null) {
                         Heading(r.title)
                         when {
@@ -236,9 +236,9 @@ internal fun Panel(s: Screen, send: (Event) -> Unit): Unit {
                     }
                     Page.Detail -> s.record?.let { Heading(it.title); Summary(it, false, send) }
                     Page.Privacy -> {
-                        Heading(if (s.snap.available) "可选文字分析" else "当前仅按勾选评分")
+                        Heading(if (s.snap.available) "自动文字分析" else "当前仅按勾选评分")
                         Muted("偏好只用于本轮，双方各自填写。对方仅能查看提交状态、共同得分和结果。分数可能反映彼此的偏好。")
-                        Muted("只有两人都明确同意，才向 Google 发送本轮问题、未被排除的选项和补充想法。不读取聊天、位置、账本或日历。")
+                        Muted("启用文字分析后，双方提交时会自动向 Google 发送本轮问题、未被排除的选项和补充想法。不读取聊天、位置、账本或日历。没有补充文字时仅按勾选评分。")
                         Muted("双方确认或替换邀请后，服务端清除本轮个人填写内容。决定和已发出的聊天消息仍会保留。")
                     }
                 }
@@ -341,10 +341,7 @@ private fun Ballot(r: DecisionRound, s: Screen, send: (Event) -> Unit) {
         if (it.length <= 180) send(Event.Fill(vote.copy(note = it)))
     }
     if (s.snap.available) {
-        Toggle("仅本轮同意 Google 评估文字偏好", "decision.consent", vote.consent) {
-            send(Event.Fill(vote.copy(consent = !vote.consent)))
-        }
-        Muted("双方同意后发送问题、可选方案和本轮补充想法。请勿填写敏感信息。未同意或调用失败时只按勾选评分。")
+        Muted("双方提交后，补充想法自动交由 Google 评估。仅发送本轮问题、未被排除的选项和补充想法；留空或调用失败时只按勾选评分。")
     } else Muted("当前只按勾选评分，文字不发送给 Google。")
 }
 

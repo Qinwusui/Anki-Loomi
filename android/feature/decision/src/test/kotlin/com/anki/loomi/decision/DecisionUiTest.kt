@@ -68,4 +68,16 @@ class DecisionUiTest {
             assertEquals("submit",events.single().action)
         }
     }
+
+    /** An available provider evaluates submitted notes without a separate consent control. */
+    @Test fun enabledBallotUsesAutomaticAnalysis(): Unit {
+        val round = DecisionRound("r", 1, "晚餐", listOf("粥", "面"), "invite", -1, false, false, false, "", 0)
+        val screen = Screen(DecisionSnapshot(round, available = true), Page.Current,
+            vote = DecisionVote(listOf(1, 1)), ready = true)
+        ui.setContent { FluentGlassTheme { Panel(screen) {} } }
+
+        ui.onNodeWithTag("decision.note").assertIsDisplayed()
+        ui.onNodeWithTag("decision.consent").assertDoesNotExist()
+        ui.onNodeWithTag("decision.submit").assertIsDisplayed()
+    }
 }

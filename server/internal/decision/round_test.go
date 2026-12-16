@@ -15,15 +15,21 @@ func (m mockJudge) Evaluate(c context.Context, t string, o []string, n [2]string
 	return m(c, t, o, n)
 }
 
+// TestFairness keeps text analysis automatic while preserving provider and veto boundaries.
 func TestFairness(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		consent, fail bool
-		score, calls  int
+		name                         string
+		consent                      [2]bool
+		fail, disabled, withoutNotes bool
+		score, calls                 int
+		mode                         string
 	}{
-		{"without consent", false, false, 84, 0},
-		{"both consent", true, false, 75, 1},
-		{"offline", true, true, 84, 1},
+		{name: "default", score: 75, calls: 1, mode: "assisted"},
+		{name: "legacy consent", consent: [2]bool{true, true}, score: 75, calls: 1, mode: "assisted"},
+		{name: "one legacy consent", consent: [2]bool{true, false}, score: 75, calls: 1, mode: "assisted"},
+		{name: "offline", fail: true, score: 84, calls: 1, mode: "fallback"},
+		{name: "disabled", disabled: true, score: 84, mode: "rules"},
+		{name: "without notes", withoutNotes: true, score: 84, mode: "rules"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -38,10 +44,17 @@ func TestFairness(t *testing.T) {
 				return [][2]float64{{25, 100}}, nil
 			})
 			r := Round{Public: Public{Options: []string{"A", "B"}, Choice: -1}}
-			r.Forms = [2]*Vote{{Ratings: []int{2, 3}, Consent: true, Note: "甜"}, {Ratings: []int{3, 0}, Consent: tc.consent, Note: "暖"}}
-			r.rank(t.Context(), judge)
-			if calls != tc.calls || r.Choice != 0 || r.Ranking[0].Score != tc.score {
-				t.Fatalf("score %v calls %d", r.Ranking, calls)
+			r.Forms = [2]*Vote{{Ratings: []int{2, 3}, Consent: tc.consent[0], Note: "甜"}, {Ratings: []int{3, 0}, Consent: tc.consent[1], Note: "暖"}}
+			if tc.withoutNotes {
+				r.Forms[0].Note, r.Forms[1].Note = "", ""
+			}
+			var provider Judge = judge
+			if tc.disabled {
+				provider = nil
+			}
+			r.rank(t.Context(), provider)
+			if calls != tc.calls || r.Choice != 0 || r.Ranking[0].Score != tc.score || r.Mode != tc.mode {
+				t.Fatalf("score %v calls %d mode %s", r.Ranking, calls, r.Mode)
 			}
 		})
 	}

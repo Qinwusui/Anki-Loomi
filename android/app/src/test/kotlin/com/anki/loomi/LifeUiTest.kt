@@ -35,7 +35,7 @@ class LifeUiTest {
     /** 功能页仅能请求预览，必须确认后才能生成。 */
     @Test fun inputCannotSkipPreview(): Unit {
         val events = mutableListOf<LifeIntent>()
-        val state = LifePanel(session = "s", remote = LifeState(enabled = true,
+        val state = LifePanel(session = "s", remote = LifeState(enabled = true, autoChat = true,
             features = listOf(LifeFeature("date", enabled = true))),
             form = LifeRequest("preview", "date"))
         ui.setContent {
@@ -48,7 +48,7 @@ class LifeUiTest {
         ui.runOnIdle { assertEquals(listOf(LifeIntent.Preview), events) }
     }
 
-    /** 旋转前的原图和元数据不直接外发，预览和请求使用同一张压缩 JPEG。 */
+    /** 本地导出时限制分辨率并去掉元数据。 */
     @Test fun photoIsResizedAndReencoded(): Unit {
         val source = Bitmap.createBitmap(2400, 800, Bitmap.Config.ARGB_8888)
         val out = ByteArrayOutputStream()
@@ -66,7 +66,7 @@ class LifeUiTest {
     /** 总入口经过预览进入私有草稿。点击分享后仍可以取消，不会触发网络回写。 */
     @Test fun menuPreviewAndPrivateDraft(): Unit {
         val calls = mutableListOf<String>()
-        val state = LifeState(enabled = true, features = listOf(LifeFeature("date", enabled = true)))
+        val state = LifeState(enabled = true, autoChat = true, features = listOf(LifeFeature("date", enabled = true)))
         val bindings = module {
             viewModel {
                 LifeModel { _, request ->

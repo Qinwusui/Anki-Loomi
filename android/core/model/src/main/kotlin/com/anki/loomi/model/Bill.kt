@@ -43,6 +43,7 @@ data class BillSnapshot(
     val token: String = "",
     val preview: String = "",
     val reports: List<BillReport> = emptyList(),
+    @SerialName("auto_chat") val autoChat: Boolean = false,
 )
 
 /** 每一份报告具有独立可见性。同批次的个人与共同报告可在本机按币种合计。 */

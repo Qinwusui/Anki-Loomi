@@ -165,7 +165,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                         if (event.couple_id != identity.pair.id) return@collect
                         safely {
                             when (event.type) {
-                                "chat.message" -> {
+                                "chat.message", "chat.card" -> {
                                     val row = codec.decodeFromJsonElement<Message>(event.data)
                                     receiveMessages(dao, identity, listOf(row))
                                     if (row.senderId == identity.uid && !row.attachmentsJson.isNullOrBlank()) delivered.emit(row)
@@ -221,7 +221,8 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     suspend fun catchUp(identity: Membership, full: Boolean = false): Unit = historyLock.withLock {
         val dao = storage.open().timeline()
         val cursor = dao.last(identity.key)
-        var seq = if (full) 0L else cursor ?: 0L
+        val pending = if (full || cursor == null) null else dao.pendingReview(identity.key)
+        var seq = if (full) 0L else minOf(cursor ?: 0L, pending?.minus(1) ?: Long.MAX_VALUE)
         // 首次拉取整个历史库时，沿用原来的 30 秒新消息窗口。
         val since = if (cursor == null) now() - 30 else 0L
         while (current.value == identity) {

@@ -365,6 +365,10 @@ class MediaTransfers internal constructor(
             uploading.withPermit {
                 store.send(identity, job, job.outgoingMedia(), job.parts.mapNotNull { it.uploaded?.mediaId })
             }
+            // 分析只在原消息送达后进入当前身份的作用域，不占用上传并发，不阻塞消息交付。
+            if (job.parts.any { it.uploaded?.kind == "image" }) {
+                host.launch { safely { store.tagImages(identity, job) } }
+            }
             return null
         }
     }

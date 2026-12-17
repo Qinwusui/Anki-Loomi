@@ -8,6 +8,15 @@ import org.junit.Test
 class DecisionTest {
     private val current = DecisionRound("id", 1, "晚餐", listOf("面","饭"), "invite", -1, false, false, false, "", 1)
 
+    @Test fun confirmationExplainsSharingOnlyOnSupportedServers() {
+        val legacy = codec.decodeFromString<DecisionSnapshot>("""{"available":true}""")
+        assertFalse(legacy.auto_card)
+        assertTrue(legacy.confirmationNotice().contains("暂不支持"))
+        val supported = legacy.copy(auto_card = true)
+        assertTrue(supported.confirmationNotice().contains("最终已选项"))
+        assertFalse(supported.copy(available = false).confirmationNotice().contains("Google"))
+    }
+
     @Test fun partnerUpdateKeepsDraftButReplacementDoesNot() {
         val draft = DecisionVote(listOf(3,0), note = "热的")
         val state = Screen(DecisionSnapshot(current), Page.Current, vote = draft)

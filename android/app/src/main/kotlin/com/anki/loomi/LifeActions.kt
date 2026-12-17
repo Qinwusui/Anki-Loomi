@@ -184,7 +184,7 @@ internal fun LifeDraftActions(
         null -> Unit
         LifeTool.Receipt -> if (api != null) LedgerActions(draft, member, api, state, ::submit)
         LifeTool.Chat, LifeTool.Reflect -> if (active && chat != null) {
-            Muted("追加到现有草稿，仍需在聊天页手动发送。")
+            Muted("可另外将文案追加到聊天输入框，以自己的身份编辑并发送。")
             Action("写入聊天输入框", "life.chat.insert", draft.body.isNotBlank()) {
                 chat(draft.body)
                 onClose()
@@ -208,7 +208,7 @@ internal fun LifeDraftActions(
                     surprise = surprise.copy(date = it)
                 }
                 Muted(when {
-                    days == null -> "设置有效日期即可查看倒计时。日期和清单仅自己可见。"
+                    days == null -> "设置有效日期即可查看倒计时。日期和勾选进度仅自己可见。"
                     days == 0L -> "今天就是惊喜日！"
                     days > 0 -> "距离惊喜日还有 $days 天"
                     else -> "惊喜日已过 ${-days} 天"
@@ -323,6 +323,7 @@ private fun LedgerActions(
                         listOf(it.title, it.body).filter(String::isNotBlank).joinToString(" · "))
                 }
             }
+            Muted("入账后双方均可在账本查看流水。只有共同账户的入账摘要会发到聊天。")
             ReceiptEditor(rows, available, history, member.uid, state.running) { submit(LifeChange.Ledger(draft.id, it)) }
         }
     }
@@ -384,10 +385,10 @@ private fun PlanEditor(
     }
 }
 
-/** 惊喜不直接共享。纪念日只提交用户确认的中性标题与日期，不带任务或计划。 */
+/** 惊喜筹备进度不直接共享。纪念日只提交用户确认的中性标题与日期，不带任务或计划。 */
 @Composable
 private fun ReminderEditor(state: ActionState, submit: (LifeChange) -> Unit): Unit {
-    Muted("惊喜方案仅自己可见。如需共同提醒，请填写不会泄露惊喜的标题。")
+    Muted("此处的筹备进度仅自己可见，设置共同提醒后双方都能查看提醒。")
     var title by remember { mutableStateOf("重要的日子") }
     var text by remember { mutableStateOf("") }
     FluentInput("双方可见的标题", title, Modifier.testTag("life.reminder.title")) { title = it }

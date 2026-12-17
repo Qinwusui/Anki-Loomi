@@ -14,7 +14,7 @@ internal enum class LifeTool(
     val key: String, val label: String, val hint: String,
     val sources: List<String> = emptyList(), val styles: List<String> = emptyList(),
 ) {
-    Review("review", "恋爱周报", "想回顾哪些时刻？默认仅汇总统计",
+    Review("review", "恋爱回顾", "想回顾哪些时刻？默认仅汇总统计",
         listOf("post", "wish", "footprint", "anniversary", "message"), listOf("温柔", "幽默", "简洁")),
     Receipt("receipt", "智能记账", "例如，昨天午餐 58 元，地铁 6 元", listOf("message")),
     Date("date", "约会规划", "城市、预算、兴趣或时间安排",
@@ -23,7 +23,7 @@ internal enum class LifeTool(
     Reflect("reflect", "答案解读", "选一道双方已回答的问题，补充你想了解的方面", listOf("question")),
     Memoir("memoir", "恋爱回忆录", "写下我们的故事，或选择共同回忆",
         listOf("post", "wish", "footprint", "anniversary", "message", "photo"), listOf("散文", "书信", "时间线")),
-    Chat("chat", "聊天助手", "写下想表达的话，或选择双方同意使用的消息",
+    Chat("chat", "聊天助手", "写下想表达的话，或选择聊天消息",
         listOf("message"), listOf("回复", "润色", "道歉", "情书", "总结", "提炼待办", "提取约定日期")),
     Surprise("surprise", "纪念日惊喜", "纪念日、预算和对方的喜好",
         listOf("anniversary", "wish", "post"), listOf("温馨", "浪漫", "创意")),
@@ -31,7 +31,7 @@ internal enum class LifeTool(
 
     /** 入口和手动切换共用空白表单，防止跨功能夹带旧照片。 */
     fun form(): LifeRequest = LifeRequest("preview", key,
-        period = if (this == Review) "week" else "", style = styles.firstOrNull().orEmpty())
+        period = if (this == Review) "month" else "", style = styles.firstOrNull().orEmpty())
 }
 
 /** 服务端快照、当前编辑内容及一次性预览仅在所属面板存活期间保留。 */
@@ -54,8 +54,8 @@ internal data class LifePanel(
     val canShare: Boolean get() = !remote.testing && draft?.let {
         it.owner && !it.shared && it.feature != "receipt" && it.feature != "surprise"
     } == true
-    val bothAgree: Boolean get() = remote.consent && remote.partnerConsent
-    val photoIds: List<String> get() = remote.sources.filter { it.kind == "photo" && it.id in form.ids }.map { it.id }
+    /** 保持选择顺序，与服务端逐项核验图片引用的顺序相同。 */
+    val photoIds: List<String> get() = form.ids.filter { id -> remote.sources.any { it.kind == "photo" && it.id == id } }
     val imageCount: Int get() = photoIds.size + form.images.size
     /** 每次新预览都重新核对实际解码成功的图片。 */
     val canConfirm: Boolean get() = canPreview && remote.requestId.isNotBlank() && remote.token.isNotBlank() && remote.preview.isNotBlank() &&
@@ -63,7 +63,7 @@ internal data class LifePanel(
     val canPreview: Boolean get() {
         val feature = tool ?: return false
         val rule = option ?: return false
-        if (unsupported || busy || !remote.enabled || !rule.enabled) return false
+        if (unsupported || busy || !remote.enabled || !remote.autoChat || !rule.enabled) return false
         if (form.ids.size > 12 || imageCount > 4 || form.ids.any { !allowed(it) }) return false
         if (form.text.codePointCount(0, form.text.length) > 2000) return false
         return when (feature) {
@@ -77,7 +77,7 @@ internal data class LifePanel(
     fun allowed(id: String): Boolean {
         val source = remote.sources.find { it.id == id } ?: return false
         val feature = tool ?: return false
-        return source.kind in feature.sources && (source.kind != "message" || bothAgree)
+        return source.kind in feature.sources
     }
 }
 
@@ -92,7 +92,6 @@ internal sealed interface LifeIntent {
     data class Attach(val load: suspend () -> List<String>) : LifeIntent
     data class Remove(val index: Int) : LifeIntent
     data class View(val id: String) : LifeIntent
-    data class Consent(val agree: Boolean) : LifeIntent
     data object Preview : LifeIntent
     data object Edit : LifeIntent
     data class ImageStatus(val token: String, val index: Int, val ready: Boolean) : LifeIntent
@@ -109,6 +108,7 @@ internal sealed interface LifeIntent {
 /** 同时至多处理一个请求，关闭或切换会话同步取消底层 Ktor 调用。 */
 internal class LifeModel(
     private val online: Flow<Boolean> = emptyFlow(),
+    private val safePhoto: suspend (String) -> String = { throw RequestFailure(400, "暂时无法处理相册图片") },
     private val request: suspend (String, LifeRequest?) -> LifeState,
 ) :
     ScreenModel<LifePanel, LifeIntent>(LifePanel()) {
@@ -117,7 +117,7 @@ internal class LifeModel(
 
     /** 编辑任一字段都移除之前的确认凭据。 */
     private fun edit(next: LifeRequest): Unit = reduce {
-        copy(form = next, selected = "", decoded = emptySet(), error = "",
+        copy(form = next.copy(albumImages = emptyList()), selected = "", decoded = emptySet(), error = "",
             remote = remote.copy(preview = "", token = "", requestId = "", message = ""))
     }
 
@@ -183,7 +183,6 @@ internal class LifeModel(
                 edit(input)
                 reduce { copy(selected = intent.id) }
             }
-            is LifeIntent.Consent -> fetch(LifeRequest("consent", agree = intent.agree))
             LifeIntent.Preview -> if (s.canPreview) fetch(input)
             LifeIntent.Edit -> edit(input)
             is LifeIntent.ImageStatus -> if (intent.token.isNotBlank() && intent.token == s.remote.token &&
@@ -274,9 +273,19 @@ internal class LifeModel(
 
     /** 请求完成后用整份可见快照替换旧历史。 */
     private fun fetch(command: LifeRequest? = null): Unit = work(command) {
-        val result = request(state.value.session, command)
+        val snapshot = state.value
+        // 相册引用只在预览时解析一次，确认时复用实际展示过的已遮挡图片。
+        val prepared = if (command?.action == "preview") {
+            command.copy(albumImages = snapshot.photoIds.map { safePhoto(it) })
+        } else command
         currentCoroutineContext().ensureActive()
-        reduce { receive(result, command) }
+        val result = request(snapshot.session, prepared)
+        currentCoroutineContext().ensureActive()
+        reduce {
+            val next = receive(result, prepared)
+            if (prepared?.action == "preview" && next.remote.token.isNotEmpty())
+                next.copy(form = prepared) else next
+        }
     }
 
     /** 只打开明确关联的草稿；同一功能的历史条目不能充当本次结果。 */
@@ -297,7 +306,11 @@ internal class LifeModel(
         val missing = result.message.isBlank() && requested.isNotEmpty() && incoming.isEmpty() && command?.action != "ack"
         return copy(remote = snapshot.copy(drafts = history, tasks = tasks), selected = shown,
             decoded = emptySet(), unsupported = false, confirming = "", reload = false,
-            error = if (missing) "暂时无法确认结果，请刷新查看草稿。" else "",
+            error = when {
+                !result.autoChat -> "当前服务暂不支持新版本的 AI 隐私保护，已暂停生成。"
+                missing -> "暂时无法确认结果，请刷新查看草稿。"
+                else -> ""
+            },
             form = if (draft != null && command?.action == "confirm") tool?.form() ?: form else form)
     }
 }

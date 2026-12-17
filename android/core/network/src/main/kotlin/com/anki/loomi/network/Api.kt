@@ -47,6 +47,10 @@ internal fun engine(): HttpClient = HttpClient(OkHttp) {
 @Serializable
 private class BasemapCredential(val key: String)
 
+/** 机器人只读列表兼容空库返回的 null。 */
+@Serializable
+private data class BotRows<T>(val rows: List<T>? = null)
+
 /** 统一认证和错误处理，严格限制携带 Bearer 的目标地址。 */
 class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     private val client: HttpClient = engine(), private val base: String = BASE,
@@ -121,10 +125,12 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
                     method = verb
                     bearerAuth(token)
                     // 仅为可能等待模型生成的请求放宽超时。
-                    if ((path == "finance/analysis" || path == "life-ai") && body != null) {
+                    val aiPath = path == "finance/analysis" || path == "life-ai" || path == "chat/bot"
+                    if (aiPath && body != null) {
                         timeout { requestTimeoutMillis = 75_000; socketTimeoutMillis = 75_000 }
                     }
                     if (path == "presence" || path.startsWith("presence/")) header("X-Loomi-Location", "2")
+                    if (aiPath) header("X-Loomi-AI", "2")
                     if (path == "cycle" || path.startsWith("cycle/")) header("X-Loomi-Cycle", "2")
                     if (body != null) {
                         contentType(ContentType.Application.Json)
@@ -133,6 +139,22 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
                 }
             })
         }
+
+    /** 指令独立于离线聊天队列，意外断线时使用原操作编号手动重试。 */
+    suspend fun bot(session: String, couple: String, request: BotRequest? = null): BotResult = withContext(io) {
+        if (request == null) call("chat/bot?couple=${couple.encodeURLParameter()}", expectedSessionId = session)
+        else call("chat/bot", codec.encodeToString(request), expectedSessionId = session)
+    }
+
+    /** 读取或修改画像；修改时由服务端核对本人所有权。 */
+    suspend fun botTraits(session: String, couple: String, edit: TraitEdit?): List<BotTrait> {
+        val path = if (edit == null) "bots/profiles?couple=${couple.encodeURLParameter()}" else "bots/profiles"
+        return call<BotRows<BotTrait>>(path, edit?.let { codec.encodeToString(it) }, expectedSessionId = session).rows.orEmpty()
+    }
+
+    /** 查看已生成的周报，无副作用。 */
+    suspend fun botReports(session: String, couple: String): List<BotReport> =
+        call<BotRows<BotReport>>("bots/weekly?couple=${couple.encodeURLParameter()}", expectedSessionId = session).rows.orEmpty()
 
     /** 读取可用来源或提交指定操作，登录切换后不再发送旧草稿。 */
     suspend fun lifeAI(session: String, request: LifeRequest? = null): LifeState = withContext(io) {
@@ -143,6 +165,16 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     /** 收据经用户核对后，按草稿唯一标识原子入账。 */
     suspend fun lifeEntries(session: String, id: String, entries: List<TransactionInput>): Accepted =
         call("life-ai/entries", codec.encodeToString(LifeEntries(id, entries)), expectedSessionId = session)
+
+    /** 不在本机落盘实时来源的详情。 */
+    suspend fun chatLinks(session: String, couple: String, source: String, id: String, offset: Int): List<ChatLink> =
+        call<BotRows<ChatLink>>("chat/links?couple=${couple.encodeURLParameter()}&source=${source.encodeURLParameter()}" +
+            "&id=${id.encodeURLParameter()}&offset=$offset", expectedSessionId = session).rows.orEmpty()
+
+    /** 发送与预览的权限核验独立，重试沿用原请求标识。 */
+    suspend fun sendLink(session: String, link: SendLink): Unit {
+        call<BotRows<ChatLink>>("chat/links", codec.encodeToString(link), expectedSessionId = session)
+    }
 
     suspend fun devices(admin: Boolean = false): List<Device> = call(if (admin) "admin/devices" else "devices")
     suspend fun kick(id: String, admin: Boolean = false): Accepted =
@@ -388,6 +420,16 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
             put("media_ids", codec.encodeToJsonElement(ids))
         }
         return call("chat/media/send", body.toString(), expectedSessionId = sessionId)
+    }
+
+    /** 聊天图片只补充固定标签。独立请求不改变原有媒体上传协议。 */
+    suspend fun chatImageTags(couple: String, clientId: String, tags: List<String>, session: String): Unit {
+        val body = buildJsonObject {
+            put("couple_id", couple)
+            put("client_msg_id", clientId)
+            put("tags", codec.encodeToJsonElement(tags))
+        }
+        call<Accepted>("chat/image-tags", body.toString(), expectedSessionId = session)
     }
 
     /** 仅取消同一会话的待发附件。已送达时由服务端明确返回冲突。 */

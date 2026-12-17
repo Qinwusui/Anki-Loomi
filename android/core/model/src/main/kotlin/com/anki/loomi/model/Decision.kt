@@ -38,4 +38,6 @@ data class DecisionRequest(
 data class DecisionSnapshot(
     val current: DecisionRound? = null, val history: List<DecisionRound> = emptyList(),
     val available: Boolean = false,
+    /** 是否由服务端在双方确认后原子发布结果。旧服缺少该字段。 */
+    val auto_card: Boolean = false,
 )

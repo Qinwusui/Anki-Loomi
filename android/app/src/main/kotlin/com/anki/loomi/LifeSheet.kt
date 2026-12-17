@@ -122,11 +122,12 @@ internal fun LifeSheet(s: LifePanel, send: (LifeIntent) -> Unit, close: () -> Un
 @Composable
 private fun LifeMenu(s: LifePanel, send: (LifeIntent) -> Unit): Unit {
     HeroGlassCard("life.welcome") {
-        PillBadge(if (s.remote.testing) "测试模式" else "仅自己可见", Tone.Love, icon = Icons.Rounded.Lock)
+        PillBadge(if (s.remote.testing) "测试模式" else "结果自动发到聊天", Tone.Love, icon = Icons.Rounded.ChatBubble)
         Heading("一起记录，也一起计划")
-        Muted("先预览，再决定是否发送给 AI。结果保存在私人草稿，分享前会再次确认。")
+        Muted("普通聊天可作为 AI 素材，发送前会过滤敏感信息。正式生成结果会自动发给双方，记账草稿和个人备注除外。")
     }
-    if (!s.remote.enabled && !s.busy) Muted("服务暂未开放，仍可查看已有草稿或撤回同意。")
+    if (s.remote.enabled && !s.remote.autoChat) Muted("服务端升级后可生成并自动发送到聊天。")
+    if (!s.remote.enabled && !s.busy) Muted("服务暂未开放，仍可查看已有草稿。")
     val palette = LocalFluentPalette.current
     val rows = remember { LifeTool.entries.chunked(2) }
     rows.forEach { tools ->
@@ -151,7 +152,6 @@ private fun LifeMenu(s: LifePanel, send: (LifeIntent) -> Unit): Unit {
             if (tools.size == 1) Spacer(Modifier.weight(1f))
         }
     }
-    LifeConsent(s, send)
     LifeHistory(s.remote.drafts, send)
 }
 
@@ -168,22 +168,6 @@ private val LifeTool.icon: ImageVector get() = when (this) {
     LifeTool.Wish -> Icons.Rounded.Star
 }
 
-/** 个人授权不替代伴侣授权，也不自动选择任何一条消息。 */
-@Composable
-private fun LifeConsent(s: LifePanel, send: (LifeIntent) -> Unit): Unit {
-    val mine = s.remote.consent
-    GlassCard("聊天素材", "life.authorization") {
-        Muted("双方同意后，可选聊天消息作为 AI 素材。只发送勾选并确认的内容，可随时撤回同意。")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PillBadge(if (mine) "我已同意" else "我未同意", if (mine) Tone.Success else Tone.Warning)
-            PillBadge(if (s.remote.partnerConsent) "对方已同意" else "对方未同意", Tone.Primary)
-        }
-        Action(if (mine) "撤回同意" else "同意选用聊天消息", "life.consent", !s.busy && (mine || s.remote.enabled)) {
-            send(LifeIntent.Consent(!mine))
-        }
-    }
-}
-
 /** 使用预定义选项和自由文本组合输入，消息及照片只按显式选择附带。 */
 @Composable
 private fun LifeInput(tool: LifeTool, s: LifePanel, send: (LifeIntent) -> Unit): Unit {
@@ -192,20 +176,22 @@ private fun LifeInput(tool: LifeTool, s: LifePanel, send: (LifeIntent) -> Unit):
         Action("全部工具", "life.menu", !s.busy) { send(LifeIntent.Select("")) }
         if (!s.remote.enabled || s.option?.enabled != true) PillBadge("暂未开放", Tone.Warning)
         else if (s.remote.testing) PillBadge("隔离测试", Tone.Warning)
+        else if (!s.remote.autoChat) Muted("当前服务端版本较低，升级后可生成。")
+        else if (tool != LifeTool.Receipt) PillBadge("生成结果双方可见", Tone.Love)
     }
     HeroGlassCard("life.editor") {
         when (tool) {
             LifeTool.Review -> {
-                val periods = remember { listOf("week", "month", "year") }
-                FluentSegmentedControl(listOf("上周", "上月", "去年"), periods.indexOf(input.period).coerceAtLeast(0),
+                val periods = remember { listOf("month", "year") }
+                FluentSegmentedControl(listOf("上月", "去年"), periods.indexOf(input.period).coerceAtLeast(0),
                     tags = periods.map { "life.period.$it" }) { send(LifeIntent.Period(periods[it])) }
-                Muted("汇总上一个完整周期，未选消息时不会附带聊天原文。")
+                Muted("小记会在每周日早上 10 点自动发送周报。这里可以回顾上月或去年。")
             }
             LifeTool.Date -> Muted("生成三套方案，将参考已共享的天气和见面日。")
             LifeTool.Receipt -> Muted("请先遮挡卡号、电话、地址等隐私信息。核对明细后才能入账。")
             LifeTool.Daily -> Muted("一次准备 30 天的问题，每天解锁一道。")
-            LifeTool.Surprise -> Muted("计划仅自己可见，不会分享给伴侣。")
-            LifeTool.Chat -> Muted("只提供草稿，不会替你发送。")
+            LifeTool.Surprise -> Muted("生成的惊喜方案会自动发给伴侣。私人备注和筹备进度仅自己可见。")
+            LifeTool.Chat -> Muted("生成的文案将以机器人身份发到两人聊天。")
             LifeTool.Reflect -> Muted("仅可解读双方都已回答的问题。")
             LifeTool.Memoir -> Muted("选取照片或文字，整理成分章节的回忆录。")
             LifeTool.Wish -> Muted("把共同心愿拆成储蓄目标和行动清单。")
@@ -223,11 +209,10 @@ private fun LifeInput(tool: LifeTool, s: LifePanel, send: (LifeIntent) -> Unit):
         }
         FluentInput(tool.hint, input.text, Modifier.testTag("life.text"), lines = 5) { send(LifeIntent.Text(it)) }
         if (input.text.length > 1800) Muted("${input.text.codePointCount(0, input.text.length)} / 2000 字")
-        if (tool == LifeTool.Receipt || tool == LifeTool.Memoir) LifePicker(s.imageCount, send)
+        if (tool == LifeTool.Receipt || tool == LifeTool.Memoir) LifePicker(s.imageCount, send, tool == LifeTool.Receipt)
         LifePhotos(s.photoIds, input.images) { send(LifeIntent.Remove(it)) }
     }
-    if ("message" in tool.sources && !s.bothAgree) LifeConsent(s, send)
-    if ("message" in tool.sources && s.bothAgree) Muted("仅可选择最近 100 条有效文字消息。")
+    if ("message" in tool.sources) Muted("仅可选择最近 100 条有效文字消息。")
     LifeSources(tool, s, send)
     FluentButton("预览发送内容", ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("life.preview"),
         icon = Icons.Rounded.Visibility, enabled = s.canPreview) { send(LifeIntent.Preview) }
@@ -237,11 +222,11 @@ private fun LifeInput(tool: LifeTool, s: LifePanel, send: (LifeIntent) -> Unit):
 /** 按来源类型筛选，限制长列表高度，失效的快捷入口必须由用户明确移除。 */
 @Composable
 private fun LifeSources(tool: LifeTool, s: LifePanel, send: (LifeIntent) -> Unit): Unit {
-    val groups = remember(s.remote.sources, tool, s.bothAgree) {
-        s.remote.sources.filter { it.kind in tool.sources && (it.kind != "message" || s.bothAgree) }.groupBy { it.kind }
+    val groups = remember(s.remote.sources, tool) {
+        s.remote.sources.filter { it.kind in tool.sources }.groupBy { it.kind }
     }
     s.form.ids.filterNot(s::allowed).forEach { id ->
-        Muted("素材已不可用。聊天仅支持双方同意后的最近 100 条有效文字消息，请刷新或移除此项。")
+        Muted("素材已不可用。聊天选择器展示最近 100 条有效文字消息，请刷新或移除此项。")
         Action("移除不可用项", "life.invalid.$id") { send(LifeIntent.Source(id)) }
     }
     if (tool == LifeTool.Reflect && groups.isEmpty()) Muted("还没有双方都已回答的问题")
@@ -279,14 +264,19 @@ private fun LifePreview(s: LifePanel, send: (LifeIntent) -> Unit): Unit {
     PillBadge("预览 · 尚未生成", Tone.Primary)
     Text(s.remote.preview, Modifier.testTag("life.summary"), fontSize = 14.sp, lineHeight = 22.sp)
     key(s.remote.token) {
-        LifePhotos(s.photoIds, s.form.images, onStatus = { index, ready ->
+        LifePhotos(emptyList(), s.form.albumImages + s.form.images, onStatus = { index, ready ->
             send(LifeIntent.ImageStatus(s.remote.token, index, ready))
         }, remove = { index ->
             if (index < s.photoIds.size) send(LifeIntent.Source(s.photoIds[index]))
             else send(LifeIntent.Remove(index - s.photoIds.size))
         })
     }
-    Muted("确认后将以上信息交给 AI 处理，生成结果仅自己可见。")
+    Muted(when {
+        s.remote.testing -> "隔离测试只对自己可见，不发到聊天。"
+        s.tool == LifeTool.Receipt -> "确认后生成仅本人可见的记账草稿，核对并确认后才会入账。"
+        s.tool == LifeTool.Daily -> "确认后生成 30 道题，每天只将当天解锁的问题发到两人聊天。"
+        else -> "确认后将上述素材交给 AI 处理，结果会自动发到两人聊天，删除草稿不会撤回已发卡片。"
+    })
     FluentButton("确认并生成", ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("life.confirm"),
         enabled = s.canConfirm) { send(LifeIntent.Confirm) }
     Action("返回修改", "life.edit", !s.busy) { send(LifeIntent.Edit) }
@@ -321,7 +311,7 @@ private fun LifeHistory(drafts: List<LifeDraft>, send: (LifeIntent) -> Unit): Un
 private fun LifeDraft.visibility(): String = when {
     !owner -> "对方分享"
     shared -> "已分享"
-    else -> "仅自己"
+    else -> "本人草稿"
 }
 
 /** 分享和删除需要逐次确认，功能专属的后续动作仍按原有业务授权处理。 */
@@ -353,14 +343,14 @@ private fun LifeResult(draft: LifeDraft, s: LifePanel, send: (LifeIntent) -> Uni
     val command = pending
     if (command == null) {
         Actions {
-            if (s.canShare) Action("分享给伴侣", "life.share", available) { pending = LifeIntent.Share }
+            if (s.canShare) Action("共享历史草稿", "life.share", available) { pending = LifeIntent.Share }
             FluentButton("删除草稿", ButtonStyle.Danger, Modifier.testTag("life.delete"), enabled = available) {
                 pending = LifeIntent.Delete
             }
         }
     } else {
         val delete = command == LifeIntent.Delete
-        Muted(if (delete) "删除后无法恢复，已分享的内容也会从草稿列表中移除。"
+        Muted(if (delete) "删除后无法恢复，已发到聊天的结果仍会保留。"
             else "分享后，伴侣也能在历史草稿中查看这份内容。")
         Actions {
             Action("取消", "life.cancel") { pending = null }

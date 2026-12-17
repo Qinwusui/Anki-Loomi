@@ -1,0 +1,130 @@
+package com.anki.loomi
+
+import android.app.Application
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import com.anki.loomi.chat.buildChatItems
+import com.anki.loomi.chat.BotEvent
+import com.anki.loomi.chat.BotUi
+import com.anki.loomi.chat.ChatScreen
+import com.anki.loomi.chat.Intent
+import com.anki.loomi.chat.State
+import com.anki.loomi.designsystem.FluentGlassTheme
+import com.anki.loomi.designsystem.LocalMember
+import com.anki.loomi.model.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** 验证真实聊天输入区的补全和写入卡片，不依赖网络、不调用真实账号。 */
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class, qualifiers = "w390dp-h844dp")
+class BotChatUiTest {
+    @get:Rule val ui = createComposeRule()
+    private val member = Membership("me", Couple("pair", status = "active", partnerId = "other"))
+
+    @Test fun commandCompletionMovesCursorAfterTheInsertedPrefix() {
+        val text = mutableStateOf("/")
+        ui.setContent {
+            FluentGlassTheme {
+                CompositionLocalProvider(LocalMember provides member) {
+                    ChatScreen(State(), draft = text.value) { event ->
+                        if (event is Intent.Bot) (event.event as? BotEvent.Complete)?.let { text.value = it.text }
+                        if (event is Intent.Type) text.value = event.text
+                    }
+                }
+            }
+        }
+        ui.onNodeWithTag("bot.command.Ledger").performClick()
+        ui.onNodeWithTag("chat.input").performTextInput("午餐 18")
+        ui.runOnIdle { assertEquals("/记账 午餐 18", text.value) }
+    }
+
+    @Test fun suggestionsDoNotAutoSendAndOrdinaryTextHidesThePanel() {
+        val text = mutableStateOf("/")
+        val events = mutableListOf<Intent>()
+        ui.setContent {
+            FluentGlassTheme {
+                CompositionLocalProvider(LocalMember provides member) {
+                    ChatScreen(State(), draft = text.value) { events.add(it) }
+                }
+            }
+        }
+        ui.onNodeWithTag("bot.command.Ledger").performClick()
+        ui.runOnIdle {
+            assertTrue(Intent.Bot(BotEvent.Complete("/记账 ")) in events)
+            assertTrue(events.none { it is Intent.Send })
+            text.value = "@"
+        }
+        ui.onNodeWithTag("bot.choose.Ji").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertTrue(Intent.Bot(BotEvent.Complete("@小记 ", BotIdentity.Ji)) in events)
+            assertTrue(events.none { it is Intent.Send })
+            text.value = "contact@example.org"
+        }
+        ui.onNodeWithTag("bot.menu").assertDoesNotExist()
+    }
+
+    @Test fun systemDecisionExpandsWithoutOpeningAnotherRound() {
+        val snapshot = ChatCard(BotIdentity.Xuan, "decision", "周末计划", "记得带水。", "徒步", listOf("看展", "听歌", "游泳"))
+        val row = Message(id = "result", clientMsgId = "result", seq = 3, senderId = "other", msgType = "text",
+            botCard = codec.encodeToString(snapshot), createdAt = 1797336000L)
+        val items = buildChatItems(listOf(row), emptyList(), "me")
+        ui.setContent {
+            FluentGlassTheme {
+                CompositionLocalProvider(LocalMember provides member) {
+                    ChatScreen(State(items = items, pageReady = true)) {}
+                }
+            }
+        }
+        ui.onNodeWithText("一起决定 · 双方已确认").assertExists()
+        ui.onNodeWithText("已选　徒步").assertExists()
+        ui.onNodeWithText("记得带水。").assertExists()
+        ui.onNodeWithText("游泳", substring = true).assertDoesNotExist()
+        ui.onNodeWithTag("chat.card.result").performClick()
+        ui.onNodeWithText("游泳", substring = true).assertExists()
+    }
+
+    @Test fun disabledDuringWriteAndShowsReceiptAfterConfirmation() {
+        val entry = BotEntry("a", 3900, "expense", "餐饮", "晚餐", 1797000000L)
+        val draft = BotDraft("d", 1, BotKind.Ledger, listOf(entry))
+        val card = BotUi(draft = draft, accounts = listOf(BotAccount("a", "现金", "personal")))
+        val state = mutableStateOf(card)
+        val actions = mutableListOf<BotEvent>()
+        ui.setContent {
+            FluentGlassTheme {
+                CompositionLocalProvider(LocalMember provides member) {
+                    ChatScreen(State(bot = state.value)) { event ->
+                        if (event is Intent.Bot) actions.add(event.event)
+                    }
+                }
+            }
+        }
+        ui.onNodeWithTag("bot.confirm").performClick()
+        ui.runOnIdle {
+            assertEquals(BotEvent.Write(BotAction.Confirm), actions.single())
+            state.value = card.copy(busy = BotAction.Confirm)
+        }
+        ui.onNodeWithTag("bot.confirm").assertIsNotEnabled()
+        ui.onNodeWithTag("bot.cancel").assertIsNotEnabled()
+        ui.runOnIdle { state.value = card.copy(success = true) }
+        ui.onNodeWithText("记账成功").assertExists()
+        ui.onNodeWithText("现金 · 支出 39.00 CNY").assertExists()
+        ui.onNodeWithTag("bot.confirm").assertDoesNotExist()
+        ui.onNodeWithTag("bot.done").performClick()
+        ui.runOnIdle { assertEquals(BotEvent.DismissSuccess, actions.last()) }
+    }
+}

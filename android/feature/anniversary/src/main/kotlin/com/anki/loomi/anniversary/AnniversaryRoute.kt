@@ -130,11 +130,14 @@ fun AnniversaryScreen(s: State, send: (Intent) -> Unit): Unit {
                         if (days != 0L) Muted(if (days == null) "日期待核对" else "天后")
                     }
                 }
+                if (member.writable) LocalChatLinks.current?.let { links ->
+                    Action("引用到聊天", "reference.anniversary." + row.id) { links.quote("anniversary", row.id) }
+                }
                 val assistant = LocalLifeAI.current
                 if (assistant != null && member.writable) Actions {
                     val sources = if (row.id == "love") emptyList() else listOf(row.id)
                     val hint = if (row.id == "love") "恋爱起始日 $start" else ""
-                    Action("秘密策划惊喜", "life.surprise." + row.id) { assistant.open("surprise", hint, sources) }
+                    Action("一起策划惊喜", "life.surprise." + row.id) { assistant.open("surprise", hint, sources) }
                     if (days != null && days in 0L..7L) Action("写周年回忆", "life.anniversary." + row.id) {
                         assistant.open("memoir", hint, sources)
                     }

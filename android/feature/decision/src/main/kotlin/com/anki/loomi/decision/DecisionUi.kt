@@ -227,7 +227,10 @@ internal fun Panel(s: Screen, send: (Event) -> Unit): Unit {
                     Page.Current -> if (r != null) {
                         Heading(r.title)
                         when {
-                            r.ready -> Summary(r, s.busy, send)
+                            r.ready -> {
+                                Summary(r, s.busy, send)
+                                if (!r.done && r.choice >= 0) Muted(s.snap.confirmationNotice())
+                            }
                             r.mine == null -> Ballot(r, s, send)
                             else -> {
                                 Muted("你已填写 · 等待对方提交")
@@ -273,7 +276,11 @@ private fun Footer(s: Screen, send: (Event) -> Unit) {
         }
         Page.Current -> when {
             r == null -> Unit
-            r.done -> Primary(if (r.shared) "已发到聊天" else "发送到聊天", "decision.share", !r.shared) { send(Event.Send("share")) }
+            r.done -> Muted(when {
+                r.shared -> "共同决定已发到聊天"
+                !s.snap.auto_card -> "当前服务暂不支持自动发到聊天"
+                else -> "双方已确认"
+            })
             r.ready && r.choice >= 0 -> Primary(
                 when {
                     r.confirmed -> "等待对方 · 撤销我的确认"
@@ -429,4 +436,11 @@ private fun DecisionPreview() {
 private fun VotePreview() {
     val r = DecisionRound("a", 1, "今晚吃什么？", listOf("椰子鸡","烤肉"), "m", -1, false, false, false, "", 1)
     FluentGlassTheme { DecisionStyle { Column { Ballot(r, Screen(vote = DecisionVote(listOf(2,1)))) {} } } }
+}
+
+/** 在任一方确认之前说明结果的发送方式和额外 AI 取材范围。 */
+internal fun DecisionSnapshot.confirmationNotice(): String = when {
+    !auto_card -> "当前服务暂不支持自动发到聊天"
+    available -> "双方确认后自动发到聊天。仅将决定名和最终已选项脱敏后发送给 Google 生成简短评价。"
+    else -> "双方确认后自动发到聊天，包含决定名、已选项和未选项。"
 }

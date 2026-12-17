@@ -21,6 +21,9 @@ import com.anki.loomi.designsystem.LocalMember
 import com.anki.loomi.model.Couple
 import com.anki.loomi.model.Membership
 import com.anki.loomi.model.Message
+import com.anki.loomi.model.BotIdentity
+import com.anki.loomi.model.ChatCard
+import com.anki.loomi.model.codec
 import com.anki.loomi.model.Session
 import com.anki.loomi.model.User
 import com.anki.loomi.model.now
@@ -57,6 +60,31 @@ class ChatAlertsTest {
     private val app = RuntimeEnvironment.getApplication()
     private val manager = app.getSystemService(NotificationManager::class.java)
     private val alerts = ChatAlerts(app)
+
+    /** 决定及周报各有通知，普通卡在十分钟内合并，通知不泄露卡片正文。 */
+    @Test fun automaticCardsGroupAndKeepPrivatePreviews(): Unit {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(app.getSystemService(KeyguardManager::class.java)).setKeyguardLocked(false)
+        fun notify(seq: Long, kind: String) {
+            val card = ChatCard(BotIdentity.Ji, kind, "不应显示的标题", body = "不应显示的详情")
+            alerts.receive(member, message.copy(id = "card$seq", seq = seq, botCard = codec.encodeToString(card)))
+        }
+        notify(1, "life")
+        notify(2, "digest")
+        val merged = manager.activeNotifications.single().notification
+        assertTrue(merged.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+        notify(3, "decision")
+        alerts.chatVisible(true)
+        notify(4, "weekly")
+        val all = manager.activeNotifications.map { it.notification }
+        assertEquals(3, all.size)
+        assertTrue(all.any { it.extras.getString(Notification.EXTRA_TEXT) == "你们有一条新的共同决定" })
+        val weekly = all.single { it.channelId == "weekly-reports" }
+        assertEquals(NotificationManager.IMPORTANCE_HIGH, manager.getNotificationChannel(weekly.channelId).importance)
+        assertTrue(all.none { it.extras.getString(Notification.EXTRA_TEXT).orEmpty().contains("不应显示") })
+        alerts.receive(member, ChatNotice.Read("pair", 3))
+        assertEquals("weekly-reports", manager.activeNotifications.single().notification.channelId)
+    }
 
     /** 迟到的旧撤回和已读不能清除同槽位的新通知。 */
     @Test fun recallAndReadOnlyClearMatchingNotifications(): Unit {

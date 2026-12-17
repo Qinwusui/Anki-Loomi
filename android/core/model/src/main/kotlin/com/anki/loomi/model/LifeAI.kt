@@ -22,6 +22,8 @@ data class LifeRequest(
     @SerialName("monthly_cents") val monthlyCents: Long = 0,
     val note: String = "",
     @SerialName("request_id") val requestId: String = "",
+    /** 共享相册引用的脱敏图，预览和提交使用同一份处理结果。 */
+    @SerialName("album_images") val albumImages: List<String> = emptyList(),
 )
 
 /** 票据入账以草稿 [id] 去重，所有明细一并提交。 */
@@ -33,8 +35,7 @@ data class LifeEntries(val id: String, val entries: List<TransactionInput>)
 data class LifeState(
     val enabled: Boolean = false,
     val testing: Boolean = false,
-    val consent: Boolean = false,
-    @SerialName("partner_consent") val partnerConsent: Boolean = false,
+    @SerialName("auto_chat") val autoChat: Boolean = false,
     val features: List<LifeFeature> = emptyList(),
     @SerialName("request_id") val requestId: String = "",
     val tasks: List<AiTask> = emptyList(),
@@ -51,7 +52,7 @@ data class LifeFeature(
     val feature: String, val label: String = "", val enabled: Boolean = false,
 )
 
-/** 仅返回用户可选的来源索引，聊天正文由服务端在授权后预览。 */
+/** 仅返回用户可选的来源索引，聊天正文由服务端过滤后预览。 */
 @Immutable @Serializable
 data class LifeSource(val id: String, val kind: String, val label: String = "")
 

@@ -67,6 +67,10 @@ interface TimelineDao {
     suspend fun recentUpTo(owner: String, seq: Long): List<StoredMessage>
     @Query("SELECT * FROM StoredMessage WHERE owner=:owner AND payload LIKE '%' || :token || '%' LIMIT 5")
     suspend fun findByToken(owner: String, token: String): List<StoredMessage>
+    /** 离线时只回查还在等待评价的旧卡片，避免全量拉取。 */
+    @Query("""SELECT min(seq) FROM StoredMessage WHERE owner=:key AND
+        json_extract(json_extract(payload,'$.bot_card'),'$.pending')=1""")
+    suspend fun pendingReview(key: String): Long?
     @Upsert suspend fun put(row: StoredMessage)
     @Query("SELECT payload FROM StoredMessage WHERE owner=:owner AND seq=:seq")
     suspend fun storedPayload(owner: String, seq: Long): String?
@@ -91,7 +95,7 @@ interface TimelineDao {
             if (msg.id == msgId && msg.recalledAt == null) {
                 put(StoredMessage(owner, msg.seq, codec.encodeToString(
                     msg.copy(recalledAt = recalledAt, contentMd = "", mediaId = null, quoteMsgId = null,
-                        cycleCard = 0, attachmentsJson = null)
+                        cycleCard = 0, attachmentsJson = null, botCard = null)
                 )))
                 break
             }
@@ -104,10 +108,15 @@ interface TimelineDao {
         var seq = last(owner) ?: 0
         for (message in messages) {
             // 在线卡片的 HTTP 回执可能晚于推送、已读或撤回，不能让旧回执复活消息。
-            val previous = if (message.seq <= seq || message.cycleCard == 1 || !message.attachmentsJson.isNullOrEmpty()) storedPayload(owner, message.seq)?.let {
+            val previous = if (message.botCard != null || message.seq <= seq || message.cycleCard == 1 || !message.attachmentsJson.isNullOrEmpty()) storedPayload(owner, message.seq)?.let {
                 codec.decodeFromString<Message>(it)
             } else null
             if (previous?.recalledAt == null) {
+                // 防止延迟的初始推送覆盖已完成的评价。
+                if (message.chatCard()?.pending == true && previous?.chatCard()?.pending == false) {
+                    if (message.seq == seq + 1) seq++
+                    continue
+                }
                 val value = if (previous?.readAt != null && message.readAt == null)
                     message.copy(readAt = previous.readAt) else message
                 put(StoredMessage(owner, message.seq, codec.encodeToString(value)))

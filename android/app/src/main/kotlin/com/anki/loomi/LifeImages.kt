@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.RequestFailure
 import com.anki.loomi.network.Api
+import com.anki.loomi.sync.SafeImages
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -31,7 +32,7 @@ import java.util.Base64
 import kotlinx.coroutines.*
 import org.koin.compose.koinInject
 
-/** 输入流按需重开，限制解码像素并应用 EXIF 方向，重新编码不会保留定位信息。 */
+/** 仅用于本地相册导出，禁止用此方法准备模型输入。 */
 internal fun lifeJPEG(open: () -> InputStream): String {
     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     open().use { BitmapFactory.decodeStream(it, null, options) }
@@ -75,7 +76,7 @@ internal fun lifeJPEG(open: () -> InputStream): String {
 
 /** 系统照片选择器只读取本次所选项，拒绝把过量选择静默裁掉。 */
 @Composable
-internal fun LifePicker(count: Int, send: (LifeIntent) -> Unit): Unit {
+internal fun LifePicker(count: Int, send: (LifeIntent) -> Unit, receipt: Boolean): Unit {
     val io = koinInject<CoroutineDispatcher>()
     val resolver = LocalContext.current.applicationContext.contentResolver
     val picker = rememberLauncherForActivityResult(PickMultipleVisualMedia(4)) { uris ->
@@ -84,7 +85,8 @@ internal fun LifePicker(count: Int, send: (LifeIntent) -> Unit): Unit {
             withContext(io) {
                 uris.map { uri ->
                     ensureActive()
-                    lifeJPEG { requireNotNull(resolver.openInputStream(uri)) }
+                    val open = { requireNotNull(resolver.openInputStream(uri)) }
+                    if (receipt) SafeImages.receipt(open) else SafeImages.album(open)
                 }
             }
         })
@@ -92,6 +94,9 @@ internal fun LifePicker(count: Int, send: (LifeIntent) -> Unit): Unit {
     Action("添加图片 · $count / 4", "life.images", count < 4) {
         picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
     }
+    Muted(if (receipt) "只上传本机识别后重绘的票据摘要，请核对金额。"
+        else "在本机遮挡文字、人脸和条码。识别可能有遗漏，请在预览中核对。")
+    Muted("ML Kit 在设备上识别图片，可能向 Google 发送使用和性能指标。")
 }
 
 /** 本机照片显示实际压缩数据，共享照片通过已有媒体鉴权链路加载。 */

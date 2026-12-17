@@ -27,7 +27,7 @@ import java.time.YearMonth
 class AnalysisUiTest {
     @get:Rule val ui = createComposeRule()
     private val month = YearMonth.of(2026, 12)
-    private val ready = BillSnapshot(enabled = true)
+    private val ready = BillSnapshot(autoChat = true, enabled = true)
     private val ledger = State(accounts = listOf(
         Account("a", "p", "me", "personal", name = "工资"),
         Account("b", "p", "partner", "personal", name = "对方"),

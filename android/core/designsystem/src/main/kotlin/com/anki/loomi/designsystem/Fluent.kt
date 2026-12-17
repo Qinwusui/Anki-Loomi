@@ -18,7 +18,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -32,6 +31,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.*
@@ -136,61 +136,39 @@ fun PillBadge(text: String, tone: Tone, modifier: Modifier = Modifier,
     }
 }
 
-/** 只在显式启用的页面及其弹层中让文字按钮使用毛玻璃胶囊。 */
-private val LocalGlassButtons = staticCompositionLocalOf { false }
-
-/** [content] 内的 FluentButton 和 Action 共享胶囊外观，离开页面后恢复原有风格。 */
+/** 兼容已有调用，按钮默认统一为玻璃胶囊，无须再嵌套额外的背景。 */
 @Composable
-fun GlassPillButtons(content: @Composable () -> Unit): Unit {
-    CompositionLocalProvider(LocalGlassButtons provides true, content = content)
-}
+fun GlassPillButtons(content: @Composable () -> Unit): Unit = content()
 
-/** 通用渐变与弱强调按钮。 */
+/** 全应用文字和图文操作按钮，按动作层级区分主题色和强调强度。 */
 @Composable
 fun FluentButton(label: String, style: ButtonStyle, modifier: Modifier = Modifier,
     icon: ImageVector? = null, enabled: Boolean = true, onClick: () -> Unit): Unit {
     val p = LocalFluentPalette.current
-    if (LocalGlassButtons.current) {
-        val accent = when (style) {
-            ButtonStyle.Danger -> p.danger
-            ButtonStyle.Love -> p.loveAccent
-            ButtonStyle.Primary, ButtonStyle.Tonal, ButtonStyle.Ghost -> p.primary
-        }
-        val strength = when (style) {
-            ButtonStyle.Primary, ButtonStyle.Love -> .24f
-            ButtonStyle.Tonal, ButtonStyle.Danger -> .13f
-            ButtonStyle.Ghost -> .05f
-        }
-        val overlay = remember(accent, enabled, strength) { SolidColor(accent.copy(if (enabled) strength else .04f)) }
-        // 点击区域与语义同属外层，背景跟随实际尺寸。禁用时只改变颜色，避免裁剪层随状态切换。
-        Box(
-            modifier = modifier
-                .clip(CircleShape)
-                .clickable(enabled, role = Role.Button, onClick = onClick),
-            contentAlignment = Alignment.Center,
-        ) {
-            GlassSurface(Modifier.matchParentSize(), pill = true, overlay = overlay) {}
-            ButtonLabel(label, icon, if (enabled) accent else p.textSecondary.copy(.58f))
-        }
-        return
+    val accent = when (style) {
+        ButtonStyle.Danger -> p.danger
+        ButtonStyle.Love -> p.loveAccent
+        ButtonStyle.Primary, ButtonStyle.Tonal, ButtonStyle.Ghost -> p.primary
     }
-    val fill = when (style) {
-        ButtonStyle.Primary -> Brush.linearGradient(listOf(p.primary, p.secondary))
-        ButtonStyle.Love -> Brush.linearGradient(listOf(p.loveAccent, Color(0xFFFF7A9F)))
-        ButtonStyle.Danger -> SolidColor(p.danger)
-        ButtonStyle.Ghost -> SolidColor(p.textPrimary.copy(.08f))
-        ButtonStyle.Tonal -> SolidColor(p.primary.copy(.13f))
+    val strength = when (style) {
+        ButtonStyle.Primary, ButtonStyle.Love -> .24f
+        ButtonStyle.Tonal, ButtonStyle.Danger -> .13f
+        ButtonStyle.Ghost -> .05f
     }
-    val ink = when (style) {
-        ButtonStyle.Tonal -> p.primary
-        ButtonStyle.Ghost -> p.textPrimary
-        ButtonStyle.Primary, ButtonStyle.Love, ButtonStyle.Danger -> Color.White
+    val overlay = remember(accent, enabled, strength) { SolidColor(accent.copy(if (enabled) strength else .04f)) }
+    // 点击区域与语义同属外层，背景跟随实际尺寸。禁用时只改变颜色，避免裁剪层随状态切换。
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .clickable(enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        GlassSurface(Modifier.matchParentSize(), pill = true, overlay = overlay) {}
+        ButtonLabel(label, icon, if (enabled) accent else p.textSecondary.copy(.58f))
     }
-    ButtonLabel(label, icon, ink, modifier.alpha(if (enabled) 1f else .48f).clip(CircleShape).background(fill)
-        .clickable(enabled, role = Role.Button, onClick = onClick))
 }
 
-/** 两种按钮沿用相同的图标、文字、最小高度与内边距。 */
+/** 胶囊按钮采用统一的图标、文字、最小高度与内边距。 */
 @Composable
 private fun ButtonLabel(label: String, icon: ImageVector?, ink: Color, modifier: Modifier = Modifier) {
     Row(modifier.heightIn(min = 36.dp).padding(horizontal = 12.dp, vertical = 7.dp),
@@ -257,6 +235,20 @@ fun FluentSegmentedControl(options: List<String>, selected: Int, modifier: Modif
 @Composable
 fun FluentInput(label: String, value: String, modifier: Modifier = Modifier, secret: Boolean = false,
     lines: Int = 1, trailing: (@Composable () -> Unit)? = null, onChange: (String) -> Unit): Unit {
+    InputField(label, value, modifier, secret, lines, trailing, onChange, null, null)
+}
+
+/** 指令补全需要显式控制光标；纯文本输入仍使用原有 String 重载。 */
+@Composable
+fun FluentInput(label: String, value: TextFieldValue, modifier: Modifier = Modifier, lines: Int = 1,
+    onChange: (TextFieldValue) -> Unit): Unit {
+    InputField(label, value.text, modifier, false, lines, null, {}, value, onChange)
+}
+
+@Composable
+private fun InputField(label: String, value: String, modifier: Modifier, secret: Boolean, lines: Int,
+    trailing: (@Composable () -> Unit)?, onChange: (String) -> Unit,
+    editor: TextFieldValue?, onSelectionChange: ((TextFieldValue) -> Unit)?) {
     val p = LocalFluentPalette.current
     val shape = RoundedCornerShape(16.dp)
     val style = TextStyle(color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp)
@@ -281,6 +273,9 @@ fun FluentInput(label: String, value: String, modifier: Modifier = Modifier, sec
         }
         BasicSecureTextField(state, modifier = field, textStyle = style, cursorBrush = SolidColor(p.primary),
             decorator = { decorate(it) })
+    } else if (editor != null && onSelectionChange != null) {
+        BasicTextField(editor, onSelectionChange, field, textStyle = style, singleLine = lines == 1, maxLines = lines,
+            cursorBrush = SolidColor(p.primary), decorationBox = decorate)
     } else {
         BasicTextField(value, onChange, field, textStyle = style, singleLine = lines == 1, maxLines = lines,
             cursorBrush = SolidColor(p.primary), decorationBox = decorate)

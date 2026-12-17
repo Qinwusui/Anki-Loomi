@@ -162,7 +162,7 @@ fun HomeScreen(
                 Partner(s, write, onOpenChat, send)
                 if (assistant != null) Actions {
                     FluentButton("生活助手", ButtonStyle.Primary, Modifier.testTag("life.home")) { assistant.open("") }
-                    Action("恋爱周报", "life.review") { assistant.open("review") }
+                    Action("月报与年报", "life.review") { assistant.open("review") }
                     Action("计划约会", "life.date") { assistant.open("date") }
                 }
             }
@@ -285,6 +285,7 @@ fun HomeScreen(
                 s.places.forEach { place ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Muted(place.title + " · " + display(place.createdAt), Modifier.weight(1f))
+                        if (write) LinkToChat("place", place.id)
                         if (write) IconPill(Icons.Rounded.DeleteOutline, "删除足迹", "pin.del." + place.id) {
                             send(Intent.RemovePin(place.id))
                         }
@@ -334,6 +335,7 @@ fun HomeScreen(
                         Checkbox(done, null)
                         Text(wish.title, Modifier.weight(1f), textDecoration = if (done) TextDecoration.LineThrough else null,
                             color = if (done) LocalFluentPalette.current.textSecondary else LocalFluentPalette.current.textPrimary)
+                        if (write) LinkToChat("wish", wish.id)
                         if (write) IconPill(Icons.Rounded.Close, "删除愿望", "wish.del." + wish.id) {
                             send(Intent.RemoveWish(wish.id))
                         }
@@ -530,29 +532,23 @@ private fun Partner(s: State, write: Boolean, onOpenChat: () -> Unit, send: (Int
             // 以较宽的按钮为准，系统字号变化时两枚胶囊保持对齐。
             Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (write) {
-                    GlassSurface(
-                        modifier = Modifier.graphicsLayer { scaleX = pulse.value; scaleY = pulse.value },
-                        pill = true,
+                    FluentButton(
+                        "想你", ButtonStyle.Tonal, Modifier.fillMaxWidth().testTag("nudge")
+                            .graphicsLayer { scaleX = pulse.value; scaleY = pulse.value },
+                        icon = Icons.Rounded.Favorite,
                     ) {
-                        FluentButton(
-                            "想你", ButtonStyle.Tonal, Modifier.fillMaxWidth().testTag("nudge"),
-                            icon = Icons.Rounded.Favorite,
-                        ) {
-                            send(Intent.Nudge)
-                            scope.launch {
-                                pulse.snapTo(1.08f)
-                                pulse.animateTo(1f, spring(dampingRatio = .34f))
-                            }
+                        send(Intent.Nudge)
+                        scope.launch {
+                            pulse.snapTo(1.08f)
+                            pulse.animateTo(1f, spring(dampingRatio = .34f))
                         }
                     }
                 }
                 Box {
-                    GlassSurface(pill = true) {
-                        FluentButton(
-                            "聊天", ButtonStyle.Tonal, Modifier.fillMaxWidth().testTag("home.chat"),
-                            icon = Icons.Rounded.ChatBubble, onClick = onOpenChat,
-                        )
-                    }
+                    FluentButton(
+                        "聊天", ButtonStyle.Tonal, Modifier.fillMaxWidth().testTag("home.chat"),
+                        icon = Icons.Rounded.ChatBubble, onClick = onOpenChat,
+                    )
                     val unread = LocalChatUnread.current
                     if (unread > 0) Badge(Modifier.align(Alignment.TopEnd).offset(5.dp, (-5).dp)
                         .testTag("home.chat.unread"), containerColor = LocalFluentPalette.current.danger) {
@@ -583,7 +579,9 @@ private fun Partner(s: State, write: Boolean, onOpenChat: () -> Unit, send: (Int
                     if (p.goodnightAt > 0) PillBadge(display(p.goodnightAt) + " 晚安", Tone.Love, icon = Icons.Rounded.Bedtime)
                 }
             }
-            if (write) PillBadge("晚安", Tone.Love, Modifier.clip(CircleShape).clickable { send(Intent.Night) }.testTag("night"), Icons.Rounded.Bedtime)
+            if (write) FluentButton("晚安", ButtonStyle.Love, Modifier.testTag("night"), Icons.Rounded.Bedtime) {
+                send(Intent.Night)
+            }
         }
     }
 }

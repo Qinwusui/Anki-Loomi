@@ -230,7 +230,7 @@ fun PlazaScreen(
         FluentPage("plaza", top = {
             FluentTopBar("甜蜜广场", "专属二人 QQ 空间") {
                 IconPill(Icons.Rounded.Refresh, "刷新", "post.refresh") { send(Intent.Reload) }
-                if (member.writable) FluentButton("发说说", ButtonStyle.Primary, modifier = Modifier.testTag("post.open"), icon = Icons.Rounded.Add) {
+                if (member.writable) PublishMenu(LocalLifeAI.current.takeIf { member.pair.memoirAvailable }) {
                     send(Intent.CancelEdit)
                     editor = Editor.Publish
                 }
@@ -250,10 +250,6 @@ fun PlazaScreen(
                 )
             }
             item(key = "qzone.tabs") {
-                val assistant = LocalLifeAI.current
-                if (member.writable && assistant != null) {
-                    Action("用相册和动态写回忆录", "life.memoir") { assistant.open("memoir") }
-                }
                 FluentSegmentedControl(
                     options = PlazaTab.entries.map { it.label },
                     selected = PlazaTab.entries.indexOf(s.tab),
@@ -445,6 +441,11 @@ fun PlazaScreen(
                                         }
                                     }
                                 }
+                                if (member.writable) LocalChatLinks.current?.let { links ->
+                                    Action("引用相册到聊天", "reference.album." + activeAlbum.id) {
+                                        links.quote("album", activeAlbum.id)
+                                    }
+                                }
                             }
                         }
                         if (photos.isEmpty()) {
@@ -471,6 +472,9 @@ fun PlazaScreen(
                                                                 }, ContentScale.Crop)
                                                         }
                                                         if (member.writable) {
+                                                            Box(Modifier.align(Alignment.BottomStart).padding(3.dp)) {
+                                                                LinkToChat("photo", ap.id)
+                                                            }
                                                             Box(Modifier.align(Alignment.TopEnd).padding(4.dp)
                                                                 .background(Color.Black.copy(.5f), CircleShape)
                                                                 .clickable { send(Intent.DeleteAlbumPhoto(activeAlbum.id, ap.id)) }
@@ -584,6 +588,7 @@ fun PlazaScreen(
                                     Muted(timeStr)
                                 }
                                 if (member.writable) {
+                                    LinkToChat("guestbook", entry.id)
                                     Action("回复", "gb.reply." + entry.id) {
                                         replyGbTarget = entry.id
                                         replyGbDraft = entry.replyContent
@@ -1067,4 +1072,43 @@ private fun Respond(post: String, parent: String, children: List<Reaction>,
 @Preview @Composable
 private fun PlazaPreview() {
     FluentGlassTheme { PlazaScreen(State()) {} }
+}
+
+/** 菜单锚定发说说按钮。没有回忆录入口时保留单击发表。 */
+@Composable
+private fun PublishMenu(assistant: LifeAILauncher?, publish: () -> Unit) {
+    var expanded by remember(assistant) { mutableStateOf(false) }
+    val p = LocalFluentPalette.current
+    Box {
+        FluentButton("发说说", ButtonStyle.Primary, Modifier.testTag("post.open"), icon = Icons.Rounded.Add) {
+            if (assistant == null) publish() else expanded = true
+        }
+        if (assistant != null) DropdownMenu(
+            expanded = expanded, onDismissRequest = { expanded = false },
+            modifier = Modifier.width(202.dp).testTag("post.menu"),
+            shape = RoundedCornerShape(18.dp),
+            containerColor = p.acrylicSurface.copy(alpha = .96f),
+            border = BorderStroke(1.dp, p.borderHighlight.copy(.45f)),
+        ) {
+            Column(Modifier.padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                FluentButton("写说说", ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("post.write"),
+                    icon = Icons.Rounded.Edit) {
+                    expanded = false
+                    publish()
+                }
+                FluentButton("写回忆录", ButtonStyle.Tonal, Modifier.fillMaxWidth().testTag("life.memoir"),
+                    icon = Icons.Rounded.AutoAwesome) {
+                    expanded = false
+                    assistant.open("memoir")
+                }
+                Muted("用相册和动态生成", Modifier.align(Alignment.CenterHorizontally))
+            }
+        }
+    }
+}
+
+@Preview
+@Composable
+private fun PublishMenuPreview() {
+    FluentGlassTheme { PublishMenu(null) {} }
 }

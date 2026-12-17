@@ -58,6 +58,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -226,6 +228,12 @@ fun ChatScreen(
     val tablet = LocalTablet.current
     val context = LocalContext.current
     val listState = rememberLazyListState()
+    // 打开系统选择器时生命周期会暂停，私有卡片虽然隐藏，接收结果的注册必须保留。
+    val receiptPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty() && member.writable && s.botComposerEnabled() && botInput(draft)?.acceptsReceipt == true) {
+            send(Intent.Bot(BotEvent.Receipt(uris)))
+        }
+    }
     val exposure = remember(member.key) { ExposedMessages() }
     val progressSink by rememberUpdatedState(send)
     LaunchedEffect(listState, member.key) {
@@ -244,7 +252,8 @@ fun ChatScreen(
     val canAct = member.writable && cycle == null
     // 把本次预览的令牌绑定到点击事件，撤权、切换或取消后不能将这次点击降级成普通消息。
     val submit: () -> Unit = {
-        if (pending != null) send(Intent.SendCycle(pending.token)) else send(Intent.Send())
+        if (pending != null) send(Intent.SendCycle(pending.token))
+        else send(Intent.Send(fullEditor = fullEditorOpen))
     }
     val latestItems by rememberUpdatedState(s.items)
     val latestSend by rememberUpdatedState(send)
@@ -480,7 +489,7 @@ fun ChatScreen(
                                 MessageTimeline(
                                     pageReady = s.pageReady,
                                     initialUnread = s.initialUnread,
-                                    canRead = member.writable && sheet == null && !confirm && !moreOpen &&
+                                    canRead = member.writable && sheet == null && s.bot.page == null && !confirm && !moreOpen &&
                                         !fullEditorOpen && previewPhoto == null && s.openedMedia == null &&
                                         reactPickerTarget == null && selection.uris.isEmpty() &&
                                         s.receipt == null && !LocalChatCovered.current && !requestCall &&
@@ -528,6 +537,10 @@ fun ChatScreen(
                                 onClick = { send(Intent.ScrollToBottom) },
                             )
                         }
+                        if (!hidden && cycle == null && !fullEditorOpen) BotDock(
+                            s.bot, if (s.botComposerEnabled()) draft else "", member,
+                            pickReceipt = { receiptPicker.launch(arrayOf("image/*")) },
+                        ) { send(Intent.Bot(it)) }
                         if (member.writable) ChatComposer(
                             draft = draft,
                             cycle = cycle,
@@ -979,7 +992,9 @@ private fun MessageTimeline(
                         }
                     } else DateDividerRow(item.label)
                     is NudgeBannerItem -> NudgeBannerRow(item, partnerName)
-                    is BubbleItem -> ChatBubbleRow(
+                    is BubbleItem -> if (item.chatCard != null && (item.chatCard.kind != "reference" || item.chatCard.bot == BotIdentity.Zhang)) {
+                        SharedBotCard(item.chatCard, item.messageId, item.timeText, item.stableKey == highlightedKey, Modifier.reportExposure(item))
+                    } else ChatBubbleRow(
                         item = item,
                         cycles = cycles,
                         mediaFile = item.mediaId?.let { media[it] },
@@ -1130,6 +1145,10 @@ private fun ChatComposer(
     val member = LocalMember.current
     val focusRequester = remember { FocusRequester() }
     var inputFocused by remember { mutableStateOf(false) }
+    // 用户键入时保留输入法组合状态；选择指令补全时把光标放到已补全文字末尾。
+    var editing by remember(member.key) { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
+    val editor = if (draft == editing.text) editing else TextFieldValue(draft, TextRange(draft.length))
+    SideEffect { if (editing != editor) editing = editor }
     var inputOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     LaunchedEffect(focusTick) {
         // 先展示完整预览，附言可选；首次插入卡片不让软键盘遮住内容。
@@ -1250,11 +1269,11 @@ private fun ChatComposer(
                     FluentInput(
                         label = when {
                             cycle != null -> "可附上一段文字"
-                            inputFocused -> "写给你 · Markdown"
+                            inputFocused -> "写给你 · / 指令 · @ 机器人"
                             draft.isNotBlank() || draftImages.isNotEmpty() -> "有草稿 · 失焦长按直接录音"
                             else -> "写给你 · 失焦长按直接录音"
                         },
-                        value = draft,
+                        value = editor,
                         modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
                             .onFocusChanged {
                                 inputFocused = it.isFocused
@@ -1262,7 +1281,10 @@ private fun ChatComposer(
                             }
                             .testTag("chat.input"),
                         lines = 3,
-                        onChange = onType,
+                        onChange = { next ->
+                            editing = next
+                            if (draft != next.text) onType(next.text)
+                        },
                     )
                     // 仅当输入框未获焦时拦截手势：轻点获焦打字，长按弹出底部录音对话框并支持拖拽锁定/取消
                     if (!inputFocused && cycle == null) {
@@ -1310,6 +1332,9 @@ private fun ChatComposer(
                 )
             }
             if (cycle == null) Actions {
+                LocalChatLinks.current?.let { links ->
+                    IconPill(Icons.Rounded.Add, "引用应用内容", "chat.references", onClick = links.browse)
+                }
                 IconPill(Icons.Rounded.Favorite, "想你", "nudge.chat", onClick = onNudge)
                 LocalDecisions.current?.launch?.invoke()
                 IconPill(Icons.Rounded.SentimentSatisfiedAlt, "表情与贴纸", "emoji.open", emojiOpen, onToggleEmoji)
@@ -1417,7 +1442,7 @@ private fun ChatBubbleRow(
     val mine = item.mine
     val decision = LocalDecisions.current
     // 独立附件和共同决定卡片自行展示内容，消息外层只承载交互、时间和发送状态。
-    val standaloneCard = !item.recalled && (item.msgType in listOf("image", "video", "file") ||
+    val standaloneCard = !item.recalled && (item.chatCard != null || item.msgType in listOf("image", "video", "file") ||
         decision != null && item.messageId in decision.invitations)
     val radius = config.bubble.dp
     val tail = minOf(radius, 5.dp)
@@ -1561,7 +1586,10 @@ private fun ChatBubbleRow(
                                     }
                                 }
                             }
-                            if (decision != null && item.messageId in decision.invitations) {
+                            if (item.chatCard != null) {
+                                val card = item.chatCard
+                                ReferenceCard(card.source, card.sourceId, card.title, card.body)
+                            } else if (decision != null && item.messageId in decision.invitations) {
                                 decision.invitation(item.messageId)
                             } else if (item.contentMd.isNotEmpty()) {
                                 if (item.stickerOnly) {

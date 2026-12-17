@@ -35,6 +35,11 @@ serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref 
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 
 [libraries]
+image-exif = { module = "androidx.exifinterface:exifinterface", version = "1.4.2" }
+mlkit-chinese = { module = "com.google.mlkit:text-recognition-chinese", version = "16.0.1" }
+mlkit-face = { module = "com.google.mlkit:face-detection", version = "16.1.7" }
+mlkit-codes = { module = "com.google.mlkit:barcode-scanning", version = "17.3.0" }
+mlkit-labels = { module = "com.google.mlkit:image-labeling", version = "17.0.9" }
 protobuf = { module = "org.jetbrains.kotlinx:kotlinx-serialization-protobuf", version.ref = "json" }
 tinker = { module = "com.tencent.tinker:tinker-android-lib", version = "1.9.15.5" }
 icons = { module = "androidx.compose.material:material-icons-extended" }

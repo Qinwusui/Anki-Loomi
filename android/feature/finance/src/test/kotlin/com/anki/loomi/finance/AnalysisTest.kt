@@ -16,8 +16,16 @@ class AnalysisTest {
         listOf(mine, mine.copy(id = "other", ownerUserId = "partner"), shared, mine.copy(id = "old", coupleId = "old")),
         month = month,
     )
-    private val ready = BillSnapshot(enabled = true)
+    private val ready = BillSnapshot(autoChat = true, enabled = true)
     private val start = AnalysisState.open(member, ledger, month).receive(ready, null)
+
+    /** 未返回新协议能力时只可浏览，不沿用旧令牌生成个人报告。 */
+    @Test fun oldServiceCannotGenerateOrConfirm(): Unit {
+        val preview = requireNotNull(start.preview())
+        val legacy = start.receive(ready.copy(autoChat = false, token = "old", preview = "旧服务", requestId = "old"), preview)
+        assertNull(legacy.preview())
+        assertNull(legacy.confirm())
+    }
 
     @Test fun excludesOtherOwnersAndRequiresBothScopesForCombined(): Unit {
         assertEquals(setOf("a"), start.selected)

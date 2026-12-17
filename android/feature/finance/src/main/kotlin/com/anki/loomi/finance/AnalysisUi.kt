@@ -99,7 +99,7 @@ internal fun AnalysisPanel(s: AnalysisState, live: List<LiveBill>?, onClose: () 
                     if (picked.isNotBlank()) Muted("选择的账户（名称仅在本机展示） $picked")
                     Muted("本次将发给 Gemini 的数据")
                     Text(s.data.preview, Modifier.testTag("bill.payload"))
-                    Muted("AI 回答仅供参考。")
+                    Muted(if (s.data.testing) "测试回答仅自己可见。" else "确认后会将 AI 解读或追问答案自动发到两人聊天。删除报告不会撤回已发卡片。")
                     Actions {
                         Action("返回修改", "bill.cancel") { send(AnalysisIntent.Cancel) }
                         FluentButton(if (s.pending.details) "含明细，确认发送" else "确认发送",
@@ -113,6 +113,7 @@ internal fun AnalysisPanel(s: AnalysisState, live: List<LiveBill>?, onClose: () 
                         if (s.data.testing) PillBadge("隔离测试 · 仅自己可见", Tone.Warning)
                     }
                     if (!s.ready) return@FluentSheet
+                    if (s.data.enabled && !s.data.autoChat) Muted("升级服务端后可继续生成报告。")
                     if (!s.data.enabled) Muted("账单 AI 暂未启用，仍可查看已有报告。")
                     val current = s.report
                     if (current == null) AnalysisPicker(s, send)
@@ -142,9 +143,9 @@ private fun AnalysisPicker(s: AnalysisState, send: (AnalysisIntent) -> Unit) {
         send(AnalysisIntent.Scope(BillScope.entries[it]))
     }
     if (!data.testing) Muted(when (s.scope) {
-        BillScope.Mine -> "报告与问答仅自己可见。"
+        BillScope.Mine -> "个人报告保存在本人账本中，新生成的 AI 解读和追问答案会自动发到两人聊天。"
         BillScope.Shared -> "双方均可查看和追问。"
-        BillScope.Combined -> "请各选至少一个账户。个人和合计仅自己可见，共同部分双方可见。"
+        BillScope.Combined -> "请各选至少一个账户。个人和共同 AI 解读会分别发到两人聊天。"
     })
     val candidates = remember(s.accounts, s.scope) { s.accounts.filter(s.scope::includes) }
     if (candidates.isEmpty()) Muted("此范围暂无可选账户")
@@ -196,7 +197,7 @@ private fun ConsentPicker(s: AnalysisState, send: (AnalysisIntent) -> Unit) {
 
 /** 测试账户的共同数据也只在本人的隔离区可见。 */
 private fun BillReport.audience(testing: Boolean): String =
-    if (shared && !testing) "双方可见" else "仅自己可见"
+    if (shared && !testing) "共同报告" else "本人报告"
 
 /** 快照与实时数据分区。问答可见性与删除权限按当前单份报告判断。 */
 @Composable
@@ -262,12 +263,12 @@ private fun ReportPanel(s: AnalysisState, report: BillReport, live: List<LiveBil
     if (s.data.enabled && s.writable) {
         if (report.shared && !s.data.testing) {
             PillBadge("问题和回答均对伴侣可见", Tone.Warning)
-            Muted("个人问题请切换到个人报告再提问。")
+            Muted("切换到个人报告后，追问原文保存在个人报告中，答案仍将发给双方。")
             if (sibling != null) Action("转到个人报告", "bill.ask.private") {
                 send(AnalysisIntent.Read(sibling.id))
             }
         }
-        Muted("问题原文也将发给 Gemini，请勿填写隐私信息。")
+        Muted("问题会过滤后交给 Gemini，正式答案自动发给双方。请勿填写隐私信息。")
         FluentInput("$kind · 提问（最多 300 字）", s.question, Modifier.testTag("bill.question"), lines = 3) {
             send(AnalysisIntent.Ask(it))
         }

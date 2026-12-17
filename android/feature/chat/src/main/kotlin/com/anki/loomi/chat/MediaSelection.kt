@@ -188,6 +188,7 @@ private fun SelectionContent(
             if (hasImages) Muted(
                 if (original) "原图可能包含拍摄时间、地点等 EXIF 隐私信息。" else "普通图片将压缩，动图保留原文件。"
             )
+            if (hasImages) Muted("聊天助手只使用本机提取的场景标签，不会把聊天图片传给云端 AI。")
             if (error != null) Text(error, color = p.danger, fontSize = 13.sp)
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

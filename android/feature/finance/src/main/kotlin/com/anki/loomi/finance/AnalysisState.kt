@@ -78,7 +78,7 @@ internal data class AnalysisState(
 
     /** 生成与追问分开构造。可见性与范围由服务端再次核对。 */
     fun preview(): BillRequest? {
-        if (!writable || !ready || busy || !data.enabled) return null
+        if (!writable || !ready || busy || !data.enabled || !data.autoChat) return null
         if (reportId.isNotEmpty()) {
             val target = report ?: return null
             val text = question.trim()

@@ -16,6 +16,7 @@ import com.anki.loomi.sync.Sync
 import com.anki.loomi.sync.Reporter
 import com.anki.loomi.sync.CycleAlerts
 import com.anki.loomi.sync.MediaTransfers
+import com.anki.loomi.sync.SafeImages
 import com.anki.loomi.sync.safely
 import com.anki.loomi.webrtc.Calls
 import kotlinx.coroutines.*
@@ -57,7 +58,17 @@ class LoomiDelegate(
                 single<CoroutineScope> { scope }
                 single { ChatAlerts(application) }
                 // 每个登录和配对组合使用独立的助手状态。
-                viewModel { LifeModel(get<Api>().online, get<Api>()::lifeAI) }
+                viewModel {
+                    val transport = get<Api>()
+                    val io = get<CoroutineDispatcher>()
+                    LifeModel(transport.online, { id ->
+                        withContext(io) {
+                            require(id.matches(Regex("[a-zA-Z0-9_-]+")))
+                            val file = transport.cachedMedia(id, File(application.cacheDir, "life-images"))
+                            SafeImages.album { file.inputStream() }
+                        }
+                    }, transport::lifeAI)
+                }
             })
         }
         // 先订阅提醒，再启动同步，避免漏掉刚连上时补回的新消息。

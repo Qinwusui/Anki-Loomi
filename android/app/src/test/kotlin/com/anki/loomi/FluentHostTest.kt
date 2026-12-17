@@ -62,7 +62,7 @@ import org.mockito.Mockito
 @Config(sdk = [35], application = Application::class, qualifiers = "w390dp-h844dp")
 class FluentHostTest {
     @get:Rule val ui = createComposeRule()
-    private val member = Membership("mine", Couple(status = "active", loveStartDate = "2025-07-05"))
+    private val member = Membership("mine", Couple(status = "active", loveStartDate = "2025-07-05", memoirAvailable = true))
     private fun node(tag: String) = ui.onNodeWithTag(tag)
     private fun paired(content: @Composable () -> Unit) {
         ui.setContent {
@@ -272,6 +272,25 @@ class FluentHostTest {
         ui.runOnIdle { assertNotEquals(ChatIntent.Pierce, last) }
         node("urgent.confirm").performClick()
         ui.runOnIdle { assertEquals(ChatIntent.Pierce, last) }
+    }
+
+    @Test fun plazaOffersMemoirOnlyInPublishMenu() {
+        var opened = ""
+        val launcher = LifeAILauncher { feature, _, _ -> opened = feature }
+        paired {
+            CompositionLocalProvider(LocalLifeAI provides launcher) {
+                PlazaScreen(Plaza()) {}
+            }
+        }
+        node("life.memoir").assertDoesNotExist()
+        node("post.open").performClick()
+        node("post.write").assertIsDisplayed()
+        node("life.memoir").performClick()
+        ui.runOnIdle { assertEquals("memoir", opened) }
+        node("post.draft").assertDoesNotExist()
+        node("post.open").performClick()
+        node("post.write").performClick()
+        node("post.draft").assertIsDisplayed()
     }
 
     @Test fun publishViaSheetAndReact() {

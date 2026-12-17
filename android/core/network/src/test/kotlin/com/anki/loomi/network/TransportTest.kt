@@ -12,6 +12,86 @@ import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 票据只经专用路由，查询与修改画像不能复用其他会话。 */
+    @Test fun privateCommandsUseDedicatedVersionedRoutes(): Unit = runTest {
+        val request = BotRequest("pair", messageKey(), BotAction.Ask, BotIdentity.Zhang,
+            text = "/记账", images = listOf("filtered"))
+        var calls = 0
+        val engine = MockEngine { req ->
+            calls++
+            when (req.url.encodedPath) {
+                "/api/v1/chat/bot" -> {
+                    if (req.method == HttpMethod.Post) {
+                        assertEquals("2", req.headers["X-Loomi-AI"])
+                        assertEquals(request, codec.decodeFromString<BotRequest>(req.body.toByteArray().decodeToString()))
+                        respondOk("""{"status":"draft","bot":"zhang","draft":{"id":"draft","kind":"ledger","version":1}}""")
+                    } else {
+                        assertEquals("pair", req.url.parameters["couple"])
+                        respondOk("""{"status":"idle"}""")
+                    }
+                }
+                "/api/v1/bots/profiles" -> {
+                    assertEquals(HttpMethod.Post, req.method)
+                    assertEquals(TraitEdit("pair", "mine", ""),
+                        codec.decodeFromString<TraitEdit>(req.body.toByteArray().decodeToString()))
+                    respondOk("""{"rows":null}""")
+                }
+                "/api/v1/bots/weekly" -> {
+                    assertEquals(HttpMethod.Get, req.method)
+                    assertEquals("pair", req.url.parameters["couple"])
+                    respondOk("""{"rows":[{"id":"w","title":"周报","body":"最近七天","created_at":123}]}""")
+                }
+                else -> error("指令不允许进入普通消息队列")
+            }
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try {
+                api.bot("other", "pair", request)
+                fail("必须绑定本会话")
+            } catch (error: RequestFailure) {
+                assertEquals(401, error.status)
+            }
+            assertEquals(BotStatus.Idle, api.bot("s", "pair").status)
+            assertEquals(BotKind.Ledger, api.bot("s", "pair", request).draft?.kind)
+            assertTrue(api.botTraits("s", "pair", TraitEdit("pair", "mine", "")).isEmpty())
+            assertEquals(123L, api.botReports("s", "pair").single().createdAt)
+            assertEquals(4, calls)
+        }
+    }
+
+    /** 点击引用才读取详情，提交不携带源记录、金额或媒体，换号后禁发。 */
+    @Test fun liveReferenceSendsOnlyIdentifiersAndCaption(): Unit = runTest {
+        var calls = 0
+        val engine = MockEngine { request ->
+            calls++
+            assertEquals("/api/v1/chat/links", request.url.encodedPath)
+            if (request.method == HttpMethod.Get) {
+                assertEquals("pair", request.url.parameters["couple"])
+                assertEquals("transaction", request.url.parameters["source"])
+                assertEquals("tx", request.url.parameters["id"])
+            } else {
+                val data = codec.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+                assertEquals(setOf("couple", "source", "id", "request", "caption"), data.keys)
+                assertEquals("午饭", data.getValue("caption").jsonPrimitive.content)
+            }
+            respondOk("""{"rows":[{"id":"tx","label":"餐饮","detail":"账户","media":"","stamp":1}]}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            val link = SendLink("pair", "transaction", "tx", "retry", "午饭")
+            assertEquals("餐饮", api.chatLinks("s", "pair", "transaction", "tx", 0).single().label)
+            api.sendLink("s", link)
+            try {
+                api.sendLink("other", link)
+                fail("不应跨会话发送引用")
+            } catch (error: RequestFailure) {
+                assertEquals(401, error.status)
+            }
+            assertEquals(2, calls)
+        }
+    }
+
     @Test fun cumulativeReadingOnlySendsTheSequenceInTheExpectedSession(): Unit = runTest {
         var calls = 0
         val engine = MockEngine { request ->
@@ -94,11 +174,12 @@ class TransportTest {
     @Test fun lifeAIPreview(): Unit = runTest {
         val engine = MockEngine { request ->
             assertEquals("/api/v1/life-ai", request.url.encodedPath)
+            assertEquals("2", request.headers["X-Loomi-AI"])
             assertEquals(HttpMethod.Post, request.method)
             val raw = codec.parseToJsonElement(request.body.toByteArray().decodeToString())
             assertEquals(codec.parseToJsonElement(
                 """{"action":"preview","feature":"memoir","ids":["p"],"images":["test"]}"""), raw)
-            respondOk("""{"enabled":true,"partner_consent":true,"preview":"摘要","token":"once",
+            respondOk("""{"enabled":true,"auto_chat":true,"preview":"摘要","token":"once",
                 "sources":[{"id":"p","kind":"photo","label":"春游"}],
                 "drafts":[{"id":"d","feature":"memoir","created_at":12,"owner":true,"photos":["p"]}]}""")
         }
@@ -106,7 +187,7 @@ class TransportTest {
             val api = Api(storage, StandardTestDispatcher(testScheduler), client)
             val request = LifeRequest("preview", "memoir", ids = listOf("p"), images = listOf("test"))
             val state = api.lifeAI("s", request)
-            assertTrue(state.partnerConsent && !state.consent)
+            assertTrue(state.autoChat)
             assertTrue(state.drafts.single().owner)
             assertEquals(12L, state.drafts.single().createdAt)
             assertEquals("p", state.sources.single().id)
@@ -125,6 +206,7 @@ class TransportTest {
     @Test fun billAnalysisBindsSessionAndSeparateConsent(): Unit = runTest {
         val engine = MockEngine { request ->
             assertEquals("/api/v1/finance/analysis", request.url.encodedPath)
+            assertEquals("2", request.headers["X-Loomi-AI"])
             assertEquals(HttpMethod.Post, request.method)
             val raw = request.body.toByteArray().decodeToString()
             val json = codec.parseToJsonElement(raw).jsonObject

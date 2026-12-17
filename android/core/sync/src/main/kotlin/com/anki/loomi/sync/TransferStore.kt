@@ -60,6 +60,8 @@ internal interface TransferStore {
         progress: (Int) -> Unit): ChatAttachment
     /** 提交已上传的全部分片并接收入库。 */
     suspend fun send(identity: MediaSession, job: MediaTransfer, outgoing: Outgoing, ids: List<String>): Unit
+    /** 标签是可选信息，任何失败都不改变已完成的附件发送状态。 */
+    suspend fun tagImages(identity: MediaSession, job: MediaTransfer): Unit = Unit
     /** 释放任务独占的临时文件及权限。 */
     suspend fun release(job: MediaTransfer, remaining: List<MediaTransfer>): Unit
     /** 请求服务端清理未提交的分片。 */
@@ -179,6 +181,30 @@ internal class AndroidTransferStore(
         if (job.urgent) safely {
             checkIdentity(identity)
             if (sessions.first()?.sessionId == identity.sessionId) api.signal("chat.urgent", mapOf("ok" to true))
+        }
+    }
+
+    /** 仅发送端使用已缓存的原件，禁止为识别历史图片回源或请求对方文件。 */
+    override suspend fun tagImages(identity: MediaSession, job: MediaTransfer): Unit {
+        val dir = ownerDirectory(File(context.cacheDir, "session-media"), identity.member.key)
+        val topics = linkedSetOf<String>()
+        for (part in job.parts) {
+            val media = part.uploaded ?: continue
+            if (media.kind != "image" || !safeSegment.matches(media.mediaId)) continue
+            val source = File(dir, media.mediaId + ".bin")
+            if (!source.isFile) continue
+            checkIdentity(identity)
+            try {
+                topics += SafeImages.chat { source.inputStream() }
+            } catch (_: RequestFailure) {
+                // 不可靠的图片只跳过，不能改为发送原图。
+                continue
+            }
+            if (topics.size >= 8) break
+        }
+        if (topics.isNotEmpty()) {
+            checkIdentity(identity)
+            api.chatImageTags(identity.member.pair.id, job.id, topics.take(8), identity.sessionId)
         }
     }
 

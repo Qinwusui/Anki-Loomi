@@ -280,10 +280,11 @@ fun FinanceScreen(
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     PillBadge("操作人 · " + if (tx.operatorId == member.uid) "我" else member.partnerName, Tone.Primary)
                                     if (!tx.receiptMediaId.isNullOrBlank()) {
-                                        PillBadge("查看凭证", Tone.Love, Modifier.clip(CircleShape).clickable {
+                                        FluentButton("查看凭证", ButtonStyle.Love, Modifier.testTag("tx.receipt." + tx.id),
+                                            icon = Icons.AutoMirrored.Rounded.ReceiptLong) {
                                             send(Intent.OpenReceipt(tx.receiptMediaId!!))
                                             previewReceiptId = tx.receiptMediaId
-                                        }, Icons.AutoMirrored.Rounded.ReceiptLong)
+                                        }
                                     }
                                 }
                             }

@@ -62,6 +62,7 @@ data class BubbleItem(
     val createdAt: Long,
     /** 只由服务端信封标志确定，不从文字推断。 */
     val isCycleCard: Boolean = false,
+    val chatCard: ChatCard? = null,
     /** 服务端确认的原件与缩略图配对，撤回后为空。 */
     val attachments: List<ChatAttachment> = emptyList(),
     /** 本地待发任务，收到相同 clientMsgId 后移除。 */
@@ -71,6 +72,7 @@ data class BubbleItem(
         get() = when {
             recalled -> "recalled"
             isCycleCard -> "cycle"
+            chatCard != null -> "bot-card"
             stickerOnly -> "sticker"
             msgType == "image" -> "image"
             msgType == "voice" -> "voice"
@@ -174,6 +176,7 @@ data class State(
     val openedMedia: OpenedMedia? = null,
     /** 插入的图片尚未全部复制到当前会话的草稿目录。 */
     val preparingImages: Boolean = false,
+    val bot: BotUi = BotUi(),
 )
 
 sealed interface Intent {
@@ -188,7 +191,8 @@ sealed interface Intent {
     /** 窗口暂停时立即隐藏健康资料。 */
     data class CycleActive(val active: Boolean) : Intent
     data class Type(val text: String) : Intent
-    data class Send(val sticker: String = "") : Intent
+    data class Send(val sticker: String = "", val fullEditor: Boolean = false) : Intent
+    data class Bot(val event: BotEvent) : Intent
     data class Quote(val row: BubbleItem?) : Intent
     data class QuoteQuestion(val question: QuotedQuestion?) : Intent
     data class QuotePost(val post: QuotedPost?) : Intent
@@ -484,7 +488,8 @@ fun buildChatItems(
         val attachments = if (m.recalledAt == null) m.chatAttachments() else emptyList()
         // 旧客户端收到的是兼容文案，新客户端用真实文件元信息还原气泡。
         val file = attachments.singleOrNull { it.kind == "file" }
-        if (query.isNotBlank() && (m.recalledAt != null || !(file?.name ?: m.contentMd).contains(query, ignoreCase = true))) return@forEach
+        val chatCard = m.chatCard()
+        if (query.isNotBlank() && (m.recalledAt != null || !(file?.name ?: chatCard?.searchText() ?: m.contentMd).contains(query, ignoreCase = true))) return@forEach
         val zdt = Instant.ofEpochSecond(m.createdAt).atZone(zone)
         val qMsg = m.quoteMsgId?.let { byId[it] }
         val (qPreview, qMediaId) = if (m.quoteMsgId != null) summarizeQuote(qMsg) else (null to null)
@@ -508,6 +513,7 @@ fun buildChatItems(
                 msgType = file?.kind ?: m.msgType,
                 contentMd = if (file == null) m.cycleCaption() else "",
                 attachments = attachments,
+                chatCard = chatCard,
                 isCycleCard = m.cycleCard == 1 && m.recalledAt == null,
                 mediaId = file?.mediaId ?: m.mediaId,
                 quoteMsgId = m.quoteMsgId,
@@ -540,7 +546,7 @@ fun buildChatItems(
         val curr = rawNodes[i]
         val older = rawNodes.getOrNull(i + 1)
         val item = if (curr is BubbleItem && older is BubbleItem &&
-            older.mine == curr.mine &&
+            older.chatCard == null && curr.chatCard == null && older.mine == curr.mine &&
             older.dateLabel == curr.dateLabel &&
             kotlin.math.abs(curr.createdAt - older.createdAt) <= 180L
         ) curr.copy(compactWithPrev = true) else curr
@@ -601,6 +607,23 @@ class ChatViewModel(
     private val _draft = MutableStateFlow("")
     val draft: StateFlow<String> = _draft.asStateFlow()
 
+    /** 私有票据只由指令通道接收。处理前后都绑定同一账号及配对。 */
+    private val bots = ChatBots(
+        member = member, state = { state.value }, reduce = ::reduce, launch = ::perform, emit = ::emit,
+        submit = { session, request -> api.bot(session, member.pair.id, request) },
+        profiles = { session, edit -> api.botTraits(session, member.pair.id, edit) },
+        weekly = { session -> api.botReports(session, member.pair.id) },
+        receipt = { uri ->
+            withContext(io) {
+                SafeImages.receipt { requireNotNull(context.contentResolver.openInputStream(uri)) }
+            }
+        },
+        setText = { accept(Intent.Type(it)) },
+        clearSent = { text ->
+            if (_draft.value == text && state.value.botComposerEnabled()) accept(Intent.Type(""))
+        },
+    )
+
     /** 卡片不进入普通草稿、离线队列、加急信令及引用正文。 */
     private val cycles = ChatCycles(
         member = member,
@@ -623,6 +646,11 @@ class ChatViewModel(
 
     init {
         restorePersistedDraft()
+        perform {
+            combine(api.sessions, sync.member) { session, current ->
+                session?.takeIf { it.user.id == member.uid }?.sessionId to current
+            }.collect { (sessionId, current) -> bots.bind(sessionId, current) }
+        }
         perform { api.cardOnline.collect(cycles::connected) }
         perform {
             api.sessions.map { it?.takeIf { s -> s.user.id == member.uid }?.sessionId }
@@ -689,7 +717,9 @@ class ChatViewModel(
             launch { safely { sync.refresh() } }
             launch(start = CoroutineStart.UNDISPATCHED) {
                 api.events.filter { it.user_id != member.uid && it.couple_id == member.pair.id }.collect { ev ->
-                    if (ev.type == "location.focus" || ev.type == "cycle.changed") return@collect
+                    if (ev.type == "location.focus" || ev.type == "cycle.changed" || ev.type == "chat.card") return@collect
+                    // 系统卡片以接收方视角同步，不能据此把离线伴侣显示为在线。
+                    if (ev.type == "chat.message" && codec.decodeFromJsonElement<Message>(ev.data).chatCard() != null) return@collect
                     reduce { copy(partnerOnline = true) }
                     when (ev.type) {
                         "presence.status", "presence.location" -> {
@@ -1213,11 +1243,15 @@ class ChatViewModel(
                 intent is Intent.RemoveInlineImage || intent is Intent.InsertImages || intent is Intent.RetryInlineImage ||
                 intent is Intent.Quote || intent is Intent.AttachCycle)) return
         if (s.cycleSending && (intent is Intent.Type || intent == Intent.ClearDraft)) return
+        // 必须在进入普通消息队列之前分流，禁止离线自动补发机器人指令。
+        if (intent is Intent.Send && intent.sticker.isEmpty() && !intent.fullEditor &&
+            bots.intercept(_draft.value)) return
         if (s.pendingCycle != null && intent.conflictsWithCycle()) {
             emit("请先移除或发送日历卡片")
             return
         }
         when (intent) {
+            is Intent.Bot -> bots.event(intent.event)
             is Intent.AttachCycle -> {
                 if (s.preparingImages) emit("图片正在处理，请稍后重新选择卡片")
                 else cycles.attach(intent.pending)
@@ -1229,6 +1263,7 @@ class ChatViewModel(
             is Intent.Type -> {
                 val (nextText, nextBlocks) = reconcileDraftBlocks(_draft.value, intent.text, s.draftImages)
                 _draft.value = nextText
+                bots.inputChanged(nextText)
                 if (nextBlocks != s.draftImages) {
                     discardImages(s.draftImages - nextBlocks.toSet())
                     reduce { copy(draftImages = nextBlocks) }
@@ -1298,6 +1333,7 @@ class ChatViewModel(
             Intent.ClearHighlight -> reduce { copy(jumpToMsgKey = null) }
             Intent.ClearPendingScroll -> reduce { copy(pendingScrollToKey = null) }
             Intent.ClearDraft -> {
+                bots.inputChanged("")
                 draftCopy?.cancel()
                 discardImages(s.draftImages)
                 _draft.value = ""
@@ -1374,6 +1410,7 @@ class ChatViewModel(
                 }
                 if (!isSticker) {
                     _draft.value = ""
+                    bots.inputChanged("")
                     nextInlineImgNo = 1
                     scheduleDraftPersist("", emptyList())
                     notifyTyping("")

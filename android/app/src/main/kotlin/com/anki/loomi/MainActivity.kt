@@ -64,6 +64,7 @@ import com.anki.loomi.auth.GenderGate
 import com.anki.loomi.settings.MyRoute
 import com.anki.loomi.home.HomeRoute
 import com.anki.loomi.chat.ChatRoute
+import com.anki.loomi.chat.ReferenceHost
 import com.anki.loomi.decision.DecisionHost
 import com.anki.loomi.chat.ChatQuoteMemory
 import com.anki.loomi.chat.LocalStartCompanion
@@ -280,13 +281,17 @@ class MainActivity : ComponentActivity() {
                                         notificationTarget = chatTarget,
                                         onNotificationHandled = { chatTarget = null },
                                     ) { tab, back, dial, consumed, links ->
+                                    val references = LocalChatLinks.current
                                     when (tab) {
                                         Tab.Home -> HomeRoute(
                                             onOpenChat = links.openChat,
                                             dailyTargetId = links.dailyTargetId,
                                             dailyTargetTick = links.dailyTargetTick,
                                             onDailyTargetConsumed = links.consumeDailyTarget,
-                                            onQuoteToChat = links.openQuestionQuote,
+                                            onQuoteToChat = { question ->
+                                                val legacy = { links.openQuestionQuote(question) }
+                                                references?.quoteOrLegacy("question", question.id, legacy) ?: legacy()
+                                            },
                                         )
                                         Tab.Chat -> ChatRoute(
                                             dial, consumed, back,
@@ -310,13 +315,19 @@ class MainActivity : ComponentActivity() {
                                             targetPostId = links.plazaTargetId,
                                             targetPostTick = links.plazaTargetTick,
                                             onPostTargetConsumed = links.consumePlazaTarget,
-                                            onReplyToChat = links.openPostQuote,
+                                            onReplyToChat = { post ->
+                                                val legacy = { links.openPostQuote(post) }
+                                                references?.quoteOrLegacy("post", post.id, legacy) ?: legacy()
+                                            },
                                         )
                                         Tab.Finance -> FinanceRoute(
                                             targetTransactionId = links.financeTargetId,
                                             targetTransactionTick = links.financeTargetTick,
                                             onTransactionTargetConsumed = links.consumeFinanceTarget,
-                                            onQuoteToChat = links.openTransactionQuote,
+                                            onQuoteToChat = { tx ->
+                                                val legacy = { links.openTransactionQuote(tx) }
+                                                references?.quoteOrLegacy("transaction", tx.id, legacy) ?: legacy()
+                                            },
                                         )
                                         Tab.Anniversary -> AnniversaryRoute()
                                         Tab.Me -> {
@@ -607,7 +618,12 @@ internal fun Dashboard(
                             CompositionLocalProvider(LocalNavInset provides inset) {
                                 MicaBackdrop(Modifier.fillMaxSize()) {
                                     Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-                                        content(tab, ::back, dial, { dial = false }, links)
+                                        ReferenceHost(
+                                            lifeSession, tab == Tab.Chat, links.openChat, { select(Tab.Me) },
+                                            links.openPlazaPost, links.openDailyQuestion, links.openFinanceTransaction,
+                                        ) {
+                                            content(tab, ::back, dial, { dial = false }, links)
+                                        }
                                     }
                                 }
                             }

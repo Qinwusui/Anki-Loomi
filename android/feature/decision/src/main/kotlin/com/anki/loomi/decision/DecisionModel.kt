@@ -142,7 +142,6 @@ internal class DecisionModel(private val api: Api) : ScreenModel<Screen,Event>(S
                 reduce { receive(result, send?.action) }
                 when (send?.action) {
                     "create" -> emit("邀请已发到聊天")
-                    "share" -> emit("共同决定已发到聊天")
                     "remind" -> emit("已提醒对方")
                 }
             } catch (cancel: CancellationException) {

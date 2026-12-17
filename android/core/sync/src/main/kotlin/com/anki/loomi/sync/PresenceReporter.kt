@@ -177,6 +177,11 @@ internal fun Privacy.locationOptions(): Privacy = copy(battery = false, dnd = fa
 class PresenceWorker(context: Context, params: WorkerParameters) : LoomiWorker(context, params) {
     private val reporter: Reporter by inject()
     override suspend fun execute() {
-        if (sync.refresh().writable) reporter.report()
+        val member = sync.refresh()
+        if (member.writable) {
+            reporter.report()
+            // 复用现有联网周期，不另起常驻服务。离线或被系统暂停后补收周报。
+            sync.catchUp(member)
+        }
     }
 }

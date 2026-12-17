@@ -124,6 +124,7 @@ data class Couple(
     @SerialName("partner_online") val partnerOnline: Boolean = false,
     @SerialName("cooling_until") val coolingUntil: Long = 0L,
     @SerialName("created_at") val createdAt: Long = 0L,
+    @SerialName("memoir_available") val memoirAvailable: Boolean = false,
 )
 
 /** SpaceMetaInput 的不可变协议快照。 */
@@ -215,6 +216,7 @@ data class Message(
     @SerialName("attachments_json") val attachmentsJson: String? = null,
     @SerialName("read_at") val readAt: Long? = null,
     @SerialName("created_at") val createdAt: Long = 0L,
+    @SerialName("bot_card") val botCard: String? = null,
 )
 
 /** 每日一问答案快照，作者 ID 用于按当前查看者区分「我」与「TA」。 */

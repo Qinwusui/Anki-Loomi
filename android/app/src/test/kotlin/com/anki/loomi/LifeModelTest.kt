@@ -14,7 +14,7 @@ import org.junit.Test
 class LifeModelTest {
     private val main = StandardTestDispatcher()
     private val available = LifeState(
-        enabled = true,
+        enabled = true, autoChat = true,
         features = listOf("review", "chat", "date", "reflect", "memoir").map {
             LifeFeature(it, enabled = true)
         },
@@ -124,21 +124,48 @@ class LifeModelTest {
         assertTrue(vm.state.value.remote.token.isEmpty())
     }
 
-    /** 长按的聊天消息在双方授权前不可发出，解读需要恰好一条已回答的问题。 */
+    /** 只接受当前会话提供的聊天来源，解读仍需要一条已回答的问题。 */
     @Test fun invalidSourcesStayLocal(): Unit = runTest(main) {
         val vm = LifeModel { _, request ->
             check(request == null)
             available.copy(sources = listOf(LifeSource("m", "message")))
         }
-        vm.accept(LifeIntent.Open("s", "chat", ids = listOf("m")))
+        vm.accept(LifeIntent.Open("s", "chat", ids = listOf("unknown")))
         runCurrent()
         assertFalse(vm.state.value.canPreview)
         vm.accept(LifeIntent.Preview)
         assertFalse(vm.state.value.busy)
+        vm.accept(LifeIntent.Open("s", "chat", ids = listOf("m")))
+        runCurrent()
+        assertTrue(vm.state.value.canPreview)
         vm.accept(LifeIntent.Select("reflect"))
         vm.accept(LifeIntent.Source("m"))
         assertFalse(vm.state.value.canPreview)
         assertTrue(vm.state.value.form.ids.isEmpty())
+    }
+
+    /** 相册预览与确认使用同一份脱敏图，旧服没有新协议时不发送素材。 */
+    @Test fun safeAlbumPreviewAndLegacyBlock(): Unit = runTest(main) {
+        var scans = 0
+        val sent = mutableListOf<LifeRequest>()
+        val remote = available.copy(sources = listOf(LifeSource("first", "photo"), LifeSource("second", "photo")))
+        val vm = LifeModel(safePhoto = { scans++; "filtered-$it" }) { _, command ->
+            if (command != null) sent.add(command)
+            remote.copy(preview = "预览", token = "token", requestId = "request")
+        }
+        vm.accept(LifeIntent.Open("s", "memoir", ids = listOf("second", "first")))
+        runCurrent()
+        vm.accept(LifeIntent.Preview)
+        runCurrent()
+        assertFalse(vm.state.value.canConfirm)
+        vm.accept(LifeIntent.ImageStatus("token", 0, true))
+        vm.accept(LifeIntent.ImageStatus("token", 1, true))
+        vm.accept(LifeIntent.Confirm)
+        runCurrent()
+        assertEquals(2, scans)
+        assertEquals(listOf("preview", "confirm"), sent.map { it.action })
+        assertTrue(sent.all { it.albumImages == listOf("filtered-second", "filtered-first") })
+        assertFalse(LifePanel(form = LifeTool.Memoir.form(), remote = remote.copy(autoChat = false)).canPreview)
     }
 
     /** 关闭面板必须同步撤销挂起请求与敏感输入。 */

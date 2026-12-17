@@ -7,7 +7,7 @@ plugins {
 }
 
 // 每次正式归档提供唯一基准标识，补丁构建从归档中恢复。
-val baselineId = providers.gradleProperty("loomiBase").orElse("local-2").get()
+val baselineId = providers.gradleProperty("loomiBase").orElse("local-3").get()
 require(baselineId.matches(Regex("[A-Za-z0-9_-]{1,80}")))
 val baselineDir = providers.gradleProperty("loomiMapping").orNull?.let { file(it) }
 
@@ -19,8 +19,8 @@ android {
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         applicationId = "com.anki.loomi"
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.1.1"
         if (providers.gradleProperty("loomiArm64").isPresent) ndk.abiFilters += "arm64-v8a"
     }
     packaging.resources {

@@ -6,6 +6,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
+import java.time.LocalDateTime
+import java.time.ZoneId
 
 /** 不连接真实服务器，验证命令边界、重试身份、草稿状态和取消行为。 */
 class ChatBotsTest {
@@ -177,5 +179,14 @@ class ChatBotsTest {
         f.bots.intercept(query)
         testScheduler.advanceUntilIdle()
         assertEquals(BotIdentity.Ji, f.sent.single().bot)
+    }
+
+    /** 编辑时必须保留秒并拒绝自动进位的非法时间。 */
+    @Test fun ledgerEditorAcceptsSeconds(): Unit {
+        val stamp = 99L.withBotDate("2026-12-17 20:38:27")
+        val expected = LocalDateTime.of(2026, 12, 17, 20, 38, 27).atZone(ZoneId.systemDefault())
+        assertEquals(expected.toEpochSecond(), stamp)
+        assertNull(99L.withBotDate("2026-12-17 24:00:00"))
+        assertNull(99L.withBotDate("2026-12-17 20:38:60"))
     }
 }

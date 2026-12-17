@@ -6,9 +6,8 @@ import com.anki.loomi.model.BotIdentity
 import com.anki.loomi.model.BotKind
 import java.math.BigDecimal
 import java.time.Instant
-import java.time.LocalDate
+import com.anki.loomi.model.ledgerSeconds
 import java.time.ZoneId
-import java.time.format.DateTimeParseException
 
 /** 本地面板不进入聊天消息序列，也不会触发新模型请求。 */
 enum class BotPage(val title: String) {
@@ -85,11 +84,5 @@ internal fun String.botCents(): Long? {
 internal fun Long.botDay(): String =
     Instant.ofEpochSecond(this).atZone(ZoneId.systemDefault()).toLocalDate().toString()
 
-/** 编辑公历日期时保留原本的本地时分秒。 */
-internal fun Long.withBotDate(date: String): Long? = try {
-    val zone = ZoneId.systemDefault()
-    LocalDate.parse(date).atTime(Instant.ofEpochSecond(this).atZone(zone).toLocalTime())
-        .atZone(zone).toEpochSecond().takeIf { it > 0 }
-} catch (_: DateTimeParseException) {
-    null
-}
+/** 编辑完整时间，兼容只修改日期时保留原时分秒。 */
+internal fun Long.withBotDate(date: String): Long? = date.trim().ledgerSeconds(ZoneId.systemDefault(), this)

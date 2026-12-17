@@ -29,7 +29,7 @@ class ReceiptEditorTest {
     @get:Rule val ui = createComposeRule()
 
     @Test fun confirmsDuplicatesOnlyAfterCheckingEachRow(): Unit {
-        val row = ReceiptRow("2.00", "CNY", "expense", "2026-12-17", "交通", "地铁")
+        val row = ReceiptRow("2.00", "CNY", "expense", "2026-12-17 08:30:00", "交通", "地铁")
         val accounts = listOf(Account("shared", poolType = "shared", currency = "CNY", name = "共同"),
             Account("other", poolType = "personal", ownerUserId = "partner", currency = "CNY"))
         val sent = mutableListOf<List<TransactionInput>>()

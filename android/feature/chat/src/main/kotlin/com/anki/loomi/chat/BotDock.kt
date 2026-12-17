@@ -179,7 +179,7 @@ private fun DraftCard(draft: BotDraft, ui: BotUi, send: (BotEvent) -> Unit) {
                             val account = ui.accounts.find { it.id == item.accountId }
                             val type = if (item.type == "expense") "支出" else "收入"
                             Text("${account?.name ?: "请选择账户"} · $type ${item.amountCents.botMoney()} ${account?.currency.orEmpty()}")
-                            Muted(listOf(item.occurredAt.botDay(), item.category, item.note).filter(String::isNotBlank).joinToString(" · "))
+                            Muted(listOf(item.occurredAt.ledgerTime(), item.category, item.note).filter(String::isNotBlank).joinToString(" · "))
                         }
                         Muted("入账后双方都能在账本查看。个人账户的成功卡仅本人可见。")
                     }

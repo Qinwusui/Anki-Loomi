@@ -45,9 +45,9 @@ fun ReceiptEditor(
                 FluentInput("金额 · ${row.currency}", row.amount, Modifier.weight(1f).testTag("receipt.amount.$i")) {
                     edit(row.copy(amount = it))
                 }
-                FluentInput("日期 YYYY-MM-DD", row.date, Modifier.weight(1f).testTag("receipt.date.$i")) {
-                    edit(row.copy(date = it))
-                }
+            }
+            FluentInput("交易时间 YYYY-MM-DD HH:mm:ss", row.date, Modifier.testTag("receipt.date.$i")) {
+                edit(row.copy(date = it))
             }
             FluentInput("分类", row.category, Modifier.testTag("receipt.category.$i")) { edit(row.copy(category = it)) }
             FluentInput("商家与备注", row.note, Modifier.testTag("receipt.note.$i")) { edit(row.copy(note = it)) }
@@ -61,7 +61,7 @@ fun ReceiptEditor(
                         Modifier.testTag("receipt.account.$i.${a.id}"), enabled = !busy) { edit(row.copy(accountId = a.id)) }
                 }
             }
-            if (i in review.invalid) Muted("请检查金额、日期和账户。分类限 100 字，备注限 2000 字。")
+            if (i in review.invalid) Muted("请检查金额、日期时间和账户。分类限 100 字，备注限 2000 字。")
             if (i in review.duplicates) PillBadge("疑似重复 · 同日同账户同额", Tone.Warning)
         }
     }
@@ -82,7 +82,7 @@ fun ReceiptEditor(
 private fun ReceiptPreview(): Unit {
     FluentGlassTheme {
         Column {
-            ReceiptEditor(listOf(ReceiptRow("33.80", "CNY", "expense", "2026-12-17", "餐饮", "早餐")),
+            ReceiptEditor(listOf(ReceiptRow("33.80", "CNY", "expense", "2026-12-17 08:30:00", "餐饮", "早餐")),
                 listOf(Account("shared", poolType = "shared", currency = "CNY", name = "生活费")),
                 emptyList(), "me", false) {}
         }

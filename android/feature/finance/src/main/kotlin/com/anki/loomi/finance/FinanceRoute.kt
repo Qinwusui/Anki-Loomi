@@ -37,8 +37,6 @@ import androidx.core.content.FileProvider
 import androidx.compose.animation.animateColorAsState
 import kotlinx.coroutines.delay
 import java.io.File
-import java.time.Instant
-import java.time.ZoneId
 
 /** 仅路由层依赖 ViewModel。 */
 @Composable
@@ -90,6 +88,8 @@ fun FinanceScreen(
     var editor by rememberSaveable { mutableStateOf<Editor?>(null) }
     var editingAccount by remember { mutableStateOf<Account?>(null) }
     var renameText by rememberSaveable { mutableStateOf("") }
+    // 只保存选中的标识，详情跟随当前配对的最新流水，删除后不会留下旧内容。
+    var detailId by remember(member.key) { mutableStateOf<String?>(null) }
     var deleteTxId by rememberSaveable { mutableStateOf<String?>(null) }
     var previewReceiptId by rememberSaveable { mutableStateOf<String?>(null) }
     var pickingFor by rememberSaveable { mutableLongStateOf(-1L) }
@@ -249,7 +249,7 @@ fun FinanceScreen(
                 s.transactions.forEachIndexed { index, tx ->
                     if (index > 0) HorizontalDivider(color = p.textSecondary.copy(.14f))
                     val account = accounts[tx.accountId]
-                    val date = Instant.ofEpochSecond(tx.occurredAt).atZone(ZoneId.systemDefault()).toLocalDate()
+                    val date = remember(tx.occurredAt) { tx.occurredAt.ledgerTime() }
                     val (sign, color) = when (tx.txType) {
                         "income" -> "+" to p.success
                         "expense" -> "-" to p.danger
@@ -265,17 +265,18 @@ fun FinanceScreen(
                             Modifier.fillMaxWidth().testTag("tx." + tx.id)
                                 .clip(RoundedCornerShape(10.dp)).background(targetHighlight)
                                 .then(if (tx.id == highlightedTxId) Modifier.bringIntoViewRequester(bringIntoView) else Modifier)
-                                .then(if (member.writable) Modifier.combinedClickable(
-                                    onClick = {},
-                                    onLongClick = { quoteMenuOpen = true },
-                                ) else Modifier)
+                                .combinedClickable(
+                                    onClickLabel = "查看账单详情",
+                                    onClick = { detailId = tx.id },
+                                    onLongClick = if (member.writable) ({ quoteMenuOpen = true }) else null,
+                                )
                                 .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
-                                Heading(tx.category.ifBlank { account?.name.orEmpty() })
+                                Heading(tx.note.ifBlank { tx.category.ifBlank { account?.name.orEmpty() } })
                                 Muted("$date · " + account?.name.orEmpty())
-                                if (tx.note.isNotBlank()) Muted(tx.note)
+                                if (tx.note.isNotBlank() && tx.category.isNotBlank() && tx.category != tx.note) Muted(tx.category)
                                 if (tx.toAccountId != null) Muted("转入 " + accounts[tx.toAccountId]?.name.orEmpty())
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     PillBadge("操作人 · " + if (tx.operatorId == member.uid) "我" else member.partnerName, Tone.Primary)
@@ -399,6 +400,31 @@ fun FinanceScreen(
             }
         }
         null -> Unit
+    }
+    detailId?.let { id ->
+        val tx = s.transactions.find { it.id == id }
+        if (tx != null) {
+            val account = s.accounts.find { it.id == tx.accountId }
+            val target = s.accounts.find { it.id == tx.toAccountId }
+            FluentSheet("账单详情", { detailId = null }, Modifier.testTag("tx.detail")) {
+                val kind = mapOf("expense" to "支出", "income" to "收入", "transfer" to "转账")[tx.txType] ?: "收支"
+                Heading("$kind · ${account?.currency.orEmpty()} ${money(tx.amountCents)}")
+                Text("商户或用途 / 备注  ${tx.note.ifBlank { "未填写" }}", Modifier.testTag("tx.detail.note"))
+                Text("分类  ${tx.category.ifBlank { "未分类" }}")
+                Text("账户  ${account?.name ?: "未知账户"}")
+                if (tx.toAccountId != null) Text("转入  ${target?.name ?: "未知账户"}")
+                Text("操作人  " + if (tx.operatorId == member.uid) "我" else member.partnerName)
+                Text("交易时间  ${tx.occurredAt.ledgerTime()}", Modifier.testTag("tx.detail.occurred"))
+                Text("录入时间  ${tx.createdAt.ledgerTime()}", Modifier.testTag("tx.detail.created"))
+                tx.receiptMediaId?.takeIf { it.isNotBlank() }?.let { mediaId ->
+                    Action("查看凭证", "tx.detail.receipt") {
+                        detailId = null
+                        previewReceiptId = mediaId
+                        send(Intent.OpenReceipt(mediaId))
+                    }
+                }
+            }
+        }
     }
     deleteTxId?.let { tid ->
         AlertDialog(onDismissRequest = { deleteTxId = null },

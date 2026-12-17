@@ -17,7 +17,7 @@ internal fun DraftEditor(source: BotDraft, accounts: List<BotAccount>, send: (Bo
     val entries = draft.entries
     val options = draft.options
     val accountIds = remember(accounts) { accounts.map { it.id }.toSet() }
-    val values = remember(source) { source.entries.map { EditRow(it.amountCents.botMoney(), it.occurredAt.botDay()) }.toMutableStateList() }
+    val values = remember(source) { source.entries.map { EditRow(it.amountCents.botMoney(), it.occurredAt.ledgerTime()) }.toMutableStateList() }
     when (draft.kind) {
         BotKind.Ledger -> {
             if (accounts.isEmpty()) Muted("暂无可写账户，请先在账本创建账户。")
@@ -54,12 +54,12 @@ internal fun DraftEditor(source: BotDraft, accounts: List<BotAccount>, send: (Bo
                         }
                     }
                     if (entry.amountCents <= 0) Muted("请填写大于 0 的金额，最多两位小数。")
-                    FluentInput("日期 YYYY-MM-DD", item.day, Modifier.testTag("bot.date.$i")) { raw ->
+                    FluentInput("交易时间 YYYY-MM-DD HH:mm:ss", item.day, Modifier.testTag("bot.date.$i")) { raw ->
                         values[i] = item.copy(day = raw)
                         change(entry.copy(occurredAt = source.entries[i].occurredAt.withBotDate(raw) ?: 0))
                     }
-                    if (entry.occurredAt == 0L) Muted("请按 YYYY-MM-DD 填写有效日期。")
-                    FluentInput("备注（可选）", entry.note, Modifier.testTag("bot.note.$i"), lines = 3) {
+                    if (entry.occurredAt == 0L) Muted("请填写有效日期和时间，精确到秒。")
+                    FluentInput("商户或用途 / 备注（可选）", entry.note, Modifier.testTag("bot.note.$i"), lines = 3) {
                         change(entry.copy(note = it.take(200)))
                     }
                 }

@@ -317,9 +317,11 @@ private fun LedgerActions(
         failed -> Action("读取账本失败，重试", "life.receipt.retry") { retry++ }
         available == null -> Muted("正在核对已有流水…")
         else -> {
-            val rows = remember(draft.items) {
+            val rows = remember(draft.items, draft.createdAt) {
                 draft.items.map {
-                    ReceiptRow(money(it.cents), it.currency, it.kind, it.date, it.category,
+                    // 识别结果只有日期，补入生成该份草稿时的本地时分秒。
+                    val stamp = it.date.ledgerSeconds(ZoneId.systemDefault(), draft.createdAt)
+                    ReceiptRow(money(it.cents), it.currency, it.kind, stamp?.ledgerTime() ?: it.date, it.category,
                         listOf(it.title, it.body).filter(String::isNotBlank).joinToString(" · "))
                 }
             }

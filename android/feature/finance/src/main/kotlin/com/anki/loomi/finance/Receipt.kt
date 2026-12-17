@@ -5,7 +5,7 @@ import com.anki.loomi.model.Account
 import com.anki.loomi.model.Transaction
 import com.anki.loomi.model.TransactionInput
 import com.anki.loomi.model.editableBy
-import java.time.DateTimeException
+import com.anki.loomi.model.ledgerSeconds
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -54,10 +54,11 @@ internal fun reviewReceipts(
         if (!row.selected) return@forEachIndexed
         val account = accounts.find { it.id == row.accountId && it.editableBy(uid) }
         val amount = parseReceiptCents(row.amount)
-        val day = try { LocalDate.parse(row.date.trim()) } catch (_: DateTimeException) { null }
+        val stamp = row.date.trim().ledgerSeconds(zone)
+        val day = stamp?.let { Instant.ofEpochSecond(it).atZone(zone).toLocalDate() }
         if (account == null || account.currency != row.currency || amount == null || amount <= 0 ||
             row.category.codePointCount(0, row.category.length) > 100 || row.note.codePointCount(0, row.note.length) > 2000 ||
-            day == null || day.year !in 1970..9999 || day.atStartOfDay(zone).toEpochSecond() <= 0 || row.kind !in listOf("income", "expense")) {
+            stamp == null || day == null || row.kind !in listOf("income", "expense")) {
             invalid += index
             return@forEachIndexed
         }
@@ -68,7 +69,7 @@ internal fun reviewReceipts(
             duplicates += index
         }
         entries += TransactionInput(accountId = account.id, txType = row.kind, amountCents = amount,
-            occurredAt = day.atStartOfDay(zone).toEpochSecond(), category = row.category.trim(), note = row.note.trim())
+            occurredAt = stamp, category = row.category.trim(), note = row.note.trim())
     }
     return ReceiptReview(if (invalid.isEmpty()) entries else emptyList(), duplicates, invalid)
 }

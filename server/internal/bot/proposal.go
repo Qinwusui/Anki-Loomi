@@ -23,6 +23,8 @@ type suggestion struct {
 		Type     string `json:"type"`
 		Category string `json:"category"`
 		Date     string `json:"date"`
+		Clock    string `json:"time"`
+		Note     string `json:"note"`
 	} `json:"items"`
 }
 
@@ -54,7 +56,7 @@ func Propose(ctx context.Context, q Request, accounts []Account, now time.Time, 
 	if generate != nil {
 		instruction := "仅返回 JSON，不要 Markdown。按要求为两人起草决定，格式 {\"title\":\"简短标题\",\"options\":[\"选项一\",\"选项二\"]}。2-8个不重复选项，每项最多24字。"
 		if d.Kind == "ledger" {
-			instruction = "仅返回 JSON，不要 Markdown。提取账目，金额使用整数分，收支类型 income 或 expense，格式 {\"items\":[{\"cents\":100,\"type\":\"expense\",\"category\":\"餐饮\",\"date\":\"YYYY-MM-DD\"}]}。只提取明确账目，不编造。今天" + now.Format(time.DateOnly)
+			instruction = `仅返回 JSON。提取明确的账目，金额为整数分，收支类型 income 或 expense。note 原样摘录该笔商户或用途，不含金额或账户，没有则留空。日期和时间分开，只有明确给出的时间才填写 time，否则留空，不编造。格式 {"items":[{"cents":100,"type":"expense","category":"餐饮","note":"","date":"YYYY-MM-DD","time":"HH:mm:ss"}]}。今天` + now.Format(time.DateOnly)
 		}
 		if q.Action == "rewrite" {
 			instruction += " 根据修正重写原草稿。"
@@ -77,10 +79,26 @@ func Propose(ctx context.Context, q Request, accounts []Account, now time.Time, 
 			for i, v := range s.Options {
 				s.Options[i] = filter(v)
 			}
+			source := text + " " + q.OCR
+			hasImage := len(q.Images) > 0
+			hasDay := hasImage || dayReference.MatchString(source)
+			hasClock := hasImage || ledgerClock.MatchString(source)
 			for i, v := range s.Items {
 				s.Items[i].Category = filter(v.Category)
+				s.Items[i].Note = clip(filter(v.Note), 200)
+				// Ground typed merchants in the source, never replace a name with a guessed label.
+				if !hasImage && !strings.Contains(source, s.Items[i].Note) {
+					s.Items[i].Note = ""
+				}
+				if !hasDay {
+					s.Items[i].Date = ""
+				}
+				if !hasClock {
+					s.Items[i].Clock = ""
+				}
 			}
 			if s.matchesAmounts(amounts) && applySuggestion(&d, s, now, accounts, text) {
+				fillLedgerNote(&d, q, filter(text))
 				return &d, nil
 			}
 		}
@@ -104,6 +122,7 @@ func Propose(ctx context.Context, q Request, accounts []Account, now time.Time, 
 	if !parseEntry(&d, text, amounts, now, accounts) && (q.Action == "rewrite" || len(q.Images) > 0) {
 		return nil, store.Bad
 	}
+	fillLedgerNote(&d, q, filter(text))
 	return &d, nil
 }
 
@@ -134,9 +153,15 @@ func applySuggestion(d *Draft, s suggestion, now time.Time, accounts []Account, 
 		}
 		e := entryAt(d, i, accounts, now, text)
 		e.Amount, e.Type, e.Category = item.Cents, item.Type, item.Category
-		if date, err := time.ParseInLocation(time.DateOnly, item.Date, analysis.Beijing); err == nil && !date.After(now) {
-			e.Occurred = date.Unix()
+		if item.Note != "" && (i >= len(d.Entries) || strings.Contains(text, item.Note)) {
+			e.Note = item.Note
 		}
+		// Only a single entry can safely inherit a timestamp from the entire command.
+		source := ""
+		if len(s.Items) == 1 {
+			source = text
+		}
+		e.Occurred = ledgerStamp(e.Occurred, now, source, item.Date, item.Clock)
 		entries = append(entries, e)
 	}
 	d.Entries = entries
@@ -185,7 +210,10 @@ func entryAt(d *Draft, i int, accounts []Account, now time.Time, text string) En
 
 // Date and time fields are not amounts. Consume complete numeric tokens before
 // validating precision, so an overlong number can never be truncated to a valid one.
-var dateOrTime = regexp.MustCompile(`[0-9]{4}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?|[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?`)
+const datePattern = `[0-9]{4}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?`
+const clockPattern = `(凌晨|早上|上午|中午|下午|晚上)?([0-9]{1,2})(?:[:：]([0-9]{2})(?:[:：]([0-9]{2}))?|[点时](?:([0-9]{1,2})分(?:([0-9]{1,2})秒)?|半)?)`
+
+var dateOrTime = regexp.MustCompile(datePattern + "|" + clockPattern)
 var amountTokens = regexp.MustCompile(`([0-9]+)(?:\.([0-9]+))?`)
 
 var splitOptions = regexp.MustCompile(`(?:、|，|,|/|还是|或者|或|\n)+`)
@@ -262,9 +290,7 @@ func parseEntry(d *Draft, text string, parts [][]string, now time.Time, accounts
 	} else if contains(text, "消费", "支出", "付款") {
 		e.Type = "expense"
 	}
-	if contains(text, "昨天") {
-		e.Occurred = now.AddDate(0, 0, -1).Unix()
-	}
+	e.Occurred = ledgerStamp(e.Occurred, now, text, "", "")
 	if contains(text, "饭", "餐", "奶茶", "咖啡") {
 		e.Category = "餐饮"
 	}

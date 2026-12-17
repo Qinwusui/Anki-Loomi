@@ -116,3 +116,40 @@ func TestBotDraftAmounts(t *testing.T) {
 		}
 	}
 }
+
+// TestLedgerDetails covers text-only fallback, older providers and explicit timestamps.
+func TestLedgerDetails(t *testing.T) {
+	now := time.Date(2026, 12, 17, 20, 38, 27, 0, analysis.Beijing)
+	accounts := []Account{{ID: "a", Pool: "personal"}}
+	for _, tc := range []struct {
+		text, response, note, stamp string
+	}{
+		{"大米先生 18块", "", "大米先生", "2026-12-17 20:38:27"},
+		{"大米先生 18块", `{"items":[{"cents":1800,"type":"expense","category":"餐饮","date":"2026-12-17"}]}`, "大米先生", "2026-12-17 20:38:27"},
+		{"昨天 大米先生 18块", `{"items":[{"cents":1800,"type":"expense","category":"餐饮","note":"大米先生","date":"2026-12-16"}]}`, "大米先生", "2026-12-16 20:38:27"},
+		{"2026-12-15 10:09:08 大米先生 18块", "", "大米先生", "2026-12-15 10:09:08"},
+		{"昨天 08:05 大米先生 18元", "", "大米先生", "2026-12-16 08:05:00"},
+		{"大米先生 18元", `{"items":[{"cents":1800,"type":"expense","category":"餐饮","note":"餐厅","date":"2026-12-17","time":"00:00:00"}]}`, "大米先生", "2026-12-17 20:38:27"},
+		{"大米先生 00:00:00 18元", "", "大米先生", "2026-12-17 00:00:00"},
+		{"昨天 早上8点05分09秒 大米先生 18元", "", "大米先生", "2026-12-16 08:05:09"},
+		{"下午3点 大米先生 18元", "", "大米先生", "2026-12-17 15:00:00"},
+		{"昨天 大米先生 18元", `{"items":[{"cents":1800,"type":"expense","category":"餐饮","date":"2026-12-17"}]}`, "大米先生", "2026-12-16 20:38:27"},
+		{"大米先生 18元", `{"items":[{"cents":1800,"type":"expense","category":"餐饮","date":"2026-12-01"}]}`, "大米先生", "2026-12-17 20:38:27"},
+		{"18元", "", "", "2026-12-17 20:38:27"},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			var gen Generate
+			if tc.response != "" {
+				gen = func(context.Context, string, []string) (string, error) { return tc.response, nil }
+			}
+			d, err := Propose(t.Context(), Request{Action: "ask", Text: "/记账 " + tc.text}, accounts, now, gen, aisafe.Text)
+			if err != nil || len(d.Entries) != 1 {
+				t.Fatal(d, err)
+			}
+			e := d.Entries[0]
+			if e.Amount != 1800 || e.Note != tc.note || time.Unix(e.Occurred, 0).In(analysis.Beijing).Format(time.DateTime) != tc.stamp {
+				t.Errorf("unexpected draft %+v", e)
+			}
+		})
+	}
+}

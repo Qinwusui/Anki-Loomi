@@ -73,6 +73,12 @@ func TestBotPrivateWorkflow(t *testing.T) {
 	if len(txs) != 1 || txs[0].(map[string]any)["amount_cents"] != float64(1800) {
 		t.Fatal("unexpected ledger mutation")
 	}
+	// Changing only the amount must keep the merchant and original timestamp through confirmation.
+	entry := draft["entries"].([]any)[0].(map[string]any)
+	tx := txs[0].(map[string]any)
+	if tx["note"] != "午饭" || tx["occurred_at"] != entry["occurred_at"] {
+		t.Fatal("ledger lost the original description or time")
+	}
 	if len(botHistory(s, b)) != 1 {
 		t.Fatal("private detail in chat")
 	}

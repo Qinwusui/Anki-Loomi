@@ -38,6 +38,11 @@ import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.currentStateAsState
+import com.anki.loomi.update.*
+import com.anki.loomi.settings.LocalUpdateCard
 import android.widget.Toast
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
@@ -77,6 +82,7 @@ import org.koin.android.ext.android.inject
 import java.io.File
 
 class MainActivity : ComponentActivity() {
+    private val updates: UpdateClient by inject()
     private val prefs: PreferencesStore by inject()
     private val sync: Sync by inject()
     private val reporter: Reporter by inject()
@@ -115,6 +121,12 @@ class MainActivity : ComponentActivity() {
             val member by sync.member.collectAsStateWithLifecycle()
             val call by calls.state.collectAsStateWithLifecycle()
             val session by api.sessions.collectAsStateWithLifecycle(null)
+            val calling = call.phase != Phase.Idle
+            LaunchedEffect(calling) { updates.setInCall(calling) }
+            LaunchedEffect(updates) {
+                api.sessions.map { it?.sessionId }.distinctUntilChanged().drop(1).filterNotNull()
+                    .collect { updates.login() }
+            }
             var myAvatarFile by remember { mutableStateOf<File?>(null) }
             var partnerAvatarFile by remember { mutableStateOf<File?>(null) }
             val avatarDir = remember { File(cacheDir, "avatars") }
@@ -179,6 +191,7 @@ class MainActivity : ComponentActivity() {
                 companionMicPerm.launch(Manifest.permission.RECORD_AUDIO)
             }
             LifecycleResumeEffect(reporter) {
+                updates.foreground()
                 reporter.foreground(true)
                 onPauseOrDispose { reporter.foreground(false) }
             }
@@ -209,6 +222,10 @@ class MainActivity : ComponentActivity() {
             FluentGlassTheme(theme) {
                 var minimizedCall by rememberSaveable { mutableStateOf(false) }
                 CompositionLocalProvider(
+                    LocalUpdateCard provides {
+                        val progress by updates.state.collectAsStateWithLifecycle()
+                        AboutUpdates(updates.running, updates.installId, updates.lastCheck, progress, updates::check)
+                    },
                     LocalMember provides member,
                     LocalUserName provides session?.user?.nickname.orEmpty().ifBlank { "我" },
                     LocalPartnerName provides member.partnerName,
@@ -302,9 +319,32 @@ class MainActivity : ComponentActivity() {
                     if (call.phase != Phase.Idle || call.error.isNotEmpty()) {
                         CallPanel(call, calls, minimizedCall) { minimizedCall = it }
                     }
+                    if (!calling) UpdateHost()
                 }
             }
         }
+    }
+    /** 同一版本只自动拉起一次系统安装器，拒绝或取消后等待用户重试。 */
+    @Composable
+    private fun UpdateHost(): Unit {
+        val state by updates.state.collectAsStateWithLifecycle()
+        val lifecycleState by lifecycle.currentStateAsState()
+        var requested by rememberSaveable { mutableLongStateOf(0L) }
+        var waiting by rememberSaveable { mutableLongStateOf(0L) }
+        fun install() {
+            requested = state.version
+            waiting = if (packageManager.canRequestPackageInstalls()) 0L else state.version
+            updates.install(this@MainActivity)
+        }
+        LaunchedEffect(state.phase, state.visible, state.version, lifecycleState) {
+            if (state.visible && state.phase == UpdatePhase.INSTALL && lifecycleState == Lifecycle.State.RESUMED &&
+                (requested != state.version || waiting == state.version && packageManager.canRequestPackageInstalls())) {
+                install()
+            }
+        }
+        UpdateDialog(state, updates::check, updates::download, ::install, {
+            startActivity(Intent(this, RestartActivity::class.java).putExtra("previous", Process.myPid()))
+        }, updates::dismiss)
     }
 }
 

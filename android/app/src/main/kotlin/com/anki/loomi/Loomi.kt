@@ -5,8 +5,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.glance.appwidget.updateAll
-import coil3.ImageLoader
-import coil3.PlatformContext
+import com.tencent.tinker.entry.DefaultApplicationLike
+import com.anki.loomi.update.*
+import org.koin.core.component.KoinComponent
 import coil3.SingletonImageLoader
 import com.anki.loomi.designsystem.createLoomiImageLoader
 import com.anki.loomi.model.*
@@ -19,7 +20,7 @@ import com.anki.loomi.sync.safely
 import com.anki.loomi.webrtc.Calls
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
-import org.koin.android.ext.android.inject
+import org.koin.core.component.inject
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
 import org.koin.dsl.module
@@ -28,7 +29,9 @@ import java.util.ServiceLoader
 import java.io.File
 
 /** 进程作用域仅用于跨页面的会话、通话和小组件，登出立即撤销对应任务。 */
-class Loomi : Application(), SingletonImageLoader.Factory {
+class LoomiDelegate(
+    app: Application, flags: Int, verify: Boolean, elapsed: Long, millis: Long, result: Intent?,
+) : DefaultApplicationLike(app, flags, verify, elapsed, millis, result), KoinComponent {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + LoomiLogger.handler)
     private val sync: Sync by inject()
     private val reporter: Reporter by inject()
@@ -39,18 +42,20 @@ class Loomi : Application(), SingletonImageLoader.Factory {
     private val calls: Calls by inject()
     private val prefs: PreferencesStore by inject()
 
-    override fun newImageLoader(context: PlatformContext): ImageLoader =
-        createLoomiImageLoader(context)
-
-    override fun onCreate() {
+    override fun onCreate(): Unit {
         super.onCreate()
-        val providers = ServiceLoader.load(KoinModuleProvider::class.java, classLoader)
+        val tinker = installPatches()
+        if (!tinker.isMainProcess) return
+        val patches = PatchBridge(application, tinker, scope)
+        SingletonImageLoader.setSafe { createLoomiImageLoader(it) }
+        val providers = ServiceLoader.load(KoinModuleProvider::class.java, application.classLoader)
         startKoin {
-            androidContext(this@Loomi)
+            androidContext(application)
             modules(providers.map { it.bindings } + module {
+                single { UpdateClient(application, scope, Dispatchers.IO, patches) { api.sessions.first()?.accessToken } }
                 single<CoroutineDispatcher> { Dispatchers.IO }
                 single<CoroutineScope> { scope }
-                single { ChatAlerts(this@Loomi) }
+                single { ChatAlerts(application) }
                 // 每个登录和配对组合使用独立的助手状态。
                 viewModel { LifeModel(get<Api>()::lifeAI) }
             })
@@ -74,9 +79,9 @@ class Loomi : Application(), SingletonImageLoader.Factory {
         scope.launch(Dispatchers.IO) {
             // 仅在退出时清理已解密的临时媒体，保留隔离的加密记录。
             api.sessions.collect { session ->
-                val exports = File(cacheDir, "chat-exports")
+                val exports = File(application.cacheDir, "chat-exports")
                 if (session == null) {
-                    File(cacheDir, "session-media").deleteRecursively()
+                    File(application.cacheDir, "session-media").deleteRecursively()
                     exports.deleteRecursively()
                 } else {
                     val expired = System.currentTimeMillis() - 86_400_000L
@@ -91,13 +96,13 @@ class Loomi : Application(), SingletonImageLoader.Factory {
         }
         scope.launch {
             combine(prefs.privacy, sync.member) { privacy, member -> member.paired && privacy.keepAlive }
-                .collect { if (!it) stopService(Intent(this@Loomi, KeepAliveService::class.java)) }
+                .collect { if (!it) application.stopService(Intent(application, KeepAliveService::class.java)) }
         }
         scope.launch(Dispatchers.IO) {
             combine(sync.member, sync.widgetCity) { member, city ->
                 member to Triple(city?.city, city?.weatherSummary, city?.tempC)
             }.distinctUntilChanged().collectLatest {
-                safely { IslandWidget(false).updateAll(this@Loomi); IslandWidget(true).updateAll(this@Loomi) }
+                safely { IslandWidget(false).updateAll(application); IslandWidget(true).updateAll(application) }
             }
         }
     }

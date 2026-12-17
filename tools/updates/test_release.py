@@ -1,0 +1,61 @@
+"""Publication contracts independent of Gradle and signing material."""
+import tempfile
+import unittest
+from pathlib import Path
+import release
+
+class ReleaseTest(unittest.TestCase):
+    def test_full_proto_and_withdrawal(self):
+        info = dict(version=2, versionName="1.1.0", channel="release", patchBaseId="base",
+                    packageName="com.anki.loomi")
+        data = release.payload(info, 0, "silent", "改进", "a"*64, 321)
+        self.assertTrue(data.startswith(b"\x08\x02\x12\x051.1.0"))
+        self.assertIn(b"/api/updates/files/"+b"a"*64, data)
+        self.assertNotIn(b"silent", data)
+        self.assertIn(b"\x70\x01", release.payload(info, 0, "silent", "改进", "a"*64, 321, True))
+        self.assertIn(b"\x38\x05", release.payload(info, 5, "prompt", "修改", "a"*64, 444))
+
+    def test_monotonic_patch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"P5").mkdir()
+            with self.assertRaises(ValueError):
+                release.next_folder(root, 4)
+            self.assertEqual(root/"P6", release.next_folder(root, 6))
+
+    def test_draft_upload_scope_and_redirect_rejection(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp, patch("release.http.client.HTTPSConnection") as connect:
+            root = Path(tmp)
+            (root / "metadata.json").write_text('{"patchVersion":2}')
+            for name in ["patch.apk", "config.pb", "withdrawal.pb"]:
+                (root / name).write_bytes(b"signed")
+            with self.assertRaises(ValueError):
+                release.upload(root, "http://example.test", "draft_test")
+            connect.assert_not_called()
+            conn = connect.return_value
+            conn.getresponse.return_value.status = 302
+            with self.assertRaises(RuntimeError):
+                release.upload(root, "https://example.test", "draft_test")
+            conn.putrequest.assert_called_once_with("POST", "/api/v1/admin/updates/upload")
+            conn.putheader.assert_any_call("Authorization", "Bearer draft_test")
+            conn.close.assert_called_once()
+            connect.assert_called_once()
+
+    def test_bootstrap_digest_covers_all_local_classes_and_loader(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp)
+            classes = app / "intermediates/javac/release/compileReleaseJavaWithJavac/classes/com/anki/loomi"
+            (classes / "update").mkdir(parents=True)
+            loader = app / "outputs/loomi/release/loader.sha256"
+            loader.parent.mkdir(parents=True)
+            loader.write_text("a" * 64)
+            (classes / "Loomi.class").write_bytes(b"application")
+            guard = classes / "update/PatchBoot.class"
+            guard.write_bytes(b"guard")
+            baseline = release.loader_digest(app, "release")
+            guard.write_bytes(b"other")
+            self.assertNotEqual(baseline, release.loader_digest(app, "release"))
+            guard.write_bytes(b"guard")
+            loader.write_text("b" * 64)
+            self.assertNotEqual(baseline, release.loader_digest(app, "release"))

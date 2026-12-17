@@ -29,3 +29,10 @@
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 -keep class com.nlf.calendar.** { *; }
+
+# Tinker 通过反射在业务类加载前创建 ApplicationLike 与 InlineFence。
+-keep class com.anki.loomi.Loomi { *; }
+-keep class com.anki.loomi.LoomiDelegate { *; }
+-keep class com.anki.loomi.update.PatchBoot { *; }
+-keep class com.tencent.tinker.** { *; }
+-dontwarn com.tencent.tinker.**

@@ -35,6 +35,8 @@ serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref 
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 
 [libraries]
+protobuf = { module = "org.jetbrains.kotlinx:kotlinx-serialization-protobuf", version.ref = "json" }
+tinker = { module = "com.tencent.tinker:tinker-android-lib", version = "1.9.15.5" }
 icons = { module = "androidx.compose.material:material-icons-extended" }
 uitest = { module = "androidx.compose.ui:ui-test-junit4" }
 uitestmanifest = { module = "androidx.compose.ui:ui-test-manifest" }

@@ -1,0 +1,18 @@
+// Linux ARM64 主机使用含原生 aarch64 运行库的 Robolectric，仅对显式传入此脚本的测试生效。
+allprojects {
+    configurations.configureEach {
+        resolutionStrategy.eachDependency { dependency ->
+            if (dependency.requested.group == "org.robolectric" && dependency.requested.name == "robolectric") {
+                dependency.useVersion("4.18.1")
+            }
+        }
+    }
+    tasks.withType(Test).configureEach {
+        systemProperty "robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2"
+        maxParallelForks = 1
+        maxHeapSize = "900m"
+        // Android 上的 Linux 容器可能继承与测试框架版本不符的系统 ICU 目录。
+        def icu = System.getenv("LOOMI_TEST_I18N_ROOT")
+        if (icu) environment "ANDROID_I18N_ROOT", icu
+    }
+}

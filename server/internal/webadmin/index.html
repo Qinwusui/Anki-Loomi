@@ -12,6 +12,83 @@
 <button>登录</button></form></section>
 <div id="panel" hidden><small id="role"></small><h1 id="welcome"></h1>
 <section id="health" hidden><h2>服务状态</h2><div id="metrics"></div></section>
+<section id="updates" hidden aria-labelledby="updateTitle">
+<fieldset id="updateControls">
+<div class="row">
+<h2 id="updateTitle">版本管理</h2>
+<select id="updateChannel" aria-label="更新渠道">
+<option value="release">正式版 · Release</option><option value="debug">调试版 · Debug</option>
+</select>
+<button class="quiet" id="updateReload">刷新版本</button>
+</div>
+<div id="updateStatus" role="status"></div>
+<div id="updateContent" hidden>
+<div class="row updateInfo"><span id="updatePin"></span><span id="updateStorage"></span></div>
+<details id="updateTools">
+<summary>上传草稿与管理令牌</summary>
+<div class="updateGrid">
+<form id="updateUpload" enctype="multipart/form-data">
+<b>手动上传</b>
+<span>选择同一次构建的三个文件。版本号、更新说明与补丁策略由本地签名确定，上传后需单独发布。</span>
+<label>完整 APK 或补丁包<input name="file" type="file" required></label>
+<label>签名配置<input name="config" type="file" required></label>
+<label>签名撤回配置<input name="withdrawal" type="file" required></label>
+<button>上传到当前渠道</button>
+</form>
+<div>
+<b>自动上传令牌 · <span id="updateTokenState"></span></b>
+<p>令牌只能为两个渠道上传草稿。重新生成后，旧令牌立即失效。请保存在本地构建环境。</p>
+<div class="row">
+<button id="updateIssue">生成令牌</button>
+<button id="updateRevoke" class="kick">吊销令牌</button>
+</div>
+<div id="updateReveal" hidden>
+<label>仅显示一次，请立即复制保存
+<input aria-label="新令牌" id="updateSecret" readonly autocomplete="off" hidden></label>
+<button id="updateDismiss" class="quiet">已保存，清除显示</button>
+</div>
+</div>
+</div>
+</details>
+<details>
+<summary>版本分布 <span id="updateCount"></span></summary>
+<div id="updateDistribution"></div>
+</details>
+<div id="updateList"></div>
+</div>
+</fieldset>
+<template id="updateCard">
+<article>
+<div class="row"><h3></h3><b class="updateBadge"></b></div>
+<span class="updateMeta"></span>
+<p class="change"></p>
+<details>
+<summary>签名信息与更新统计</summary>
+<div class="updateHash"></div>
+<div class="updateRates"></div>
+<div class="updateFailures"></div>
+</details>
+<details class="rollout">
+<summary></summary>
+<form autocomplete="off">
+<span>按安装 ID 稳定分组。指定账号与设备额外放行，0% 仅开放给名单，100% 全量发布。</span>
+<div class="updateGrid">
+<label>灰度百分比（%）<input name="percent" type="number" min="0" max="100" step="1" required></label>
+<label>添加已注册账号<select name="user"><option value="">请选择账号</option></select></label>
+<label>账号 ID<textarea name="accounts" rows="2" placeholder="UUID，空格、逗号或换行分隔"></textarea></label>
+<label>设备安装 ID<textarea name="devices" rows="2" placeholder="UUID，空格、逗号或换行分隔"></textarea></label>
+</div>
+<button class="publish"></button>
+</form>
+</details>
+<div class="row updateActions">
+<button class="quiet pause">暂停分发</button>
+<button class="kick withdraw">撤回版本</button>
+<button class="kick cleanup">清理文件</button>
+</div>
+</article>
+</template>
+</section>
 <section><div class="row"><h2 id="scope">我的设备</h2><button class="quiet" id="reload">刷新</button></div><div id="devices"></div></section>
 <section id="financeAI" hidden>
 <h2>账单与生活 AI</h2>

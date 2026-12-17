@@ -1,0 +1,226 @@
+package sqlite
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+
+	"com.anki.loomi/server/internal/store"
+	"com.anki.loomi/server/internal/updates"
+	"google.golang.org/protobuf/encoding/protowire"
+)
+
+// SetUploadToken stores only the digest. Rotation immediately invalidates old tokens.
+func (d *DB) SetUploadToken(ctx context.Context, token string) error {
+	if token == "" {
+		_, err := d.db.ExecContext(ctx, "DELETE FROM update_token")
+		return err
+	}
+	digest := sha256.Sum256([]byte(token))
+	_, err := d.db.ExecContext(ctx, "INSERT OR REPLACE INTO update_token VALUES(1,?)", digest[:])
+	return err
+}
+
+// checkToken runs both before streaming a request and inside the draft transaction.
+func checkToken(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, token string) error {
+	digest := sha256.Sum256([]byte(token))
+	var valid bool
+	err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM update_token WHERE digest=?)", digest[:]).Scan(&valid)
+	if err != nil {
+		return fmt.Errorf("read upload credential: %w", err)
+	}
+	if !valid {
+		return store.Unauthorized
+	}
+	return nil
+}
+
+// CheckUploadToken authorizes the draft endpoint only.
+func (d *DB) CheckUploadToken(ctx context.Context, token string) error {
+	return checkToken(ctx, d.db, token)
+}
+
+// SaveDraft creates the permanent identity before atomically moving verified
+// content into place. Shared hashes are safe because the bytes are identical.
+func (d *DB) SaveDraft(ctx context.Context, item updates.Item, stage, token string) (int64, error) {
+	var id int64
+	err := d.tx(ctx, func(tx *sql.Tx) error {
+		if token != "" {
+			if err := checkToken(ctx, tx, token); err != nil {
+				return err
+			}
+		}
+		now := d.now().UnixMilli()
+		r, err := tx.ExecContext(ctx, `INSERT INTO update_releases(channel,version,patch,base_id,version_name,patch_mode,changelog,size,sha256,pin,config,withdrawal,created_at,updated_at)
+  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, item.Channel, item.Version, item.PatchVersion, item.PatchBaseID, item.VersionName, item.PatchMode, item.Changelog, item.Size, item.SHA256, item.Pin, item.Config, item.Withdrawal, now, now)
+		if err != nil {
+			return fmt.Errorf("insert draft: %w", err)
+		}
+		id, err = r.LastInsertId()
+		if err != nil {
+			return fmt.Errorf("read draft ID: %w", err)
+		}
+		return os.Rename(stage, filepath.Join(filepath.Dir(stage), item.SHA256))
+	})
+	return id, err
+}
+
+// ChangeRelease serializes all states against cleanup. A draft discarded before
+// first publication never creates a client-visible patch rollback.
+func (d *DB) ChangeRelease(ctx context.Context, id int64, action string, r updates.Rollout, pins updates.Pins, dir string) error {
+	return d.tx(ctx, func(tx *sql.Tx) error {
+		var status updates.Status
+		var channel, pin, digest string
+		var cleaned bool
+		if err := tx.QueryRowContext(ctx, "SELECT status,channel,pin,sha256,cleaned FROM update_releases WHERE id=?", id).Scan(&status, &channel, &pin, &digest, &cleaned); err != nil {
+			return err
+		}
+		now := d.now().UnixMilli()
+		switch action {
+		case "publish":
+			if status == updates.Withdrawn {
+				return store.Conflict
+			}
+			if pins[channel] != pin {
+				return updates.ErrUnconfigured
+			}
+			if !r.Valid() {
+				return store.Bad
+			}
+			if _, err := os.Stat(filepath.Join(dir, digest)); err != nil {
+				return fmt.Errorf("find draft: %w", err)
+			}
+			devices, err := json.Marshal(append([]string{}, r.Devices...))
+			if err != nil {
+				return err
+			}
+			accounts, err := json.Marshal(append([]string{}, r.Accounts...))
+			if err != nil {
+				return err
+			}
+			return exec(ctx, tx, `UPDATE update_releases SET status='published',published_once=1,updated_at=?,percent=?,devices=?,accounts=? WHERE id=?`, now, r.Percent, string(devices), string(accounts), id)
+		case "pause":
+			if status != updates.Published {
+				return store.Conflict
+			}
+			return exec(ctx, tx, "UPDATE update_releases SET status='paused',updated_at=? WHERE id=?", now, id)
+		case "withdraw":
+			if status == updates.Withdrawn {
+				return store.Conflict
+			}
+			return exec(ctx, tx, "UPDATE update_releases SET status='withdrawn',updated_at=? WHERE id=?", now, id)
+		case "cleanup":
+			if status != updates.Withdrawn || cleaned {
+				return store.Conflict
+			}
+			if err := exec(ctx, tx, "UPDATE update_releases SET cleaned=1,updated_at=? WHERE id=?", now, id); err != nil {
+				return err
+			}
+			var shared bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM update_releases WHERE sha256=? AND cleaned=0)", digest).Scan(&shared); err != nil {
+				return err
+			}
+			if !shared {
+				if err := os.Remove(filepath.Join(dir, digest)); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return fmt.Errorf("remove artifact: %w", err)
+				}
+			}
+			return nil
+		}
+		return store.Bad
+	})
+}
+
+// DownloadAllowed keeps paused artifacts available to already prompted clients.
+func (d *DB) DownloadAllowed(ctx context.Context, digest string, pins updates.Pins) error {
+	var found bool
+	err := d.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM update_releases WHERE sha256=? AND cleaned=0 AND status IN ('published','paused')
+ AND ((channel='release' AND pin=?) OR (channel='debug' AND pin=?)))`, digest, pins["release"], pins["debug"]).Scan(&found)
+	if err != nil {
+		return fmt.Errorf("check artifact: %w", err)
+	}
+	if !found {
+		return store.Missing
+	}
+	return nil
+}
+
+// readRollout decodes the two bounded lists persisted by ChangeRelease.
+func readRollout(r *updates.Rollout, devices, accounts string) error {
+	if err := json.Unmarshal([]byte(devices), &r.Devices); err != nil {
+		return fmt.Errorf("read devices: %w", err)
+	}
+	return json.Unmarshal([]byte(accounts), &r.Accounts)
+}
+
+// UpdateConfig preserves signed wire bytes. Highest eligible full and cumulative
+// patch are selected independently. A withdrawn patch bars every older patch.
+func (d *DB) UpdateConfig(ctx context.Context, q updates.Query) ([]byte, error) {
+	rows, err := d.db.QueryContext(ctx, `SELECT version,patch,status,percent,devices,accounts,
+ CASE status WHEN 'withdrawn' THEN withdrawal ELSE config END
+ FROM update_releases WHERE channel=? AND pin=? AND published_once=1 AND status IN ('published','withdrawn')
+ AND ((patch=0 AND version>?) OR (version=? AND base_id=? AND (patch>0 OR status='withdrawn')))
+ ORDER BY version DESC,(patch=0) DESC,patch DESC`, q.Channel, q.Pin, q.Version, q.Version, q.BaseID)
+	if err != nil {
+		return nil, fmt.Errorf("read releases: %w", err)
+	}
+	defer closeUpdateRows(rows)
+	var out []byte
+	var full, patch, withdrawalSent bool
+	for rows.Next() {
+		var version, number int64
+		var state updates.Status
+		var r updates.Rollout
+		var devices, accounts string
+		var envelope []byte
+		if err := rows.Scan(&version, &number, &state, &r.Percent, &devices, &accounts, &envelope); err != nil {
+			return nil, fmt.Errorf("read config: %w", err)
+		}
+		selected := &full
+		if number > 0 {
+			selected = &patch
+		}
+		if state == updates.Withdrawn {
+			// Clients need the highest revoked patch as a replay floor, plus
+			// explicit revocations of their installed and staged patches.
+			if number > 0 && q.Compact {
+				if withdrawalSent && number != q.RunningPatch && number != q.StagedPatch {
+					continue
+				}
+				withdrawalSent = true
+			}
+			// A matching withdrawn base precedes its patches and blocks the whole series.
+			if version == q.Version {
+				patch = true
+			}
+		} else {
+			if *selected {
+				continue
+			}
+			if err := readRollout(&r, devices, accounts); err != nil {
+				return nil, err
+			}
+			if !r.Includes(q.Device, q.Account) {
+				continue
+			}
+			*selected = true
+		}
+		out = protowire.AppendBytes(protowire.AppendTag(out, 1, protowire.BytesType), envelope)
+	}
+	return out, rows.Err()
+}
+
+// closeUpdateRows covers early returns; successful iteration already checks Rows.Err.
+func closeUpdateRows(rows *sql.Rows) {
+	if err := rows.Close(); err != nil {
+		slog.Warn("close update query failed")
+	}
+}

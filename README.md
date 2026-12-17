@@ -134,3 +134,5 @@ go test ./...
 ```
 
 Linux x86_64 静态二进制交叉编译与部署流程请参考 [deploy/README.md](deploy/README.md)，更多架构与接口细节请参考 [docs/DESIGN_SPEC.md](docs/DESIGN_SPEC.md) 与 [android/README.md](android/README.md)。
+
+应用内版本检查、整包与 Tinker 补丁发布流程见[应用更新说明](docs/APP_UPDATES.md)。

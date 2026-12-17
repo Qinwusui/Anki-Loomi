@@ -30,3 +30,34 @@ fieldset{border:0;min-width:0;align-content:start;border-radius:15px;background:
 #lifeControls dl div{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap}
 #lifeControls dt{color:var(--sub)}
 #lifeControls dd{margin:0;font-variant-numeric:tabular-nums}
+
+#updates [hidden]{display:none}
+#updates .row{flex-wrap:wrap;gap:10px}
+#updateTitle,#updates h3{margin:0 auto 0 0}
+#updateControls{margin:0;padding:0;gap:12px;background:none;grid-template-columns:minmax(0,1fr)}
+#updates #updateChannel{font-weight:600;padding:8px 12px}
+#updateStatus:empty{display:none}
+#updateStatus.error,#updatePin.error{color:var(--danger)}
+#updates .updateInfo,#updateCount,.updateMeta,.updateHash,.updateFailures,#updateTools span,.rollout span{font-size:14px}
+#updates details{border-top:1px solid #9485ab30}
+#updates summary{cursor:pointer;padding:12px 0;font-weight:600}
+#updates summary::marker{color:var(--secondary)}
+#updates details[open]{padding-bottom:12px}
+#updateList{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+#updates article,#updateTools .updateGrid>div,#updateUpload{border-radius:15px;padding:16px;background:rgb(var(--card)/.66);overflow-wrap:anywhere}
+#updates .change{white-space:pre-wrap;max-height:9em;overflow:auto;color:var(--text);margin:10px 0 14px}
+.updateBadge{border-radius:999px;background:var(--end);padding:4px 12px;font-size:13px}
+.updateBadge[data-status=published]{background:#0f8567;color:white}
+.updateBadge[data-status=withdrawn]{color:var(--danger);background:var(--start)}
+#updates form,#updates label,.updateGrid{grid-template-columns:minmax(0,1fr);min-width:0;gap:10px;align-content:start}
+#updates .updateGrid,#updates .updateRates{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(330px,100%),1fr));gap:14px}
+#updates input[type=file]{width:100%;font-size:14px;padding:10px}
+#updates textarea{font:inherit;color:var(--text);border:1px solid #8b809f38;border-radius:16px;padding:10px 14px;resize:vertical;min-width:0;background:rgb(var(--card)/.82)}
+#updateReveal{margin-top:15px}
+#updateDismiss{margin-top:8px}
+#updates .updateActions{justify-content:flex-end}
+#updates .updateRates{grid-template-columns:repeat(auto-fit,minmax(min(125px,100%),1fr));margin:14px 0}
+#updates .updateRates b{display:block;font-size:20px;color:var(--text)}
+#updates .updateRates,#updateDistribution{font-variant-numeric:tabular-nums}
+#updateDistribution progress{accent-color:var(--secondary);flex:1;min-width:24px}
+@media(max-width:520px){#updateTitle{width:100%}#updates article{padding:12px}#updates button,#updates #updateChannel{font-size:14px}}

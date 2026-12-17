@@ -23,18 +23,27 @@ for(const [title,...items] of groups){
 }
 function notice(text='',error=false){$('notice').textContent=text;$('notice').classList.toggle('error',error)}
 function reset(){
- clearFinance();session=null;$('panel').hidden=$('logout').hidden=true;$('login').hidden=false;
+ clearUpdates();clearFinance();session=null;$('panel').hidden=$('logout').hidden=true;$('login').hidden=false;
  $('settings').reset();$('devices').replaceChildren();$('signin').reset();
 }
 async function api(path,method='GET',data,signal){
  if(session&&session.expires_at<=Date.now()/1000+30&&path!=='/auth/refresh'){
   rotation ||= api('/auth/refresh','POST',{refresh_token:session.refresh_token,device_id:device}).finally(()=>rotation=null);
-  session=await rotation;
+  const renewed=await rotation;
+  signal?.throwIfAborted();
+  session=renewed;
  }
- const headers={'Content-Type':'application/json'};
+ // For signed binary uploads the browser supplies the multipart boundary.
+ const multipart=data instanceof FormData;
+ const headers=multipart?{}:{'Content-Type':'application/json'};
  if(session)headers.Authorization='Bearer '+session.access_token;
- const r=await fetch('/api/v1'+path,{method,headers,body:JSON.stringify(data),signal});
+ const r=await fetch('/api/v1'+path,{method,headers,body:multipart?data:JSON.stringify(data),signal});
  if(r.status===401){reset();throw Error(path==='/auth/login'?'邮箱或密码错误':'登录已失效，请重新登录')}
+ if(!r.ok&&path.startsWith('/admin/updates')){
+  const invalid=path.endsWith('/upload')?'请检查渠道、文件内容和两份签名配置是否匹配':'请检查灰度比例和账号、设备的 UUID';
+  throw Error(({400:invalid,403:'仅管理员可操作',404:'版本不存在，请刷新',409:'版本号重复或状态已变化，请刷新后检查',
+   413:'文件超出上传限制',429:'尝试频繁，请稍后重试',503:'更新服务不可用，请检查渠道签名证书和存储配置'})[r.status]||'版本服务暂不可用');
+ }
  if(!r.ok&&path==='/admin/life-ai'&&r.status===400)throw Error('请检查功能和次数上限（1 至 100）');
  if(!r.ok&&path.startsWith('/admin/finance-ai')&&r.status===404)throw Error('账号不存在，请刷新后重试');
  if(!r.ok)throw Error(({400:'请检查填写内容及端口',403:'无权执行此操作',404:'设备已离线，请刷新',429:'尝试频繁，请稍后重试'})[r.status]||'服务暂不可用');
@@ -211,6 +220,7 @@ bind('signin',async()=>{
  $('role').textContent=admin?'ADMIN / 管理员':'ACCOUNT / 个人账户';$('welcome').textContent=session.user.email;
  $('scope').textContent=admin?'全部设备':'我的设备';
  $('health').hidden=$('providers').hidden=!admin;$('panel').hidden=$('logout').hidden=false;$('login').hidden=true;
+ if(admin)manageUpdates();
  if(admin){const s=await api('/admin/settings');for(const [k,v] of Object.entries(s)){const x=$('settings').elements[k];if(x.type==='checkbox')x.checked=!!v;else x.value=v}}
  await refresh();
 });
@@ -234,3 +244,263 @@ bind('tryDecision',async()=>{
 bind('reload',refresh);
 bind('logout',async()=>{try{await api(url()+'/'+session.session_id,'DELETE')}finally{reset()}});
 bind('theme',()=>document.documentElement.classList.toggle('dark'));
+
+/** @typedef {{id:number,channel:'debug'|'release',version:number,versionName:string,patchVersion:number,
+ * patchMode:''|'silent'|'prompt'|'force',patchBaseId:string,size:number,sha256:string,changelog:string,
+ * status:'draft'|'published'|'paused'|'withdrawn',createdAt:number,updatedAt:number,cleaned:boolean,
+ * percent:number,devices:string[]|null,accounts:string[]|null,events:Record<string,number>|null,
+ * failures:Record<string,number>|null,lastFailure:string}} UpdateItem */
+/** @typedef {{items:UpdateItem[],channels:Record<string,boolean>,tokenActive:boolean,storageBytes:number,
+ * distribution:{channel:string,version:number,patchVersion:number,devices:number}[]}} UpdateDashboard */
+
+let updateRequest;
+/** @type {UpdateDashboard|null} Admin snapshot cleared on sign-out. */
+let updateData=null;
+
+/** Clear the one-time upload credential without writing to browser storage. */
+function dismissUploadToken(){
+ $('updateSecret').value='';
+ $('updateSecret').hidden=$('updateReveal').hidden=true;
+}
+
+/** Cancel uploads and remove all admin-only data on logout or navigation. */
+function clearUpdates(){
+ updateRequest?.abort();
+ updateRequest=null;
+ updateData=null;
+ dismissUploadToken();
+ $('updates').hidden=$('updateContent').hidden=true;
+ $('updateTools').open=false;
+ $('updateChannel').value='release';
+ $('updateUpload').reset();
+ $('updateList').replaceChildren();
+ $('updateDistribution').replaceChildren();
+ for(const id of ['updateStatus','updateCount','updatePin','updateTokenState','updateStorage'])$(id).textContent='';
+}
+
+/** @param {string} text Visible, non-sensitive feedback. @param {boolean} error */
+function updateNotice(text,error=false){
+ $('updateStatus').textContent=text;
+ $('updateStatus').classList.toggle('error',error);
+}
+
+/** Serialize release actions and refresh authoritative state before enabling controls.
+ * @param {string} path Relative action; empty for refresh.
+ * @param {string} method HTTP verb.
+ * @param {FormData|object} [data] Multipart upload or rollout parameters.
+ * @param {string} done Completion notice.
+ * @returns {Promise<void>} */
+async function manageUpdates(path='',method='GET',data,done=''){
+ if(!admin||!session||updateRequest)return;
+ updateRequest=new AbortController();
+ const {signal}=updateRequest;
+ $('updates').hidden=false;
+ $('updateControls').disabled=true;
+ dismissUploadToken();
+ updateNotice(path==='/upload'?'正在上传并校验签名…':'正在更新…');
+ let completed=false;
+ try{
+  if(path){
+   const result=await api('/admin/updates'+path,method,data,signal);
+   signal.throwIfAborted();
+   completed=true;
+   if(path==='/token'){
+    updateData.tokenActive=method==='POST';
+    renderUploadToken(result.token);
+    updateNotice(done);
+    return;
+   }
+   if(path==='/upload')$('updateUpload').reset();
+  }
+  const snapshot=await api('/admin/updates','GET',undefined,signal);
+  signal.throwIfAborted();
+  updateData=snapshot;
+  renderUpdates();
+  updateNotice(done);
+ }catch(err){
+  // This is the UI event boundary. Never write into a subsequent session.
+  if(signal.aborted){
+   if(err.name!=='AbortError'&&!session)notice(err.message,true);
+   return;
+  }
+  if(!path||completed){
+   updateData=null;
+   $('updateContent').hidden=true;
+  }
+  const message=err instanceof TypeError?'网络连接失败，请刷新版本后再试':err.message;
+  updateNotice((completed?done+' 刷新失败，请刷新版本。':'')+message,true);
+ }finally{
+  if(!signal.aborted){
+   updateRequest=null;
+   $('updateControls').disabled=false;
+  }
+ }
+}
+
+/** @param {string} [token] Present only immediately after creation. */
+function renderUploadToken(token){
+ $('updateTokenState').textContent=updateData.tokenActive?'已启用':'未启用';
+ $('updateIssue').textContent=updateData.tokenActive?'重新生成':'生成令牌';
+ $('updateRevoke').disabled=!updateData.tokenActive;
+ if(token){
+  $('updateSecret').value=token;
+  $('updateSecret').hidden=$('updateReveal').hidden=false;
+ }
+}
+
+/** @param {number} bytes File or disk size. @returns {string} */
+function updateSize(bytes){
+ if(bytes<1024)return bytes+' B';
+ return bytes<1048576?(bytes/1024).toFixed(1)+' KiB':(bytes/1048576).toFixed(1)+' MiB';
+}
+
+/** Display the latest reported version per installation in the selected channel.
+ * @param {UpdateDashboard['distribution']} rows */
+function renderDistribution(rows){
+ const total=rows.reduce((sum,row)=>sum+row.devices,0);
+ $('updateCount').textContent='· '+total+' 台设备';
+ const box=$('updateDistribution');
+ box.textContent=total?'按设备最近上报的运行版本统计':'当前渠道暂无设备上报';
+ for(const row of rows){
+  const line=document.createElement('div'),bar=document.createElement('progress');
+  const version='版本 '+row.version+(row.patchVersion?' · 补丁 '+row.patchVersion:'');
+  line.className='row';
+  bar.setAttribute('aria-label',version);
+  bar.max=total;
+  bar.value=row.devices;
+  line.append(version,bar,row.devices+' 台');
+  box.append(line);
+ }
+}
+
+/** Render a single channel. Storage and the scoped upload token span both channels. */
+function renderUpdates(){
+ const channel=$('updateChannel').value;
+ const enabled=updateData.channels[channel];
+ $('updatePin').textContent=enabled?'当前渠道已配置签名证书':'当前渠道未配置签名证书，暂不可上传或发布';
+ $('updatePin').classList.toggle('error',!enabled);
+ $('updateStorage').textContent='两渠道文件共占用 '+updateSize(updateData.storageBytes);
+ $('updateUpload').querySelector('button').disabled=!enabled;
+ renderUploadToken();
+ renderDistribution((updateData.distribution||[]).filter(row=>row.channel===channel));
+ const items=(updateData.items||[]).filter(item=>item.channel===channel);
+ $('updateList').textContent=items.length?'':'当前渠道暂无版本，请先上传草稿。';
+ for(const item of items)$('updateList').append(updateCard(item,enabled));
+ $('updateContent').hidden=false;
+}
+
+/** @param {HTMLElement} card Version card. @param {UpdateItem} item Counters by target. */
+function renderUpdateStats(card,item){
+ const events=item.events||{},rates=card.querySelector('.updateRates');
+ const stages=item.patchVersion?[['merge','合成'],['load','加载']]:[['install','安装']];
+ for(const [key,label] of [['download','下载'],...stages]){
+  const ok=events[key]||0,total=ok+(events[key+'_failed']||0);
+  const cell=document.createElement('span'),rate=document.createElement('b');
+  rate.textContent=total?(ok*100/total).toLocaleString('zh-CN',{maximumFractionDigits:1})+'%':'—';
+  cell.append(label+'成功率',rate,ok+' / '+total+' 次');
+  rates.append(cell);
+ }
+ const failures=card.querySelector('.updateFailures');
+ failures.textContent='回滚 '+(events.rollback||0)+' 次 · 最近失败 '+(item.lastFailure||'暂无');
+ for(const [reason,count] of Object.entries(item.failures||{})){
+  const row=document.createElement('div');
+  row.textContent=reason+' · '+count+' 次';
+  failures.append(row);
+ }
+}
+
+/** Normalize pasted UUID lists and remove duplicates.
+ * @param {string} raw @returns {string[]} */
+function rolloutIDs(raw){
+ return [...new Set(raw.toLowerCase().split(/[\s,，]+/).filter(Boolean))];
+}
+
+/** @param {HTMLElement} card @param {UpdateItem} item @param {string} title */
+function bindRollout(card,item,title){
+ const rollout=card.querySelector('.rollout'),form=rollout.querySelector('form');
+ const action={draft:'发布',paused:'恢复发布',published:'调整灰度'}[item.status];
+ rollout.querySelector('summary').textContent=action+' · 当前 '+item.percent+'%';
+ form.querySelector('button').textContent='确认'+action;
+ const fields=form.elements;
+ fields.percent.value=item.percent;
+ fields.devices.value=(item.devices||[]).join('\n');
+ fields.accounts.value=(item.accounts||[]).join('\n');
+ // Reuse account choices already loaded by the console, including after a refresh.
+ rollout.ontoggle=()=>{
+  const select=fields.user;
+  select.length=1;
+  if(!rollout.open)return;
+  for(const user of financeState?.accounts||[])select.add(new Option(user.email,user.user_id));
+  select.disabled=select.length===1;
+ };
+ fields.user.onchange=()=>{
+  fields.accounts.value=rolloutIDs(fields.accounts.value+' '+fields.user.value).join('\n');
+  fields.user.value='';
+ };
+ form.onsubmit=e=>{
+  e.preventDefault();
+  const percent=fields.percent.valueAsNumber,accounts=rolloutIDs(fields.accounts.value),devices=rolloutIDs(fields.devices.value);
+  const scope=percent+'% · 指定 '+accounts.length+' 个账号、'+devices.length+' 台设备';
+  if(confirm('确认'+action+' '+title+'？\n'+scope))manageUpdates('/'+item.id+'/publish','POST',{percent,accounts,devices},'已发布 · '+scope);
+ };
+}
+
+/** Use text nodes for all signed metadata and diagnostic strings.
+ * @param {UpdateItem} item @param {boolean} enabled @returns {HTMLElement} */
+function updateCard(item,enabled){
+ const card=$('updateCard').content.firstElementChild.cloneNode(true);
+ const find=selector=>card.querySelector(selector);
+ card.dataset.updateId=item.id;
+ const mode={silent:'静默',prompt:'提示',force:'强制'}[item.patchMode];
+ const title=item.versionName+' ('+item.version+') · '+(item.patchVersion?'补丁 '+item.patchVersion+' · '+mode:'完整 APK · 强制');
+ find('h3').textContent=title;
+ const badge=find('.updateBadge');
+ badge.dataset.status=item.status;
+ badge.textContent={draft:'草稿',published:'已发布',paused:'已暂停',withdrawn:'已撤回'}[item.status];
+ find('.change').textContent=item.changelog||'暂无更新说明';
+ find('.updateMeta').textContent=(item.cleaned?'文件已清理':updateSize(item.size))+' · 更新于 '+new Date(item.updatedAt).toLocaleString('zh-CN');
+ find('.updateHash').textContent='基线 ID · '+item.patchBaseId+' ｜ SHA-256 · '+item.sha256;
+ renderUpdateStats(card,item);
+ const withdrawn=item.status==='withdrawn';
+ find('.rollout').hidden=withdrawn||!enabled;
+ const label=item.channel+' · '+title;
+ if(!withdrawn&&enabled)bindRollout(card,item,label);
+ /** @param {string} action @param {boolean} available @param {string} warning @param {string} done */
+ function bindAction(action,available,warning,done){
+  const button=find('.'+action);
+  button.hidden=!available;
+  if(available)button.onclick=()=>{
+   if(confirm(button.textContent+' '+label+'？\n'+warning))manageUpdates('/'+item.id+'/'+action,'POST',undefined,done);
+  };
+ }
+ bindAction('pause',item.status==='published','暂停新分发，已获取配置的客户端仍可下载。','已暂停分发');
+ bindAction('withdraw',!withdrawn,'撤回后无法恢复或复用版本号。已安装的完整 APK 不会降级。','版本已撤回');
+ bindAction('cleanup',withdrawn&&!item.cleaned,'永久清理已撤回文件，保留版本记录和撤回配置。','文件已清理');
+ return card;
+}
+
+$('updateReload').onclick=()=>manageUpdates();
+$('updateChannel').onchange=()=>{
+ dismissUploadToken();
+ $('updateUpload').reset();
+ updateNotice('');
+ if(updateData)renderUpdates();
+ else manageUpdates();
+};
+$('updateIssue').onclick=()=>{
+ if(!updateData.tokenActive||confirm('重新生成会立即吊销旧令牌，是否继续？'))manageUpdates('/token','POST',undefined,'已生成令牌，请立即保存');
+};
+$('updateRevoke').onclick=()=>{
+ if(confirm('吊销后本地构建将无法自动上传草稿，是否继续？'))manageUpdates('/token','DELETE',undefined,'上传令牌已吊销');
+};
+$('updateDismiss').onclick=dismissUploadToken;
+$('updateSecret').onclick=e=>e.target.select();
+$('updateTools').ontoggle=()=>{if(!$('updateTools').open)dismissUploadToken()};
+$('updateUpload').onsubmit=e=>{
+ e.preventDefault();
+ const data=new FormData(e.target);
+ data.set('channel',$('updateChannel').value);
+ manageUpdates('/upload','POST',data,'草稿已上传，请核对版本信息并设置发布范围');
+};
+window.addEventListener('pagehide',clearUpdates);
+window.addEventListener('pageshow',e=>{if(e.persisted&&session&&admin)manageUpdates()});

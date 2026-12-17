@@ -1,0 +1,27 @@
+// 只读取应用实际解析到的加载器依赖。R8 可能对两次构建生成不同的合成辅助类。
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.project(':app')
+    def variant = app.providers.gradleProperty("loomiChannel").get()
+    if (!(variant in ['release', 'debug'])) throw new GradleException("未知构建渠道")
+    def loaders = app.configurations.getByName(variant + "RuntimeClasspath").incoming.artifactView {
+        componentFilter { id ->
+            id instanceof ModuleComponentIdentifier &&
+                id.group == "com.tencent.tinker" && id.module == "tinker-android-loader"
+        }
+    }.files
+    def output = app.layout.buildDirectory.file("outputs/loomi/" + variant + "/loader.sha256")
+    app.tasks.register("recordUpdateLoader") {
+        inputs.files(loaders)
+        outputs.file(output)
+        doLast {
+            def hash = java.security.MessageDigest.getInstance("SHA-256")
+            def file = loaders.singleFile
+            if (!file.name.endsWith(".aar")) throw new GradleException("缺少 Tinker 加载器 AAR")
+            def target = output.get().asFile
+            target.parentFile.mkdirs()
+            target.text = hash.digest(file.bytes).encodeHex().toString()
+        }
+    }
+}

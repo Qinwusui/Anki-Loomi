@@ -35,6 +35,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import kotlin.math.roundToInt
 
+/** 宿主注入渠道对应的版本卡片，设置模块不直接访问更新服务。 */
+val LocalUpdateCard = staticCompositionLocalOf<@Composable () -> Unit> { {} }
+
 /** 仅路由层依赖 ViewModel。 */
 @Composable
 fun SettingsRoute(back: () -> Unit): Unit {
@@ -94,6 +97,7 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
         item {
             ThemeCustomizerCard(s.theme) { send(Intent.Style(it)) }
         }
+        item { LocalUpdateCard.current.invoke() }
     }, detail = {
         item {
             GlassCard("隐私权限", "privacy") {

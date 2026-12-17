@@ -186,6 +186,7 @@ func (a *API) Router() *gin.Engine {
 			fail(c, store.Forbidden)
 		}
 	})
+	a.mountUpdates(r, admin)
 	admin.GET("/devices", route(a.devices))
 	admin.DELETE("/devices/:id", route(a.devices))
 	admin.POST("/decision/test", route(a.testDecision))

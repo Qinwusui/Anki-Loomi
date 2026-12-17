@@ -1,0 +1,34 @@
+syntax = "proto3";
+package loomi.update;
+option go_package = "com.anki.loomi/server/internal/updatepb";
+
+// GET /api/config，空列表表示本轮没有命中发布，不能解除缓存的强制更新。
+message Config {
+  repeated Envelope items = 1;
+}
+
+// 签名覆盖未经重新编码的 payload，使用与已安装应用相同的 DER 证书。
+message Envelope {
+  bytes payload = 1;
+  bytes signature = 2;
+  bytes certificate = 3;
+}
+
+// 同一渠道、版本号和补丁编号永久唯一。撤回复用原始字段，单独签名。
+message Release {
+  int64 version = 1;
+  string versionName = 2;
+  string apkUrl = 3;
+  int64 apkSize = 4;
+  string apkSha256 = 5;
+  string changelog = 6;
+  int64 patchVersion = 7;
+  string patchBaseId = 8;
+  string patchUrl = 9;
+  int64 patchSize = 10;
+  string patchSha256 = 11;
+  string patchMode = 12;
+  string channel = 13;
+  bool withdrawn = 14;
+  string packageName = 15;
+}

@@ -3,7 +3,13 @@ import java.util.Properties
 plugins {
     alias(libs.plugins.application)
     alias(libs.plugins.compose)
+    alias(libs.plugins.serialization)
 }
+
+// 每次正式归档提供唯一基准标识，补丁构建从归档中恢复。
+val baselineId = providers.gradleProperty("loomiBase").orElse("local-2").get()
+require(baselineId.matches(Regex("[A-Za-z0-9_-]{1,80}")))
+val baselineDir = providers.gradleProperty("loomiMapping").orNull?.let { file(it) }
 
 android {
     namespace = "com.anki.loomi"
@@ -13,8 +19,9 @@ android {
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         applicationId = "com.anki.loomi"
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1.0"
+        if (providers.gradleProperty("loomiArm64").isPresent) ndk.abiFilters += "arm64-v8a"
     }
     packaging.resources {
         merges += "META-INF/services/**"
@@ -23,13 +30,15 @@ android {
     signingConfigs {
         create("release") {
             val props = Properties()
-            val propsFile = rootProject.file("keystore.properties")
+            val propsFile = providers.environmentVariable("LOOMI_KEYSTORE_PROPERTIES").orNull?.let { file(it) }
+                ?: rootProject.file("../keystore.properties").takeIf { it.isFile }
+                ?: rootProject.file("keystore.properties")
             if (propsFile.exists()) {
                 propsFile.inputStream().use { props.load(it) }
             }
             val storePath = props.getProperty("storeFile")
             if (!storePath.isNullOrBlank()) {
-                storeFile = rootProject.file(storePath)
+                storeFile = propsFile.parentFile.resolve(storePath)
                 storePassword = props.getProperty("storePassword")
                 keyAlias = props.getProperty("keyAlias")
                 keyPassword = props.getProperty("keyPassword")
@@ -37,7 +46,16 @@ android {
         }
     }
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+        }
+        configureEach {
+            val id = "loomi-$name-$baselineId"
+            manifestPlaceholders["tinkerId"] = id
+            buildConfigField("String", "TINKER_ID", "\"$id\"")
+        }
         release {
+            baselineDir?.let { proguardFile(it.resolve("apply.pro")) }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -50,7 +68,13 @@ android {
             }
         }
     }
-    buildFeatures { compose = true }
+    androidResources {
+        baselineDir?.let { additionalParameters += listOf("--stable-ids", it.resolve("ids.txt").absolutePath) }
+    }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     testOptions.unitTests.isIncludeAndroidResources = true
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -59,6 +83,10 @@ android {
 }
 
 dependencies {
+    implementation(libs.tinker)
+    implementation(libs.protobuf)
+    implementation(libs.okhttp)
+    implementation(libs.json)
     implementation(project(":core:model"))
     implementation(project(":core:designsystem"))
     implementation(project(":core:datastore"))

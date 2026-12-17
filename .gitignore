@@ -103,3 +103,7 @@ Pods/
 *.tfstate
 *.tfstate.*
 *.auto.tfvars
+
+# Signed release archives and scoped draft upload token
+/update-archive/
+/.update-token

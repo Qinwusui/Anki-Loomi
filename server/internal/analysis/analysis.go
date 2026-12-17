@@ -31,6 +31,7 @@ type Request struct {
 
 // State is always projected for the caller and the current test mode.
 type State struct {
+	AutoChat  bool          `json:"auto_chat"`
 	RequestID string        `json:"request_id,omitempty"`
 	Tasks     []aitask.Task `json:"tasks,omitempty"`
 	Enabled   bool          `json:"enabled"`

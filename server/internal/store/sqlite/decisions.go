@@ -59,7 +59,7 @@ func participant(p store.Pair, uid string) int {
 
 // Decisions returns the caller's own form and public summaries only.
 func (d *DB) Decisions(ctx context.Context, uid, cid string) (decision.Result, error) {
-	var result decision.Result
+	result := decision.Result{AutoCard: true}
 	err := d.tx(ctx, func(t *sql.Tx) error {
 		p, r, h, e := d.readDecisions(ctx, t, uid, cid, 101)
 		if e != nil {
@@ -75,14 +75,52 @@ func (d *DB) Decisions(ctx context.Context, uid, cid string) (decision.Result, e
 	return result, err
 }
 
+// anonymousJudge redacts both participants before preparing the scoring prompt.
+// The original vote and candidate strings remain in the encrypted round.
+type anonymousJudge struct {
+	next decision.Judge
+	mask pairMask
+}
+
+func (j anonymousJudge) Evaluate(ctx context.Context, title string, options []string, notes [2]string) ([][2]float64, error) {
+	title = j.mask.text(title)
+	if title == "" {
+		return nil, decision.ErrEvaluation
+	}
+	cleaned := make([]string, len(options))
+	for i, item := range options {
+		cleaned[i] = j.mask.text(item)
+		if cleaned[i] == "" {
+			return nil, decision.ErrEvaluation
+		}
+	}
+	for i, note := range notes {
+		notes[i] = j.mask.text(note)
+		if note != "" && notes[i] == "" {
+			return nil, decision.ErrEvaluation
+		}
+	}
+	return j.next.Evaluate(ctx, title, cleaned, notes)
+}
+
 // ChangeDecision releases the single WAL connection before remote scoring and rechecks the round before committing.
 func (d *DB) ChangeDecision(ctx context.Context, uid string, q decision.Request, judge decision.Judge) (store.Pair, store.Row, error) {
 	var p store.Pair
 	var r decision.Round
 	var row store.Row
+	if q.Action == "share" {
+		return p, nil, store.Conflict
+	}
 	e := d.tx(ctx, func(t *sql.Tx) error {
 		var err error
 		p, r, _, err = d.readDecisions(ctx, t, uid, q.Couple, 1)
+		if err == nil && judge != nil && q.Action == "submit" {
+			mask, e := maskForPair(ctx, t, p.ID)
+			if e != nil {
+				return e
+			}
+			judge = anonymousJudge{next: judge, mask: mask}
+		}
 		return err
 	})
 	if e != nil {
@@ -99,6 +137,17 @@ func (d *DB) ChangeDecision(ctx context.Context, uid string, q decision.Request,
 		}
 		if old.ID != q.ID || old.Version != q.Version || pair.A != p.A || pair.B != p.B {
 			return store.Conflict
+		}
+		if q.Action == "confirm" && r.Done {
+			card := store.BotCard{Bot: "xuan", Kind: "decision", Title: r.Title, Selected: r.Options[r.Choice], Pending: judge != nil}
+			for i, label := range r.Options {
+				if i != r.Choice {
+					card.Unselected = append(card.Unselected, label)
+				}
+			}
+			if _, err = d.SendBotCard(ctx, t, uid, p.ID, "decision:"+r.ID, card); err != nil {
+				return err
+			}
 		}
 		if text != "" {
 			client, err := uuid.NewV7()

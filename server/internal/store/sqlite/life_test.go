@@ -91,7 +91,7 @@ func TestLifeApprovalAndLimits(t *testing.T) {
 	}
 }
 
-// Chat authorization must be current at confirmation and isolated by relationship.
+// Chat material needs no consent, but recall invalidates an outstanding preview.
 func TestLifeChatRevocationAndDrafts(t *testing.T) {
 	d, _ := book(t)
 	m := &lifeProvider{}
@@ -102,18 +102,12 @@ func TestLifeChatRevocationAndDrafts(t *testing.T) {
 	_, e = d.db.ExecContext(ctx, "INSERT INTO messages(id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,created_at) VALUES('m',?,'b','m',1,'text','hello',?)", p.ID, d.now().Unix())
 	must(t, e)
 	q := life.Request{Action: "preview", Feature: life.Chat, IDs: []string{"m"}}
-	if run("a", q).Token != "" {
-		t.Fatal("unapproved text")
-	}
-	consent := life.Request{Action: "consent", Agree: true}
-	run("a", consent)
-	run("b", consent)
 	preview := run("a", q)
 	if preview.Token == "" || !strings.Contains(preview.Preview, "hello") {
 		t.Fatal("missing preview")
 	}
-	consent.Agree = false
-	run("b", consent)
+	_, e = d.db.ExecContext(ctx, "UPDATE messages SET recalled_at=1 WHERE id='m'")
+	must(t, e)
 	q.Token = preview.Token
 	q.Action = "confirm"
 	if run("a", q).Message == "" || m.calls != 0 {
@@ -246,7 +240,10 @@ func TestLifeExpiryFailureAndRevocation(t *testing.T) {
 	}
 	m.fail = false
 	next = next.Add(time.Minute)
-	m.during = func() { run("a", life.Request{Action: "consent", Agree: true}) }
+	m.during = func() {
+		_, e := d.LifeSettings(t.Context(), "paid", &life.Policy{Feature: life.Wish, Enabled: false})
+		must(t, e)
+	}
 	if s := run("a", q); s.Message == "" || len(s.Drafts) != 0 {
 		t.Fatal("result saved after permission change")
 	}
@@ -285,6 +282,10 @@ func TestLifeSourcesAndPhotos(t *testing.T) {
 		}
 		return "jpeg", ctx.Err()
 	}
+	if run("a", q).Token != "" {
+		t.Fatal("unmasked remote album accepted")
+	}
+	q.AlbumImages = []string{"masked"}
 	x, e := d.Life(ctx, "a", "paid", q, m, loader)
 	must(t, e)
 	if x.Token == "" || loaded != 0 || !strings.Contains(x.Preview, "海边") {
@@ -294,7 +295,7 @@ func TestLifeSourcesAndPhotos(t *testing.T) {
 	q.Token = x.Token
 	x, e = d.Life(ctx, "a", "paid", q, m, loader)
 	must(t, e)
-	if loaded != 1 || len(x.Drafts) != 1 || x.Drafts[0].Photos[0] != "photo" {
+	if loaded != 0 || len(x.Drafts) != 1 || x.Drafts[0].Photos[0] != "photo" {
 		t.Fatal("image missing")
 	}
 }

@@ -4,6 +4,7 @@ package life
 import (
 	"context"
 
+	"com.anki.loomi/server/internal/aisafe"
 	"com.anki.loomi/server/internal/aitask"
 )
 
@@ -42,6 +43,27 @@ type Output struct {
 	OutputTokens int    `json:"-"`
 }
 
+// Redact filters only display strings, preserving the validated numeric and enum fields.
+func (o *Output) Redact() bool {
+	clean := func(s *string) bool {
+		if *s == "" {
+			return true
+		}
+		*s = aisafe.Text(*s)
+		return *s != ""
+	}
+	if !clean(&o.Title) || !clean(&o.Body) {
+		return false
+	}
+	for i := range o.Items {
+		x := &o.Items[i]
+		if !clean(&x.Title) || !clean(&x.Body) || !clean(&x.Category) {
+			return false
+		}
+	}
+	return true
+}
+
 // Generator receives the reviewed text and optional authorized JPEGs.
 type Generator interface {
 	Generate(context.Context, Feature, string, []string) (Output, error)
@@ -60,6 +82,7 @@ type Request struct {
 	Style        string   `json:"style"`
 	IDs          []string `json:"ids"`
 	Images       []string `json:"images"`
+	AlbumImages  []string `json:"album_images"`
 	Token        string   `json:"token"`
 	ID           string   `json:"id"`
 	Agree        bool     `json:"agree"`
@@ -103,18 +126,17 @@ type FeatureState struct {
 
 // State never contains the other member's private drafts or future questions.
 type State struct {
-	RequestID      string         `json:"request_id,omitempty"`
-	Tasks          []aitask.Task  `json:"tasks,omitempty"`
-	Enabled        bool           `json:"enabled"`
-	Testing        bool           `json:"testing"`
-	Consent        bool           `json:"consent"`
-	PartnerConsent bool           `json:"partner_consent"`
-	Features       []FeatureState `json:"features"`
-	Preview        string         `json:"preview,omitempty"`
-	Token          string         `json:"token,omitempty"`
-	Message        string         `json:"message,omitempty"`
-	Drafts         []Draft        `json:"drafts"`
-	Sources        []Source       `json:"sources"`
+	RequestID string         `json:"request_id,omitempty"`
+	Tasks     []aitask.Task  `json:"tasks,omitempty"`
+	Enabled   bool           `json:"enabled"`
+	Testing   bool           `json:"testing"`
+	AutoChat  bool           `json:"auto_chat"`
+	Features  []FeatureState `json:"features"`
+	Preview   string         `json:"preview,omitempty"`
+	Token     string         `json:"token,omitempty"`
+	Message   string         `json:"message,omitempty"`
+	Drafts    []Draft        `json:"drafts"`
+	Sources   []Source       `json:"sources"`
 }
 
 // Policy is the administrator-editable part of a usage rule.

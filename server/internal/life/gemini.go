@@ -3,16 +3,15 @@ package life
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"image/jpeg"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"com.anki.loomi/server/internal/aisafe"
 	"com.anki.loomi/server/internal/aitask"
 )
 
@@ -56,33 +55,15 @@ type generationRequest struct {
 	} `json:"generationConfig"`
 }
 
-// approvedPhotos bounds allocations before decoding untrusted base64 and JPEG headers.
-func approvedPhotos(feature Feature, images []string) bool {
-	if len(images) > 4 || len(images) > 0 && feature != Receipt && feature != Memoir {
-		return false
-	}
-	remaining := 4 << 20
-	for _, image := range images {
-		if len(image) > base64.StdEncoding.EncodedLen(remaining) {
-			return false
-		}
-		raw, err := base64.StdEncoding.Strict().DecodeString(image)
-		if err != nil || len(raw) > remaining {
-			return false
-		}
-		cfg, err := jpeg.DecodeConfig(bytes.NewReader(raw))
-		if err != nil || cfg.Width < 1 || cfg.Height < 1 || int64(cfg.Width)*int64(cfg.Height) > 24_000_000 {
-			return false
-		}
-		remaining -= len(raw)
-	}
-	return true
-}
-
 // generationBody sends exactly the approved text and images and no account metadata.
 func generationBody(feature Feature, preview string, images []string) ([]byte, error) {
 	spec, ok := formats[feature]
-	if !ok || !utf8.ValidString(preview) || utf8.RuneCountInString(preview) > 12000 || strings.TrimSpace(preview) == "" || !approvedPhotos(feature, images) {
+	preview = aisafe.Text(preview)
+	if len(images) > 0 && feature != Receipt && feature != Memoir {
+		return nil, ErrProvider
+	}
+	images, imageErr := aisafe.Images(images)
+	if !ok || !utf8.ValidString(preview) || utf8.RuneCountInString(preview) > 12000 || strings.TrimSpace(preview) == "" || imageErr != nil {
 		return nil, ErrProvider
 	}
 	user := generationContent{Role: "user", Parts: []generationPart{{Text: preview}}}
@@ -183,6 +164,9 @@ func readGeneration(resp *http.Response, feature Feature) (out Output, err error
 	usage := reply.UsageMetadata
 	if err != nil || usage.PromptTokenCount < 0 || usage.CandidatesTokenCount < 0 || usage.ThoughtsTokenCount < 0 || usage.CandidatesTokenCount > 8192 || usage.ThoughtsTokenCount > 8192 || usage.PromptTokenCount > 1<<20 {
 		return Output{}, errors.Join(ErrProvider, aitask.ErrRetry)
+	}
+	if !out.Redact() {
+		return Output{}, ErrProvider
 	}
 	out.InputTokens = usage.PromptTokenCount
 	out.OutputTokens = usage.CandidatesTokenCount + usage.ThoughtsTokenCount

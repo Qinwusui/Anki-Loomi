@@ -27,6 +27,7 @@ func (d *DB) Analysis(ctx context.Context, uid, keyHash string, q analysis.Reque
 	err := d.tx(ctx, func(t *sql.Tx) error {
 		var e error
 		s, e = openReviews(ctx, t, uid, keyHash, now)
+		s.state.AutoChat = true
 		if e != nil {
 			return e
 		}

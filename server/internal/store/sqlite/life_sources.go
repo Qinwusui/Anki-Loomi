@@ -32,7 +32,7 @@ var sourceQueries = []sourceQuery{
  FROM daily_questions q JOIN daily_answers a ON a.question_id=q.id AND a.couple_id=q.couple_id AND a.author_id=?2
  JOIN daily_answers b ON b.question_id=q.id AND b.couple_id=q.couple_id AND b.author_id<>?2 WHERE q.couple_id=?1`, []life.Feature{life.Reflect}},
 	{"message", "聊天", `SELECT id,created_at,CASE WHEN sender_id=?2 THEN '我：' ELSE '对方：' END||content_md,'' FROM messages
- WHERE couple_id=?1 AND recalled_at IS NULL AND msg_type IN ('text','markdown') AND trim(content_md)<>'' AND content_md<>'[[loomi:nudge]]'
+ WHERE couple_id=?1 AND recalled_at IS NULL AND bot_card IS NULL AND msg_type IN ('text','markdown') AND trim(content_md)<>'' AND content_md<>'[[loomi:nudge]]'
  AND NOT EXISTS(SELECT 1 FROM cycle_chat_cards WHERE message_id=messages.id)`, []life.Feature{life.Chat, life.Receipt, life.Memoir, life.Review}},
 }
 
@@ -69,7 +69,10 @@ func (s lifeSession) readSources(ctx context.Context, t *sql.Tx, q sourceQuery) 
 		m.Kind = q.kind
 		m.path = path.String
 		when := time.Unix(at.Int64, 0).In(analysis.Beijing).Format(time.DateOnly)
-		caption := strings.TrimSpace(sourceLinks.ReplaceAllString(content.String, "[链接已省略]"))
+		caption := s.identity.text(sourceLinks.ReplaceAllString(content.String, "[链接已省略]"))
+		if caption == "" && q.kind != "photo" {
+			continue
+		}
 		m.content = fmt.Sprintf("%s（%s）：%s", q.label, when, caption)
 		label, _, _ := strings.Cut(m.content, "\n")
 		if utf8.RuneCountInString(label) > 48 {
@@ -86,9 +89,6 @@ func (s *lifeSession) index(ctx context.Context, t *sql.Tx) (map[string]material
 	all := make(map[string]material)
 	s.state.Sources = []life.Source{}
 	for _, query := range sourceQueries {
-		if query.kind == "message" && (!s.state.Consent || !s.state.PartnerConsent) {
-			continue
-		}
 		items, err := s.readSources(ctx, t, query)
 		if err != nil {
 			return nil, err
@@ -128,7 +128,7 @@ func (s lifeSession) reviewStats(ctx context.Context, t *sql.Tx, period string) 
  (SELECT count(*) FROM footprints WHERE couple_id=?1 AND created_at>=?2 AND created_at<?3),
  (SELECT count(*) FROM wish_items WHERE couple_id=?1 AND created_at>=?2 AND created_at<?3),
  (SELECT count(*) FROM wish_items WHERE couple_id=?1 AND created_at>=?2 AND created_at<?3 AND done=1)
- FROM messages WHERE couple_id=?1 AND created_at>=?2 AND created_at<?3 AND recalled_at IS NULL`, s.cid, start.Unix(), end.Unix()).Scan(&messages, &nudges, &photos, &posts, &places, &wishes, &completed)
+ FROM messages WHERE couple_id=?1 AND created_at>=?2 AND created_at<?3 AND recalled_at IS NULL AND bot_card IS NULL`, s.cid, start.Unix(), end.Unix()).Scan(&messages, &nudges, &photos, &posts, &places, &wishes, &completed)
 	return fmt.Sprintf("北京时间 %s 至 %s；消息 %d 条（含想你 %d 次），相册照片 %d 张，动态 %d 条，足迹 %d 个，新增心愿 %d 个（其中现已完成 %d 个）。", start.Format(time.DateOnly), end.AddDate(0, 0, -1).Format(time.DateOnly), messages, nudges, photos, posts, places, wishes, completed), err
 }
 
@@ -181,18 +181,19 @@ func (s lifeSession) prepareLife(ctx context.Context, t *sql.Tx, r rule, q life.
 			return in, errLifeSource
 		}
 	case life.Chat, life.Receipt:
-		if len(q.IDs) > 0 && (!s.state.Consent || !s.state.PartnerConsent) {
-			return in, errLifeConsent
-		}
 		if strings.TrimSpace(q.Text) == "" && len(q.IDs)+len(q.Images) == 0 {
 			return in, errLifeSource
 		}
 	}
 	if q.Style != "" {
-		fields = append(fields, "偏好："+q.Style)
+		fields = append(fields, "偏好："+s.identity.text(q.Style))
 	}
 	if q.Text != "" {
-		fields = append(fields, "补充："+q.Text)
+		text := s.identity.text(q.Text)
+		if text == "" {
+			return in, errLifeSource
+		}
+		fields = append(fields, "补充："+text)
 	}
 	for i, k := range q.IDs {
 		m, ok := all[k]
@@ -205,12 +206,16 @@ func (s lifeSession) prepareLife(ctx context.Context, t *sql.Tx, r rule, q life.
 			in.paths = append(in.paths, m.path)
 		}
 	}
+	// Shared album IDs authorize access, never direct upload of the unmasked source file.
+	if len(q.AlbumImages) != len(in.photos) {
+		return in, errLifeSource
+	}
 	if n := len(in.paths) + len(q.Images); n > 4 {
 		return in, errLifeSource
 	} else if n > 0 {
 		fields = append(fields, fmt.Sprintf("随附 %d 张已选图片", n))
 	}
-	in.text = strings.Join(fields, "\n")
+	in.text = s.identity.text(strings.Join(fields, "\n"))
 	if utf8.RuneCountInString(in.text) > 12000 {
 		return in, errLifeSource
 	}

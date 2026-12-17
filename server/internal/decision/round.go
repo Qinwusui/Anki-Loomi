@@ -64,6 +64,7 @@ type View struct {
 	PartnerConfirmed bool  `json:"partner_confirmed"`
 }
 type Result struct {
+	AutoCard  bool     `json:"auto_card"`
 	Current   *View    `json:"current,omitempty"`
 	History   []Public `json:"history"`
 	Available bool     `json:"available"`
@@ -112,7 +113,7 @@ func (r *Round) Apply(ctx context.Context, side int, q Request, id string, now i
 		r.Version = 1
 		return "邀请你一起决定 · " + r.Title, nil
 	}
-	if r.ID == "" || r.Done && q.Action != "share" {
+	if r.ID == "" || r.Done {
 		return "", store.Conflict
 	}
 	var text string
@@ -166,6 +167,7 @@ func (r *Round) Apply(ctx context.Context, side int, q Request, id string, now i
 		r.Done = r.OK[0] && r.OK[1]
 		if r.Done {
 			r.Forms = [2]*Vote{}
+			r.Shared = true
 		}
 	case "remind":
 		if r.Forms[side] == nil || r.Forms[1-side] != nil || r.Reminded {
@@ -173,12 +175,6 @@ func (r *Round) Apply(ctx context.Context, side int, q Request, id string, now i
 		}
 		r.Reminded = true
 		text = "等你一起决定 · " + r.Title
-	case "share":
-		if !r.Done || r.Shared {
-			return "", store.Conflict
-		}
-		r.Shared = true
-		text = "我们决定好啦 · " + r.Title + "  " + r.Options[r.Choice]
 	default:
 		return "", store.Bad
 	}

@@ -87,9 +87,16 @@ func TestLifeAPI(t *testing.T) {
 		t.Fatal("cacheable or inaccessible private state")
 	}
 	q := obj{"action": "preview", "feature": "receipt", "text": "午饭 12 元"}
-	p := s.request("POST", path, a, q, 200)
+	if legacy := s.request("POST", path, a, q, 200); legacy["token"] != nil || !strings.Contains(legacy["message"].(string), "升级") {
+		t.Fatal("legacy preview was not blocked")
+	}
+	p := s.requestWithProtocol("POST", path, a, q, 200, "X-Loomi-AI", "2")
 	if p["token"] == nil || !strings.Contains(p["preview"].(string), "午饭 12 元") {
 		t.Fatal("preview mismatch")
+	}
+	old := s.request("POST", path, a, obj{"action": "confirm", "feature": "receipt", "text": "午饭 12 元", "token": p["token"]}, 200)
+	if !strings.Contains(old["message"].(string), "升级") {
+		t.Fatal("legacy client should not generate")
 	}
 	uid := session["user"].(map[string]any)["id"].(string)
 	db := s.api.Pairs.(lifeStore)

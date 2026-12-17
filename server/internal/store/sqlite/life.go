@@ -23,7 +23,7 @@ func (d *DB) lifeSignature(s lifeSession, r rule, q life.Request, in lifeInput, 
 	q.Action = ""
 	q.Token = ""
 	mac := hmac.New(sha256.New, d.key)
-	err := json.NewEncoder(mac).Encode([]any{"life-v1", nonce, s.uid, s.cid, s.key, s.mine, s.partner, s.state.Testing, r.start(s.now), q, in.text, in.paths})
+	err := json.NewEncoder(mac).Encode([]any{"life-v2", nonce, s.uid, s.cid, s.key, s.state.Testing, r.start(s.now), q, in.text, in.paths})
 	return nonce + "." + hex.EncodeToString(mac.Sum(nil)), err
 }
 
@@ -116,7 +116,7 @@ func (d *DB) Life(ctx context.Context, uid, key string, q life.Request, model li
 		}
 		switch q.Action {
 		case "", "preview", "confirm", "status", "cancel", "ack":
-		case "save", "favorite", "consent", "delete", "share":
+		case "save", "favorite", "delete", "share":
 			if err = d.changeLife(ctx, t, s, q); err != nil {
 				return err
 			}
@@ -137,7 +137,7 @@ func (d *DB) Life(ctx context.Context, uid, key string, q life.Request, model li
 		return err
 	})
 	if err != nil {
-		for _, known := range []error{errTaskCancelled, errLifeBusy, errLifeOff, errLifeConsent, errLifePreview, errLifeSource} {
+		for _, known := range []error{errTaskCancelled, errLifeBusy, errLifeOff, errLifePreview, errLifeSource} {
 			if errors.Is(err, known) && s.state.Sources != nil {
 				s.state.Message = known.Error()
 				return s.state, nil
@@ -162,7 +162,7 @@ func (d *DB) Life(ctx context.Context, uid, key string, q life.Request, model li
 			if err != nil {
 				return err
 			}
-			// Recompute the signed preview to catch changes in consent, sources and mode.
+			// Recompute the signed preview to catch changes in sources and mode.
 
 			var selected rule
 			for _, r := range rules {
@@ -214,26 +214,21 @@ func (d *DB) Life(ctx context.Context, uid, key string, q life.Request, model li
 	return d.finishLife(work, s, q, in, output, callErr)
 }
 
-// generate loads immutable album files outside the SQL transaction.
-func (in lifeInput) generate(ctx context.Context, q life.Request, model life.Generator, load life.PhotoLoader) (life.Output, error) {
+// generate never resolves original album files. Only client-masked images
+// included in this exact signed preview are eligible for the model.
+func (in lifeInput) generate(ctx context.Context, q life.Request, model life.Generator, _ life.PhotoLoader) (life.Output, error) {
 	if model == nil {
 		return life.Output{}, life.ErrProvider
-	}
-	images := make([]string, 0, len(in.paths)+len(q.Images))
-	for _, path := range in.paths {
-		if load == nil {
-			return life.Output{}, errLifeSource
-		}
-		encoded, e := load(ctx, path)
-		if e != nil {
-			return life.Output{}, errLifeSource
-		}
-		images = append(images, encoded)
 	}
 	if err := ctx.Err(); err != nil {
 		return life.Output{}, err
 	}
-	return model.Generate(ctx, q.Feature, in.text, append(images, q.Images...))
+	images := append([]string(nil), q.AlbumImages...)
+	out, err := model.Generate(ctx, q.Feature, in.text, append(images, q.Images...))
+	if err == nil && !out.Redact() {
+		return life.Output{}, life.ErrProvider
+	}
+	return out, err
 }
 
 // finishLife always settles the reservation, even on client cancellation.
@@ -286,7 +281,7 @@ func (d *DB) finishLife(parent context.Context, s lifeSession, q life.Request, i
 		if e = t.QueryRowContext(ctx, "SELECT enabled FROM life_policy WHERE feature=?", q.Feature).Scan(&enabled); e != nil {
 			return e
 		}
-		if !enabled || !current.state.Enabled || current.cid != s.cid || current.state.Testing != s.state.Testing || current.mine != s.mine || current.partner != s.partner {
+		if !enabled || !current.state.Enabled || current.cid != s.cid || current.state.Testing != s.state.Testing {
 			discarded = true
 			return nil
 		}
@@ -299,7 +294,13 @@ func (d *DB) finishLife(parent context.Context, s lifeSession, q life.Request, i
 		if e != nil {
 			return e
 		}
-		return exec(ctx, t, `INSERT INTO life_drafts(id,couple,owner,feature,testing,created,payload) VALUES(?,?,?,?,?,?,?)`, x.ID, s.cid, s.uid, x.Feature, s.state.Testing, x.CreatedAt, sealed)
+		if e = exec(ctx, t, `INSERT INTO life_drafts(id,couple,owner,feature,testing,created,payload) VALUES(?,?,?,?,?,?,?)`, x.ID, s.cid, s.uid, x.Feature, s.state.Testing, x.CreatedAt, sealed); e != nil {
+			return e
+		}
+		if s.state.Testing || x.Feature == life.Receipt {
+			return nil
+		}
+		return d.publishLife(ctx, t, s.uid, s.cid, x, 1)
 	})
 	if err != nil {
 		return life.State{}, err

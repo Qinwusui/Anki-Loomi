@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"com.anki.loomi/server/internal/aisafe"
 	"com.anki.loomi/server/internal/aitask"
 )
 
@@ -62,10 +63,10 @@ func requestBody(data []Summary, question string) ([]byte, error) {
 		if len(s.Totals) == 0 || len(s.Details) > 200 {
 			return nil, ErrProvider
 		}
-		user.Parts = append(user.Parts, part{Text: s.Preview()})
+		user.Parts = append(user.Parts, part{Text: aisafe.Text(s.Preview())})
 	}
 	if question != "" {
-		user.Parts = append(user.Parts, part{Text: question})
+		user.Parts = append(user.Parts, part{Text: aisafe.Text(question)})
 	}
 	req := generationRequest{SystemInstruction: content{Parts: []part{{Text: reportInstructions}}}, Contents: []content{user}}
 	req.GenerationConfig.MaxOutputTokens = 4096
@@ -149,7 +150,10 @@ func readAnswer(resp *http.Response) (answer string, err error) {
 			result.WriteString(p.Text)
 		}
 	}
-	answer = strings.TrimSpace(result.String())
+	if utf8.RuneCountInString(result.String()) > 4000 {
+		return "", errors.Join(ErrProvider, aitask.ErrRetry)
+	}
+	answer = aisafe.Text(result.String())
 	if answer == "" || utf8.RuneCountInString(answer) > 4000 {
 		return "", errors.Join(ErrProvider, aitask.ErrRetry)
 	}

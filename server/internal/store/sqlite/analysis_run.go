@@ -8,8 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"com.anki.loomi/server/internal/aisafe"
 	"com.anki.loomi/server/internal/aitask"
 	"com.anki.loomi/server/internal/analysis"
+	"com.anki.loomi/server/internal/store"
 )
 
 // retryGroup joins only the explicitly selected failed side of this request.
@@ -90,6 +92,7 @@ func (d *DB) runReviews(parent context.Context, s reviewSession, q analysis.Requ
 			if call.Err() != nil {
 				return "", call.Err()
 			}
+			answer = aisafe.Text(answer)
 			if err == nil && strings.TrimSpace(answer) == "" {
 				return "", aitask.ErrRetry
 			}
@@ -177,6 +180,19 @@ func (d *DB) settleReview(parent context.Context, s reviewSession, j reviewJob, 
 		x.Parts[i].Status = status
 		if status == aitask.Done {
 			x.Parts[i].ResultID = j.report.id
+			// The answer alone goes to chat. Keep the question, ledger rows and account IDs private.
+			if !s.state.Testing {
+				title := j.report.data.Month + " · 个人账单分析"
+				if j.report.shared {
+					title = j.report.data.Month + " · 共同账单分析"
+				}
+				if j.prompt != "" {
+					title = "账单追问"
+				}
+				if _, err := d.SendBotCard(ctx, t, s.uid, s.cid, "analysis:"+s.state.RequestID+":"+x.Parts[i].Scope, store.BotCard{Bot: "zhang", Kind: "analysis", Title: title, Body: answer}); err != nil {
+					return err
+				}
+			}
 			// A recovered manual retry also settles the previous incomplete inbox entry.
 			if retryID != "" {
 				if err := exec(ctx, t, "UPDATE ai_requests SET acknowledged=1 WHERE id=? AND owner=? AND couple=? AND testing=? AND domain='bill'", retryID, s.uid, s.cid, s.state.Testing); err != nil {

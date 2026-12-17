@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"com.anki.loomi/server/internal/aisafe"
 )
 
 // Gemini only talks to the fixed Decisions endpoint and never follows redirects with a key.
@@ -38,11 +40,29 @@ func (g Gemini) Evaluate(ctx context.Context, title string, options []string, no
 	if g.Key == "" {
 		return nil, ErrEvaluation
 	}
+	// Pass only sanitized copies. The stored options are the user's original choices.
+	title = aisafe.Text(title)
+	if title == "" {
+		return nil, ErrEvaluation
+	}
+	clean := make([]string, len(options))
+	for i, o := range options {
+		clean[i] = aisafe.Text(o)
+		if clean[i] == "" {
+			return nil, ErrEvaluation
+		}
+	}
+	for i, n := range notes {
+		notes[i] = aisafe.Text(n)
+		if n != "" && notes[i] == "" {
+			return nil, ErrEvaluation
+		}
+	}
 	input, e := json.Marshal(struct {
 		Topic       string
 		Options     []string
 		Preferences [2]string
-	}{title, options, notes})
+	}{title, clean, notes})
 	if e != nil {
 		return nil, fmt.Errorf("encode preferences: %w", e)
 	}

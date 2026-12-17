@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -60,7 +61,36 @@ func run(ctx context.Context) error {
 	workers, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan struct{})
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 6)
+	var tasks sync.WaitGroup
+	// Card delivery must stay responsive while periodic reports or reviews wait for a provider.
+	start := func(interval time.Duration, task func(context.Context) error) {
+		tasks.Add(1)
+		go func() {
+			defer tasks.Done()
+			defer func() {
+				if recover() != nil {
+					errCh <- errors.New("chat task")
+				}
+			}()
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for workers.Err() == nil {
+				if e := task(workers); e != nil && workers.Err() == nil {
+					slog.Warn("chat task failed")
+				}
+				select {
+				case <-workers.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+	}
+	start(time.Second, func(ctx context.Context) error { return db.FlushBotCards(ctx, hub.Publish) })
+	start(2*time.Second, func(ctx context.Context) error { return db.ReviewDecision(ctx, api.DecisionComment) })
+	start(time.Minute, db.ReleaseDaily)
+	start(time.Minute, api.RunBotJobs)
 	go func() {
 		defer close(done)
 		defer func() {
@@ -101,6 +131,7 @@ func run(ctx context.Context) error {
 		failure = errors.New("shutdown timeout")
 	}
 	<-done
+	tasks.Wait()
 	slog.Info("Loomi stopped")
 	return failure
 }

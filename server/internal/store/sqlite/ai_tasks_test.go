@@ -138,8 +138,8 @@ func (m *retryLife) Generate(ctx context.Context, _ life.Feature, _ string, _ []
 	return life.Output{Title: "标题", Body: "正文"}, ctx.Err()
 }
 
-func TestAILifeRetryCancellationAndConsent(t *testing.T) {
-	for _, action := range []string{"success", "cancel", "consent", "expired"} {
+func TestAILifeRetryCancellationAndPolicy(t *testing.T) {
+	for _, action := range []string{"success", "cancel", "policy", "expired"} {
 		t.Run(action, func(t *testing.T) {
 			d, _ := book(t)
 			base := d.now().Add(-time.Hour)
@@ -160,8 +160,9 @@ func TestAILifeRetryCancellationAndConsent(t *testing.T) {
 					if !errors.Is(ctx.Err(), context.Canceled) {
 						t.Fatal("provider context still active")
 					}
-				case "consent":
-					run(life.Request{Action: "consent", Agree: true})
+				case "policy":
+					_, err := d.LifeSettings(ctx, "paid", &life.Policy{Feature: life.Wish, Enabled: false})
+					must(t, err)
 				case "expired":
 					// Simulate confirmation at the end of the original preview's lifetime.
 					now := d.now().Add(30 * time.Second)
@@ -185,7 +186,7 @@ func TestAILifeRetryCancellationAndConsent(t *testing.T) {
 					t.Fatal("missing recovered draft")
 				}
 			} else if m.calls != 1 || len(got.Drafts) != 0 || task.Status == aitask.Done {
-				t.Fatal("second call despite cancellation or changed consent")
+				t.Fatal("second call despite cancellation or changed policy")
 			}
 			if action == "cancel" {
 				q.Action = "preview"

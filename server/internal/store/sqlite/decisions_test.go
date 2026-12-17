@@ -72,7 +72,9 @@ func TestDecisions(t *testing.T) {
 	if !r.Done || r.Mine != nil || r.Choice != 2 {
 		t.Fatal("agreement")
 	}
-	r = run("a", cmd("share"))
+	if !r.Shared {
+		t.Fatal("result was not automatically shared")
+	}
 	if _, _, err := d.ChangeDecision(ctx, "a", cmd("share"), nil); !errors.Is(err, store.Conflict) {
 		t.Fatal("duplicate")
 	}

@@ -15,12 +15,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"com.anki.loomi/server/internal/aisafe"
 	"com.anki.loomi/server/internal/analysis"
 	"com.anki.loomi/server/internal/insights"
 	"com.anki.loomi/server/internal/store"
 )
 
-// A work item sends exactly one independent model request. Combined follow-ups stay private.
+// A work item sends exactly one independent model request. The question remains in its original scope, while generated answers go to chat.
 type reviewJob struct {
 	question     string
 	report       review
@@ -193,7 +194,10 @@ func (d *DB) followup(ctx context.Context, t *sql.Tx, s reviewSession, q analysi
 		fmt.Fprintf(&contextText, "%s报告节选：%.1800s\n", label, part.data.Answer)
 	}
 	job.question = q.Question
-	job.prompt = contextText.String() + "本次提问：" + q.Question
+	if aisafe.Text(q.Question) == "" {
+		return nil, store.Bad
+	}
+	job.prompt = s.identity.text(contextText.String() + "本次提问：" + q.Question)
 	return []reviewJob{job}, nil
 }
 
@@ -204,7 +208,7 @@ func previewText(s reviewSession, jobs []reviewJob) string {
 		text.WriteString("测试模式 · 仅自己可见\n")
 	}
 	for _, job := range jobs {
-		scope := "我的账户 · 仅自己可见"
+		scope := "我的账户"
 		if job.report.shared {
 			scope = "共同账户"
 			if !s.state.Testing {
@@ -212,14 +216,17 @@ func previewText(s reviewSession, jobs []reviewJob) string {
 			}
 		}
 		if len(job.data) == 2 {
-			scope = "合并追问 · 仅自己可见"
+			scope = "合并追问"
+		}
+		if !s.state.Testing {
+			scope += " · 生成结果自动发送至两人聊天"
 		}
 		text.WriteString(scope + "\n")
 		for _, item := range job.data {
-			text.WriteString(item.Preview() + "\n")
+			text.WriteString(aisafe.Text(item.Preview()) + "\n")
 		}
 		if job.prompt != "" {
-			text.WriteString(job.prompt + "\n")
+			text.WriteString(aisafe.Text(job.prompt) + "\n")
 		}
 	}
 	return text.String()

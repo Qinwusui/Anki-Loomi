@@ -69,12 +69,6 @@ func (d *DB) history(ctx context.Context, t *sql.Tx, s lifeSession, only string)
 
 // changeLife never exposes private notes through a shared plan.
 func (d *DB) changeLife(ctx context.Context, t *sql.Tx, s lifeSession, q life.Request) error {
-	if q.Action == "consent" {
-		if !q.Agree {
-			return exec(ctx, t, "DELETE FROM life_consent WHERE couple=? AND member=?", s.cid, s.uid)
-		}
-		return exec(ctx, t, `INSERT INTO life_consent VALUES(?,?,?) ON CONFLICT(couple,member) DO UPDATE SET revision=excluded.revision`, s.cid, s.uid, id())
-	}
 	if q.ID == "" {
 		return store.Bad
 	}
@@ -134,18 +128,38 @@ func (d *DB) LifeEntries(ctx context.Context, uid, key string, entries []store.T
 			return store.Forbidden
 		}
 		pair = p
-		var posted bool
-		if e = t.QueryRowContext(ctx, `SELECT posted FROM life_drafts WHERE id=? AND owner=? AND couple=? AND feature='receipt'
-   AND testing=EXISTS(SELECT 1 FROM finance_ai_test WHERE user_id=?)`, key, uid, p.ID, uid).Scan(&posted); e != nil || posted {
+		var posted, testing bool
+		if e = t.QueryRowContext(ctx, `SELECT posted,testing FROM life_drafts WHERE id=? AND owner=? AND couple=? AND feature='receipt'
+   AND testing=EXISTS(SELECT 1 FROM finance_ai_test WHERE user_id=?)`, key, uid, p.ID, uid).Scan(&posted, &testing); e != nil || posted {
 			return e
 		}
 		ledgerScope := scope{uid: uid, cid: p.ID, t: t, now: now, write: true}
+		var sharedIDs []string
 		for _, x := range entries {
 			if x.TxType != "income" && x.TxType != "expense" || x.AmountCents > maxLifeMoney || x.OccurredAt < 0 || utf8.RuneCountInString(x.Note) > 2000 || utf8.RuneCountInString(x.Category) > 100 {
 				return store.Bad
 			}
-			if _, e = ledgerScope.Transactions(ctx, &x); e != nil {
-				return e
+			records, err := ledgerScope.Transactions(ctx, &x)
+			if err != nil {
+				return err
+			}
+			if !testing && len(records) == 1 && records[0]["pool_type"] == "shared" {
+				transaction, ok := records[0]["id"].(string)
+				if !ok || transaction == "" {
+					return store.Missing
+				}
+				sharedIDs = append(sharedIDs, transaction)
+
+			}
+		}
+		// Mixed batches never include personal-account amounts, notes or receipts.
+		if len(sharedIDs) > 0 {
+			card, err := sharedEntryCard(ctx, t, p.ID, now, sharedIDs)
+			if err != nil {
+				return err
+			}
+			if _, err := d.SendBotCard(ctx, t, uid, p.ID, "receipt:"+key, card); err != nil {
+				return err
 			}
 		}
 		return change(ctx, t, "UPDATE life_drafts SET posted=1 WHERE id=? AND posted=0", key)

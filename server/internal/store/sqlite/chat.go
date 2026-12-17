@@ -7,13 +7,17 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/google/uuid"
+	"strings"
 )
 
-const messages = "SELECT id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,media_id,quote_msg_id,recalled_at,read_at,created_at,quote_question_id,quote_question_title,quote_question_answers_json,quote_post_id,quote_post_author_id,quote_post_title,quote_post_excerpt,quote_post_media_id,quote_tx_id,quote_tx_type,quote_tx_category,quote_tx_amount_cents,quote_tx_currency,quote_tx_account_name,quote_tx_to_account_name,quote_tx_operator_id,quote_tx_note,quote_tx_occurred_at,quote_tx_receipt_media_id,attachments_json,EXISTS(SELECT 1 FROM cycle_chat_cards WHERE message_id=messages.id) AS cycle_card FROM messages WHERE couple_id=?"
+const messages = "SELECT bot_card,id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,media_id,quote_msg_id,recalled_at,read_at,created_at,quote_question_id,quote_question_title,quote_question_answers_json,quote_post_id,quote_post_author_id,quote_post_title,quote_post_excerpt,quote_post_media_id,quote_tx_id,quote_tx_type,quote_tx_category,quote_tx_amount_cents,quote_tx_currency,quote_tx_account_name,quote_tx_to_account_name,quote_tx_operator_id,quote_tx_note,quote_tx_occurred_at,quote_tx_receipt_media_id,attachments_json,EXISTS(SELECT 1 FROM cycle_chat_cards WHERE message_id=messages.id) AS cycle_card FROM messages WHERE couple_id=?"
 
 // History returns a bounded page. Clients continue from the last sequence.
 func (s *scope) History(ctx context.Context, after int64) (store.Rows, error) {
-	return list(ctx, s.t, messages+" AND seq>? ORDER BY seq LIMIT 100", s.cid, after)
+	// Project a shared system card as incoming for each viewer. A normal reference retains its author.
+	q := strings.Replace(messages, "sender_id,client_msg_id", "CASE WHEN "+systemCard+" THEN (SELECT CASE WHEN user_a_id=? THEN user_b_id ELSE user_a_id END FROM couples WHERE id=messages.couple_id) ELSE sender_id END AS sender_id,client_msg_id", 1)
+	q = strings.Replace(q, ",read_at,", ",CASE WHEN "+systemCard+" AND sender_id=? THEN bot_own_read ELSE read_at END AS read_at,", 1)
+	return list(ctx, s.t, q+" AND seq>? ORDER BY seq LIMIT 100", s.uid, s.uid, s.cid, after)
 }
 
 // Send binds retries to the original author and never broadcasts a duplicate.
@@ -32,7 +36,7 @@ func (s *scope) send(ctx context.Context, m store.Message, attachments string) (
 	old, e := one(list(ctx, s.t, messages+" AND client_msg_id=?", s.cid, m.ClientMsgID))
 	if e == nil {
 		original, _ := old["attachments_json"].(string)
-		if old["sender_id"] != s.uid || old["cycle_card"] == int64(1) || original != attachments {
+		if old["bot_card"] != nil || old["sender_id"] != s.uid || old["cycle_card"] == int64(1) || original != attachments {
 			return nil, false, store.Conflict
 		}
 		return old, false, nil
@@ -169,11 +173,14 @@ func (s *scope) Recall(ctx context.Context, mid string) error {
 	if !s.write {
 		return store.Forbidden
 	}
-	return change(ctx, s.t, "UPDATE messages SET recalled_at=?,content_md='',media_id=NULL,attachments_json=NULL,quote_msg_id=NULL,quote_question_id=NULL,quote_question_title=NULL,quote_question_answers_json=NULL,quote_post_id=NULL,quote_post_author_id=NULL,quote_post_title=NULL,quote_post_excerpt=NULL,quote_post_media_id=NULL,quote_tx_id=NULL,quote_tx_type=NULL,quote_tx_category=NULL,quote_tx_amount_cents=NULL,quote_tx_currency=NULL,quote_tx_account_name=NULL,quote_tx_to_account_name=NULL,quote_tx_operator_id=NULL,quote_tx_note=NULL,quote_tx_occurred_at=NULL,quote_tx_receipt_media_id=NULL WHERE couple_id=? AND sender_id=? AND id=? AND recalled_at IS NULL", s.now, s.cid, s.uid, mid)
+	return change(ctx, s.t, "UPDATE messages SET recalled_at=?,bot_card=NULL,content_md='',media_id=NULL,attachments_json=NULL,quote_msg_id=NULL,quote_question_id=NULL,quote_question_title=NULL,quote_question_answers_json=NULL,quote_post_id=NULL,quote_post_author_id=NULL,quote_post_title=NULL,quote_post_excerpt=NULL,quote_post_media_id=NULL,quote_tx_id=NULL,quote_tx_type=NULL,quote_tx_category=NULL,quote_tx_amount_cents=NULL,quote_tx_currency=NULL,quote_tx_account_name=NULL,quote_tx_to_account_name=NULL,quote_tx_operator_id=NULL,quote_tx_note=NULL,quote_tx_occurred_at=NULL,quote_tx_receipt_media_id=NULL WHERE couple_id=? AND sender_id=? AND id=? AND recalled_at IS NULL AND NOT ("+systemCard+")", s.now, s.cid, s.uid, mid)
 }
 func (s *scope) Read(ctx context.Context, seq int64) error {
 	if !s.write {
 		return store.Forbidden
+	}
+	if err := exec(ctx, s.t, "UPDATE messages SET bot_own_read=? WHERE couple_id=? AND sender_id=? AND seq<=? AND bot_own_read IS NULL AND "+systemCard, s.now, s.cid, s.uid, seq); err != nil {
+		return err
 	}
 	return exec(ctx, s.t, "UPDATE messages SET read_at=? WHERE couple_id=? AND sender_id<>? AND seq<=? AND read_at IS NULL", s.now, s.cid, s.uid, seq)
 }

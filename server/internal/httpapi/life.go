@@ -34,6 +34,11 @@ func (a *API) lifeAI(c *gin.Context) (any, error) {
 			return nil, store.Bad
 		}
 	}
+	// Legacy clients describe generated content as private and may still send
+	// original images. Do not generate or broadcast on their behalf.
+	if (q.Action == "preview" || q.Action == "confirm" || q.Action == "consent") && c.GetHeader("X-Loomi-AI") != "2" {
+		return life.State{Features: []life.FeatureState{}, Drafts: []life.Draft{}, Sources: []life.Source{}, Message: "请升级恋屿后再生成，正式 AI 结果将自动发送至两人聊天"}, nil
+	}
 	ctx := c.Request.Context()
 	settings, err := a.Settings.Load(ctx)
 	if err != nil {

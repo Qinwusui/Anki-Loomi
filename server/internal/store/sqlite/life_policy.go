@@ -48,11 +48,12 @@ func (r rule) start(now time.Time) int64 {
 	return 0
 }
 
-// lifeSession is reloaded at both reservation and commit, including consent revisions.
+// lifeSession is reloaded at both reservation and commit, including the current relationship and paid key.
 type lifeSession struct {
-	uid, cid, key, mine, partner string
-	now                          time.Time
-	state                        life.State
+	uid, cid, key string
+	identity      pairMask
+	now           time.Time
+	state         life.State
 }
 
 func (s lifeSession) scope(r rule) string {
@@ -73,14 +74,24 @@ func (d *DB) openLife(ctx context.Context, t *sql.Tx, uid, key string) (lifeSess
 		return s, store.Forbidden
 	}
 	s.cid = p.ID
+	s.identity, err = maskForPair(ctx, t, p.ID)
+	if err != nil {
+		return s, err
+	}
 	err = t.QueryRowContext(ctx, `SELECT enabled=1 AND key_hash<>'' AND key_hash=?,
- EXISTS(SELECT 1 FROM finance_ai_test WHERE user_id=?),
- coalesce((SELECT revision FROM life_consent WHERE couple=? AND member=?),''),
- coalesce((SELECT revision FROM life_consent WHERE couple=? AND member<>?),'')
- FROM finance_ai_config WHERE id=1`, key, uid, p.ID, uid, p.ID, uid).Scan(&s.state.Enabled, &s.state.Testing, &s.mine, &s.partner)
-	s.state.Consent = s.mine != ""
-	s.state.PartnerConsent = s.partner != ""
+ EXISTS(SELECT 1 FROM finance_ai_test WHERE user_id=?)
+ FROM finance_ai_config WHERE id=1`, key, uid).Scan(&s.state.Enabled, &s.state.Testing)
+	s.state.AutoChat = true
 	return s, err
+}
+
+// MemoirEnabled checks the same key and tool switches used for generation.
+func (d *DB) MemoirEnabled(ctx context.Context, hash string) (bool, error) {
+	var enabled bool
+	err := d.db.QueryRowContext(ctx, `SELECT enabled=1 AND key_hash<>'' AND key_hash=? AND EXISTS(
+        SELECT 1 FROM life_policy WHERE feature='memoir' AND enabled=1)
+        FROM finance_ai_config WHERE id=1`, hash).Scan(&enabled)
+	return enabled, err
 }
 
 // LifeSettings updates a single rule and returns only aggregate usage, including test calls.
@@ -132,9 +143,9 @@ func (s lifeSession) reserve(ctx context.Context, t *sql.Tx, r rule, token strin
 }
 
 var (
-	errLifeBusy    = errors.New("请求已提交或刚刚失败，请稍后刷新")
-	errLifeOff     = errors.New("此功能暂未启用，请联系管理员")
-	errLifeConsent = errors.New("双方同意后才能选择聊天消息")
+	errLifeBusy = errors.New("请求已提交或刚刚失败，请稍后刷新")
+	errLifeOff  = errors.New("此功能暂未启用，请联系管理员")
+
 	errLifePreview = errors.New("预览已过期，或所选内容、权限已变化，请重新预览")
 	errLifeSource  = errors.New("素材不可用或内容过长，请调整选择")
 )

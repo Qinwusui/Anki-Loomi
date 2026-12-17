@@ -18,6 +18,7 @@ import (
 // reviewSession binds all access decisions to the current authenticated membership.
 type reviewSession struct {
 	uid, cid, keyHash string
+	identity          pairMask
 	week              int64
 	state             analysis.State
 }
@@ -33,6 +34,10 @@ func openReviews(ctx context.Context, t *sql.Tx, uid, keyHash string, now time.T
 		return s, store.Forbidden
 	}
 	s.cid = pair.ID
+	s.identity, err = maskForPair(ctx, t, s.cid)
+	if err != nil {
+		return s, err
+	}
 
 	err = t.QueryRowContext(ctx, `SELECT enabled AND key_hash<>'' AND key_hash=?,
  EXISTS(SELECT 1 FROM finance_ai_test WHERE user_id=?)

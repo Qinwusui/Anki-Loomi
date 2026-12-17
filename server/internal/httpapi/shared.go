@@ -97,6 +97,26 @@ func (a *API) couple(c *gin.Context) (any, error) {
 	if e == nil && pair.PartnerID != "" {
 		pair.PartnerOnline = a.Hub.IsOnline(pair.PartnerID)
 	}
+	if e == nil && pair.Status == "active" {
+		// Resolve menu availability with the normal pair refresh, without fetching private drafts.
+		available := false
+		if policy, ok := a.Pairs.(interface {
+			MemoirEnabled(context.Context, string) (bool, error)
+		}); ok {
+			ctx := c.Request.Context()
+			if settings, err := a.Settings.Load(ctx); err == nil {
+				key := a.decisionKey(settings)
+				if key != "" {
+					enabled, err := policy.MemoirEnabled(ctx, store.FinanceAIKeyHash(key))
+					available = err == nil && enabled
+				}
+			}
+		}
+		return struct {
+			store.Pair
+			Memoir bool `json:"memoir_available"`
+		}{pair, available}, nil
+	}
 	return pair, e
 }
 
@@ -385,6 +405,14 @@ func (a *API) data(c *gin.Context) (any, error) {
 	}
 	if rows, ok := result.(store.Rows); ok && write && len(rows) == 1 && (event == "finance.event" || event == "plaza.event") {
 		result = rows[0]
+	}
+	// Shared records are resolved live. Invalidate previews without broadcasting
+	// coordinates, locked answers or content to unrelated listeners.
+	if write && event == "" {
+		switch path {
+		case "anniversaries", "anniversaries/:id", "ldr/daily", "ldr/footprints", "ldr/footprints/:id", "ldr/wishes", "ldr/wishes/:id":
+			a.Hub.Publish(pair, uid, "link.changed", nil)
+		}
 	}
 	if write && event != "" && fresh {
 		a.Hub.Publish(pair, uid, event, result)

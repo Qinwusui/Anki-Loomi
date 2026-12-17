@@ -40,6 +40,8 @@ internal data class LifePanel(
     val selected: String = "",
     val busy: Boolean = false,
     val error: String = "",
+    val decoded: Set<Int> = emptySet(),
+    val unsupported: Boolean = false,
 ) {
     val tool: LifeTool? get() = LifeTool.entries.find { it.key == form.feature }
     val quota: LifeQuota? get() = remote.features.find { it.feature == form.feature }
@@ -50,10 +52,13 @@ internal data class LifePanel(
     val bothAgree: Boolean get() = remote.consent && remote.partnerConsent
     val photoIds: List<String> get() = remote.sources.filter { it.kind == "photo" && it.id in form.ids }.map { it.id }
     val imageCount: Int get() = photoIds.size + form.images.size
+    /** 每次新预览都重新核对实际解码成功的图片。 */
+    val canConfirm: Boolean get() = canPreview && remote.token.isNotBlank() && remote.preview.isNotBlank() &&
+        (0 until imageCount).all { it in decoded }
     val canPreview: Boolean get() {
         val feature = tool ?: return false
         val rule = quota ?: return false
-        if (busy || !remote.enabled || !rule.enabled || (!remote.testing && rule.remaining <= 0)) return false
+        if (unsupported || busy || !remote.enabled || !rule.enabled || (!remote.testing && rule.remaining <= 0)) return false
         if (form.ids.size > 12 || imageCount > 4 || form.ids.any { !allowed(it) }) return false
         if (form.text.codePointCount(0, form.text.length) > 2000) return false
         return when (feature) {
@@ -85,6 +90,7 @@ internal sealed interface LifeIntent {
     data class Consent(val agree: Boolean) : LifeIntent
     data object Preview : LifeIntent
     data object Edit : LifeIntent
+    data class ImageStatus(val token: String, val index: Int, val ready: Boolean) : LifeIntent
     data object Confirm : LifeIntent
     data object Favorite : LifeIntent
     data object Share : LifeIntent
@@ -97,16 +103,23 @@ internal sealed interface LifeIntent {
 internal class LifeModel(private val request: suspend (String, LifeRequest?) -> LifeState) :
     ScreenModel<LifePanel, LifeIntent>(LifePanel()) {
     private var job: Job? = null
+    private var refreshDue = false
 
     /** 编辑任一字段都移除之前的确认凭据。 */
     private fun edit(next: LifeRequest): Unit = reduce {
-        copy(form = next, selected = "", error = "", remote = remote.copy(preview = "", token = "", message = ""))
+        copy(form = next, selected = "", decoded = emptySet(), error = "",
+            remote = remote.copy(preview = "", token = "", message = ""))
     }
 
     override fun accept(intent: LifeIntent): Unit {
         val s = state.value
         val input = s.form
-        if (s.busy && intent != LifeIntent.Close && intent !is LifeIntent.Open) return
+        if (s.busy && intent != LifeIntent.Close && intent !is LifeIntent.Open) {
+            // 保存回调与较早的读取交错时，合并为一次后续刷新。
+            if (intent == LifeIntent.Refresh && s.selected.isNotBlank()) refreshDue = true
+            return
+        }
+        if (intent == LifeIntent.Close || intent is LifeIntent.Open) refreshDue = false
         when (intent) {
             LifeIntent.Close -> {
                 job?.cancel()
@@ -152,7 +165,11 @@ internal class LifeModel(private val request: suspend (String, LifeRequest?) -> 
             is LifeIntent.Consent -> fetch(LifeRequest("consent", agree = intent.agree))
             LifeIntent.Preview -> if (s.canPreview) fetch(input)
             LifeIntent.Edit -> edit(input)
-            LifeIntent.Confirm -> if (s.canPreview && s.remote.token.isNotBlank() && s.remote.preview.isNotBlank()) {
+            is LifeIntent.ImageStatus -> if (intent.token.isNotBlank() && intent.token == s.remote.token &&
+                intent.index in 0 until s.imageCount) {
+                reduce { copy(decoded = if (intent.ready) decoded + intent.index else decoded - intent.index) }
+            }
+            LifeIntent.Confirm -> if (s.canConfirm) {
                 fetch(input.copy(action = "confirm", token = s.remote.token))
             }
             LifeIntent.Delete -> if (s.draft?.owner == true) fetch(LifeRequest("delete", id = s.selected))
@@ -166,26 +183,35 @@ internal class LifeModel(private val request: suspend (String, LifeRequest?) -> 
     }
 
     /** 网络错误后清除旧令牌，保留输入供用户检查后重新预览。 */
-    private fun work(block: suspend () -> Unit): Unit {
+    private fun work(checking: Boolean = false, block: suspend () -> Unit): Unit {
         reduce { copy(busy = true, error = "") }
         job = perform {
             var complete = false
+            var unavailable = false
+            var reason = "操作未完成，请检查网络与输入后刷新"
             try {
                 block()
                 complete = true
+            } catch (error: RequestFailure) {
+                unavailable = checking && error.status == 404
+                reason = if (unavailable) "服务器暂未提供生活助手，请稍后刷新" else error.reason
             } finally {
                 ensureActive()
                 reduce {
                     if (complete) copy(busy = false)
-                    else copy(busy = false, error = "操作未完成，请检查网络与输入后刷新",
+                    else copy(busy = false, error = reason, unsupported = unavailable, decoded = emptySet(),
                         remote = remote.copy(preview = "", token = ""))
+                }
+                if (refreshDue) {
+                    refreshDue = false
+                    fetch()
                 }
             }
         }
     }
 
     /** 请求完成后用整份可见快照替换旧数据，撤销权限不会遗留旧历史或消息。 */
-    private fun fetch(command: LifeRequest? = null): Unit = work {
+    private fun fetch(command: LifeRequest? = null): Unit = work(checking = command == null) {
         val before = state.value
         val result = request(before.session, command)
         // 非协作式回调可能在旧会话销毁后才返回，任何写入前再检查一次。
@@ -197,7 +223,7 @@ internal class LifeModel(private val request: suspend (String, LifeRequest?) -> 
             val snapshot = if (command?.action == "preview") result else result.copy(preview = "", token = "")
             // 同组保持服务端倒序，收藏信息仅用于自己的草稿。
             val history = snapshot.drafts.sortedByDescending { it.owner && it.favorite }
-            copy(remote = snapshot.copy(drafts = history), selected = shown,
+            copy(remote = snapshot.copy(drafts = history), selected = shown, decoded = emptySet(), unsupported = false,
                 form = if (generated) tool?.form() ?: form else form)
         }
     }

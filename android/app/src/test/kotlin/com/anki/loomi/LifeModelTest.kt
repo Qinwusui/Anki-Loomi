@@ -20,6 +20,72 @@ class LifeModelTest {
     )
 
     @Before fun start(): Unit = Dispatchers.setMain(main)
+
+    @Test fun everyImageMustDecodeInTheCurrentPreview(): Unit = runTest(main) {
+        var sent = 0
+        val vm = LifeModel { _, request ->
+            when (request?.action) {
+                "preview" -> available.copy(preview = "摘要", token = "active")
+                "confirm" -> { sent++; available }
+                else -> available
+            }
+        }
+        vm.accept(LifeIntent.Open("s", "memoir"))
+        runCurrent()
+        vm.accept(LifeIntent.Attach { listOf("a", "b") })
+        runCurrent()
+        vm.accept(LifeIntent.Preview)
+        runCurrent()
+        vm.accept(LifeIntent.ImageStatus("active", 0, true))
+        vm.accept(LifeIntent.ImageStatus("expired", 1, true))
+        vm.accept(LifeIntent.Confirm)
+        runCurrent()
+        assertEquals(0, sent)
+        vm.accept(LifeIntent.ImageStatus("active", 1, true))
+        assertTrue(vm.state.value.canConfirm)
+        vm.accept(LifeIntent.ImageStatus("active", 1, false))
+        assertFalse(vm.state.value.canConfirm)
+        vm.accept(LifeIntent.ImageStatus("active", 1, true))
+        vm.accept(LifeIntent.Confirm)
+        runCurrent()
+        assertEquals(1, sent)
+    }
+
+    @Test fun refreshDuringReadChecksAgainAfterSave(): Unit = runTest(main) {
+        var loads = 0
+        val pause = CompletableDeferred<Unit>()
+        val vm = LifeModel { _, _ ->
+            if (++loads == 2) pause.await()
+            available.copy(drafts = listOf(LifeDraft("id", "date", owner = true, title = loads.toString())))
+        }
+        vm.accept(LifeIntent.Open("s", "date"))
+        runCurrent()
+        vm.accept(LifeIntent.View("id"))
+        vm.accept(LifeIntent.Refresh)
+        runCurrent()
+        repeat(2) { vm.accept(LifeIntent.Refresh) }
+        pause.complete(Unit)
+        runCurrent()
+        assertEquals(3, loads)
+        assertEquals("3", vm.state.value.draft?.title)
+    }
+
+    @Test fun missingServiceCanRecoverOnManualRefresh(): Unit = runTest(main) {
+        var supported = false
+        val vm = LifeModel { _, _ ->
+            if (!supported) throw RequestFailure(404, "暂时没有记录")
+            available
+        }
+        vm.accept(LifeIntent.Open("s", "date"))
+        runCurrent()
+        assertTrue(vm.state.value.unsupported)
+        assertFalse(vm.state.value.canPreview)
+        supported = true
+        vm.accept(LifeIntent.Refresh)
+        runCurrent()
+        assertFalse(vm.state.value.unsupported)
+        assertTrue(vm.state.value.canPreview)
+    }
     @After fun stop(): Unit = Dispatchers.resetMain()
 
     /** 确认只允许引用未变的输入及对应令牌，不允许双击或跳过预览。 */

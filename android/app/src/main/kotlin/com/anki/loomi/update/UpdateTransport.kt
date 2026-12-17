@@ -33,6 +33,9 @@ internal data class UpdateEvent(
 /** 空间预检失败，交给用户释放空间后再手动重试。 */
 internal class StorageFull : IOException()
 
+/** 配置入口不可用，已有强制更新仍须按签名记录执行。 */
+internal class UpdateUnavailable : IOException()
+
 /** 私有更新通道，不复用业务认证拦截器，不允许任何跳转。调用者注入 IO 调度器。 */
 internal class UpdateTransport(client: OkHttpClient = OkHttpClient()) {
     private val origin = BASE.toHttpUrl().also { require(it.isHttps) }
@@ -67,6 +70,7 @@ internal class UpdateTransport(client: OkHttpClient = OkHttpClient()) {
         if (!token.isNullOrBlank()) request.header("Authorization", "Bearer $token")
         val bytes = execute(request.build()) { response ->
             if (response.code == 401 || response.code == 403) return@execute null
+            if (response.code == 404) throw UpdateUnavailable()
             if (response.code != 200) throw IOException()
             val source = response.body.source()
             if (source.request(2 * 1024 * 1024 + 1L)) throw IOException()

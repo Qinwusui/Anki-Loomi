@@ -334,7 +334,7 @@ class MainActivity : ComponentActivity() {
         fun install() {
             requested = state.version
             waiting = if (packageManager.canRequestPackageInstalls()) 0L else state.version
-            updates.install(this@MainActivity)
+            updates.install(this@MainActivity) { requested = 0L }
         }
         LaunchedEffect(state.phase, state.visible, state.version, lifecycleState) {
             if (state.visible && state.phase == UpdatePhase.INSTALL && lifecycleState == Lifecycle.State.RESUMED &&

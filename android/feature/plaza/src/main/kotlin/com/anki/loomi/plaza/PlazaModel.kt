@@ -52,6 +52,8 @@ data class State(
     val uploadingCover: Boolean = false,
     val uploadingAlbumPhotos: Int = 0,
     val loaded: Boolean = false,
+    val failures: Set<PlazaTab> = emptySet(),
+    val failedAlbum: String? = null,
 )
 
 sealed interface Intent {
@@ -119,7 +121,10 @@ class PlazaViewModel(
                 try {
                     val file = api.cachedMedia(id, cache)
                     reduce { copy(media = media + (id to file)) }
+                } catch (error: CancellationException) {
+                    throw error
                 } catch (_: Exception) {
+                    // 预加载失败不影响正文，点开后可按需加载。
                 } finally {
                     prefetching.remove(id)
                 }
@@ -144,37 +149,72 @@ class PlazaViewModel(
         prefetchIds(ids)
     }
 
+    /** 一个分区失败时保留上次成功结果，不取消其他分区的加载。 */
+    private suspend fun section(tab: PlazaTab, block: suspend () -> Unit) {
+        try {
+            block()
+            currentCoroutineContext().ensureActive()
+            reduce { copy(failures = failures - tab) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
+            LoomiLogger.warn(error)
+            reduce { copy(failures = failures + tab) }
+        }
+    }
+
+    private var photosJob: Job? = null
+
+    private fun refreshPhotos(aid: String?) {
+        photosJob?.cancel()
+        if (aid == null) return
+        photosJob = perform {
+            try {
+                val photos = api.albumPhotos(aid)
+                ensureActive()
+                reduce { copy(albumPhotos = albumPhotos + (aid to photos), failedAlbum = null) }
+                prefetchIds(photos.map { it.mediaId })
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                ensureActive()
+                LoomiLogger.warn(error)
+                reduce { copy(failedAlbum = aid) }
+            }
+        }
+    }
+
     private fun reload() {
         loading?.cancel()
+        refreshPhotos(state.value.selectedAlbumId)
         loading = perform {
-            val key = sync.member.value.key
-            val archive = sync.archive()
-            render(archive.posts(key).orEmpty(), archive.reactions(key).orEmpty())
-            val postsDeferred = async { api.posts() }
-            val albumsDeferred = async { runCatching { api.albums() }.getOrDefault(emptyList()) }
-            val guestbookDeferred = async { runCatching { api.guestbook() }.getOrDefault(emptyList()) }
-
-            val posts = postsDeferred.await()
-            val replies = posts.chunked(4).flatMap { batch ->
-                batch.map { async { api.reactions(it.id) } }.awaitAll().flatten()
-            }
-            archive.savePosts(key, posts)
-            archive.saveReactions(key, replies)
-            render(posts, replies)
-
-            val albums = albumsDeferred.await()
-            val guestbook = guestbookDeferred.await()
-            reduce { copy(albums = albums, guestbook = guestbook) }
-            prefetchIds(albums.mapNotNull { it.coverMediaId.takeIf(String::isNotBlank) })
-
-            state.value.selectedAlbumId?.let { aid ->
-                val photos = runCatching { api.albumPhotos(aid) }.getOrNull()
-                if (photos != null) {
-                    reduce { copy(albumPhotos = albumPhotos + (aid to photos)) }
-                    prefetchIds(photos.map { it.mediaId })
+            launch {
+                section(PlazaTab.Albums) {
+                    val albums = api.albums()
+                    reduce { copy(albums = albums) }
+                    prefetchIds(albums.mapNotNull { it.coverMediaId.takeIf(String::isNotBlank) })
                 }
             }
-            reduce { copy(loaded = true) }
+            launch {
+                section(PlazaTab.Guestbook) {
+                    val entries = api.guestbook()
+                    reduce { copy(guestbook = entries) }
+                }
+            }
+            section(PlazaTab.Feed) {
+                val key = sync.member.value.key
+                val archive = sync.archive()
+                if (!state.value.loaded) render(archive.posts(key).orEmpty(), archive.reactions(key).orEmpty())
+                val posts = api.posts()
+                val replies = posts.chunked(4).flatMap { batch ->
+                    coroutineScope { batch.map { async { api.reactions(it.id) } }.awaitAll().flatten() }
+                }
+                archive.savePosts(key, posts)
+                archive.saveReactions(key, replies)
+                render(posts, replies)
+                reduce { copy(loaded = true) }
+            }
         }
     }
 
@@ -426,12 +466,7 @@ class PlazaViewModel(
             }
             is Intent.OpenAlbum -> {
                 reduce { copy(selectedAlbumId = intent.id) }
-                val aid = intent.id ?: return
-                perform {
-                    val photos = api.albumPhotos(aid)
-                    reduce { copy(albumPhotos = albumPhotos + (aid to photos)) }
-                    prefetchIds(photos.map { it.mediaId })
-                }
+                refreshPhotos(intent.id)
             }
             is Intent.AddAlbumPhotos -> {
                 if (intent.uris.isEmpty()) return

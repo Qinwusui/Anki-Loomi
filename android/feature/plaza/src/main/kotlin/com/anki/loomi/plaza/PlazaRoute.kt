@@ -261,6 +261,13 @@ fun PlazaScreen(
                 ) { idx -> send(Intent.SelectTab(PlazaTab.entries[idx])) }
             }
 
+            val failed = s.tab in s.failures ||
+                (s.tab == PlazaTab.Albums && s.failedAlbum != null && s.failedAlbum == s.selectedAlbumId)
+            if (failed) item(key = "plaza.retry") {
+                GlassCard("${s.tab.label}未能刷新", "plaza.error") {
+                    Action("重新加载", "plaza.retry") { send(Intent.Reload) }
+                }
+            }
             when (s.tab) {
                 PlazaTab.Feed -> {
                     item(key = "feed.filters") {
@@ -290,7 +297,7 @@ fun PlazaScreen(
                             }
                         }
                     }
-                    if (filteredThreads.isEmpty()) {
+                    if (filteredThreads.isEmpty() && !failed && s.loaded) {
                         item(key = "plaza.empty") {
                             GlassCard("还没有说说", "plaza.empty") {
                                 Muted("点右上角「发说说」，记录两个人的日常与照片")
@@ -441,7 +448,9 @@ fun PlazaScreen(
                             }
                         }
                         if (photos.isEmpty()) {
-                            item(key = "album.empty") { GlassCard("空相册", "album.photos.empty") { Muted("点击右上角「传照片」放入两人的珍贵合影") } }
+                            if (!failed && activeAlbum.id in s.albumPhotos) item(key = "album.empty") {
+                                GlassCard("空相册", "album.photos.empty") { Muted("点击右上角「传照片」放入两人的珍贵合影") }
+                            }
                         } else {
                             item(key = "album.photos.grid") {
                                 val files = photos.mapNotNull { s.media[it.mediaId] }
@@ -488,7 +497,7 @@ fun PlazaScreen(
                                     }
                                 }
                                 if (s.albums.isEmpty()) {
-                                    Muted("还没有自定义相册")
+                                    if (!failed) Muted("还没有自定义相册")
                                 } else {
                                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         s.albums.chunked(2).forEach { pair ->
@@ -560,7 +569,7 @@ fun PlazaScreen(
                             }
                         }
                     }
-                    if (s.guestbook.isEmpty()) {
+                    if (s.guestbook.isEmpty() && !failed) {
                         item(key = "gb.empty") { GlassCard("还没有留言", "gb.empty") { Muted("写下第一条暖心留言吧") } }
                     }
                     items(s.guestbook, key = { "gb." + it.id }) { entry ->

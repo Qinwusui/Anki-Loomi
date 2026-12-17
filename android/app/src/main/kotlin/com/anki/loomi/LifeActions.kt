@@ -141,7 +141,8 @@ private data class ActionState(
 /** [onClose] 用于切换聊天或邀请编辑页，[onRefresh] 重新读取已保存的进度和入账标记。 */
 @Composable
 internal fun LifeDraftActions(
-    draft: LifeDraft, session: String, onClose: () -> Unit, onRefresh: () -> Unit,
+    draft: LifeDraft, session: String, onClose: () -> Unit, reading: Boolean,
+    onWriting: (Boolean) -> Unit, onRefresh: () -> Unit,
 ): Unit = key(session, draft.id) {
     val member = LocalMember.current
     val active = draft.owner && member.writable
@@ -150,8 +151,9 @@ internal fun LifeDraftActions(
     val api = if (active) koinInject<Api>() else null
     val sync = if (active) koinInject<Sync>() else null
     fun submit(change: LifeChange): Unit {
-        if (state.running || api == null || sync == null || change in state.confirmed) return
+        if (reading || state.running || api == null || sync == null || change in state.confirmed) return
         state = state.copy(running = true, notice = "")
+        onWriting(true)
         scope.launch {
             try {
                 applyChange(change, api, session, sync, member)
@@ -163,8 +165,14 @@ internal fun LifeDraftActions(
                 throw cancel
             } catch (_: IllegalStateException) {
                 state = state.copy(running = false, notice = "状态已变化，请刷新后再确认。")
+            } catch (failure: RequestFailure) {
+                val notice = if (change is LifeChange.Ledger && failure.status == 404)
+                    "智能入账暂不可用，请刷新草稿或使用普通记账" else failure.reason
+                state = state.copy(running = false, notice = notice)
             } catch (_: Exception) {
                 state = state.copy(running = false, notice = "未能确认提交结果。请检查网络和目标页面后重试。")
+            } finally {
+                onWriting(false)
             }
         }
     }
@@ -183,7 +191,7 @@ internal fun LifeDraftActions(
             }
         }
         LifeTool.Date, LifeTool.Wish, LifeTool.Daily, LifeTool.Surprise -> {
-            if (active && decision != null && draft.feature == "date" && draft.items.size == 3) {
+            if (active && decision != null && tool == LifeTool.Date && draft.items.size == 3) {
                 Action("用三个方案发起一起决定", "life.decision", !state.running) {
                     decision(draft.items.map { it.title })
                     onClose()
@@ -219,33 +227,35 @@ internal fun LifeDraftActions(
                     if (item.body.isNotBlank()) Muted(item.body)
                     if (item.cents > 0 || tool == LifeTool.Date) PillBadge("${item.currency.ifBlank { "CNY" }} ${money(item.cents)}", Tone.Primary)
                     if (!active) return@GlassCard
-                    when (draft.feature) {
-                        "surprise" -> {
+                    when (tool) {
+                        LifeTool.Surprise -> {
                             val checked = i in surprise.completed
                             Action(if (checked) "已完成 ✓" else "标记完成", "life.surprise.toggle.$i", !state.running) {
                                 val next = if (checked) surprise.completed - i else surprise.completed + i
                                 surprise = surprise.copy(completed = next)
                             }
                         }
-                        "daily" -> ConfirmChange("发布到每日一问", "question.$i", "双方都能看到这道题。",
+                        LifeTool.Daily -> ConfirmChange("发布到每日一问", "question.$i", "双方都能看到这道题。",
                             LifeChange.Question(item.title), state, ::submit)
-                        "wish" -> ConfirmChange(if (i == 0) "添加共同心愿" else "添加为心愿任务", "wish.$i",
+                        LifeTool.Wish -> ConfirmChange(if (i == 0) "添加共同心愿" else "添加为心愿任务", "wish.$i",
                             "将上面的标题加入双方的心愿清单。", LifeChange.Wish(item.title), state, ::submit)
-                        "date" -> Action(if (i == selected) "已选此方案" else "选作约会计划", "life.date.$i",
+                        LifeTool.Date -> Action(if (i == selected) "已选此方案" else "选作约会计划", "life.date.$i",
                             !state.running && i != selected) { selected = i }
+                        LifeTool.Chat, LifeTool.Reflect, LifeTool.Receipt, LifeTool.Review, LifeTool.Memoir -> Unit
                     }
                 }
             }
             if (active) {
-                when (draft.feature) {
-                    "date", "wish" -> PlanEditor(draft, selected, state, ::submit)
-                    "surprise" -> {
+                when (tool) {
+                    LifeTool.Date, LifeTool.Wish -> PlanEditor(draft, selected, state, ::submit)
+                    LifeTool.Surprise -> {
                         val save = remember(surprise) { LifeChange.Plan(surprise.request(draft.id)) }
                         val valid = surprise.date.isBlank() || lifeDate(surprise.date) != null
                         Action(if (save in state.confirmed) "清单已保存" else "保存私人清单", "life.surprise.save",
                             valid && !state.running && save !in state.confirmed) { submit(save) }
                         ReminderEditor(state, ::submit)
                     }
+                    LifeTool.Daily, LifeTool.Chat, LifeTool.Reflect, LifeTool.Receipt, LifeTool.Review, LifeTool.Memoir -> Unit
                 }
             }
         }

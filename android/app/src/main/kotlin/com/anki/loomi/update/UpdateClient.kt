@@ -1,6 +1,7 @@
 package com.anki.loomi.update
 
-import android.app.Activity
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.Lifecycle
 import android.content.Context
 import android.os.SystemClock
 import com.anki.loomi.BuildConfig
@@ -106,7 +107,7 @@ internal class UpdateClient(
     }
 
     /** 每次准备交给系统安装器时重新检查整包，禁止后台拉起系统页面。 */
-    fun install(activity: Activity): Unit {
+    fun install(activity: ComponentActivity, deferred: () -> Unit): Unit {
         val item = target ?: return
         if (operation != null || !item.full || inCall || !owner.isActive ||
             state.value.phase != UpdatePhase.INSTALL) return
@@ -115,9 +116,13 @@ internal class UpdateClient(
             try {
                 withContext(io) { files.verify(item) }
                 var message = ""
-                if (!inCall && !activity.isDestroyed && !activity.isFinishing) {
+                if (!inCall && !activity.isDestroyed && !activity.isFinishing &&
+                    activity.lifecycle.currentState == Lifecycle.State.RESUMED) {
                     if (files.install(activity, item)) store.requesting(item.version)
                     else message = "请允许安装来自此应用的更新，然后返回"
+                } else {
+                    // 校验期间切入后台时，交由下一次前台生命周期重试。
+                    deferred()
                 }
                 publish(snapshot(item, UpdatePhase.INSTALL).copy(message = message), true)
             } catch (error: CancellationException) {
@@ -234,7 +239,11 @@ internal class UpdateClient(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            problem = if (error is IOException) "网络不可用，请稍后重试" else "配置校验失败，请稍后重试"
+            problem = when (error) {
+                is UpdateUnavailable -> "服务器暂未提供应用更新，请稍后重新检查"
+                is IOException -> "网络不可用，请稍后重试"
+                else -> "配置校验失败，请稍后重试"
+            }
             emptyMap()
         }
         val records = cached + fresh

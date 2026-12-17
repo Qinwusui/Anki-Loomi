@@ -92,12 +92,17 @@ fun FinanceScreen(
     var renameText by rememberSaveable { mutableStateOf("") }
     var deleteTxId by rememberSaveable { mutableStateOf<String?>(null) }
     var previewReceiptId by rememberSaveable { mutableStateOf<String?>(null) }
-    val receiptPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let { send(Intent.AttachReceipt(it)) }
+    var pickingFor by rememberSaveable { mutableLongStateOf(-1L) }
+    // 保存成功后表单才清空，失败时保留填写内容。
+    LaunchedEffect(s.draftId, s.saving) {
+        if (editor == Editor.Record && !s.saving && f.source.isBlank()) editor = null
     }
-    var captureUri by remember { mutableStateOf<Uri?>(null) }
+    val receiptPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (editor == Editor.Record) uri?.let { send(Intent.AttachReceipt(it, pickingFor)) }
+    }
+    var captureUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     val takeReceipt = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        if (ok) captureUri?.let { send(Intent.AttachReceipt(it)) }
+        if (ok && editor == Editor.Record) captureUri?.let { send(Intent.AttachReceipt(it, pickingFor)) }
     }
     val camPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
@@ -117,6 +122,7 @@ fun FinanceScreen(
         val id = targetTransactionId ?: return@LaunchedEffect
         analysis = false
         pendingTargetTxId = id
+        if (editor == Editor.Record) send(Intent.CancelRecord)
         editor = null
     }
     LaunchedEffect(pendingTargetTxId, s.loaded, s.transactions) {
@@ -144,7 +150,7 @@ fun FinanceScreen(
     }
     fun edit(form: Form) = send(Intent.Edit(form))
     fun record(id: String) {
-        if (f.source != id) edit(Form(source = id))
+        send(Intent.BeginRecord(Form(source = id)))
         editor = Editor.Record
     }
     fun manage(acc: Account) {
@@ -216,13 +222,13 @@ fun FinanceScreen(
                         val sharedTarget = pools[Pool.Shared].orEmpty().firstOrNull { it.currency == summary.currency }
                         if (member.writable && summary.split != 0L && sharedTarget != null) {
                             Action("一键结清", "finance.settle") {
-                                edit(Form(
+                                send(Intent.BeginRecord(Form(
                                     source = sharedTarget.id,
                                     type = "income",
                                     amount = money(kotlin.math.abs(summary.split)),
                                     category = "分摊结清",
                                     note = "${s.month} 共同分摊平衡",
-                                ))
+                                )))
                                 editor = Editor.Record
                             }
                         }
@@ -315,7 +321,9 @@ fun FinanceScreen(
                 Action("共同账户", "create.shared", f.name.isNotBlank()) { send(Intent.Create(true)); editor = null }
             }
         }
-        Editor.Record -> FluentSheet("记一笔", { editor = null }, Modifier.testTag("ledger")) {
+        Editor.Record -> FluentSheet("记一笔", {
+            if (!s.saving) { send(Intent.CancelRecord); editor = null }
+        }, Modifier.testTag("ledger")) {
             val source = editable.find { it.id == f.source }
             val types = listOf("expense", "income", "transfer")
             FluentSegmentedControl(listOf("支出", "收入", "转账"), types.indexOf(f.type),
@@ -346,17 +354,31 @@ fun FinanceScreen(
             FluentInput("分类", f.category, Modifier.testTag("category")) { edit(f.copy(category = it)) }
             FluentInput("备注", f.note, Modifier.testTag("note")) { edit(f.copy(note = it)) }
             Actions {
-                Action("选凭证照片", "receipt.pick") { receiptPicker.launch(arrayOf("image/*")) }
-                Action("拍小票凭证", "receipt.cam") { camPerm.launch(Manifest.permission.CAMERA) }
-                if (f.receiptMediaId.isNotBlank()) PillBadge("已附凭证", Tone.Success)
+                Action("选凭证照片", "receipt.pick", !s.saving) {
+                    pickingFor = s.draftId
+                    receiptPicker.launch(arrayOf("image/*"))
+                }
+                Action("拍小票凭证", "receipt.cam", !s.saving) {
+                    pickingFor = s.draftId
+                    camPerm.launch(Manifest.permission.CAMERA)
+                }
+                when (s.receipt) {
+                    ReceiptPhase.Empty -> Unit
+                    ReceiptPhase.Uploading -> Muted("凭证上传中…")
+                    ReceiptPhase.Failed -> Muted("凭证上传失败，请重新选择或移除")
+                    ReceiptPhase.Ready -> s.media[f.receiptMediaId]?.let {
+                        LoomiImage(it, "已附凭证", Modifier.size(60.dp).testTag("receipt.preview"))
+                    }
+                }
+                if (s.receipt != ReceiptPhase.Empty)
+                    Action("移除凭证", "receipt.remove", !s.saving) { send(Intent.ClearReceipt) }
             }
             Actions {
                 FluentButton("记入账本", ButtonStyle.Primary, modifier = Modifier.testTag("record"),
-                    enabled = source != null && f.amount.isNotBlank() && (f.type != "transfer" || f.target.isNotBlank())) {
+                    enabled = s.canRecord && source != null && f.amount.isNotBlank() && (f.type != "transfer" || f.target.isNotBlank())) {
                     send(Intent.Record)
-                    editor = null
                 }
-                Action("取消", "tx.cancel") { edit(Form()); editor = null }
+                Action("取消", "tx.cancel", !s.saving) { send(Intent.CancelRecord); editor = null }
             }
         }
         Editor.EditAccount -> editingAccount?.let { acc ->

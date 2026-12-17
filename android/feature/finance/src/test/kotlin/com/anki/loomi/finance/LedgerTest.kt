@@ -5,6 +5,14 @@ import org.junit.Assert.*
 import com.anki.loomi.model.*
 import java.time.*
 class LedgerTest {
+    /** 不允许把正在上传或已失败的凭证当作无凭证提交。 */
+    @Test fun receiptStateGatesRecording() {
+        assertTrue(State().canRecord)
+        assertFalse(State(receipt = ReceiptPhase.Uploading).canRecord)
+        assertFalse(State(receipt = ReceiptPhase.Failed).canRecord)
+        assertTrue(State(receipt = ReceiptPhase.Ready, form = Form(receiptMediaId = "photo")).canRecord)
+        assertFalse(State(saving = true).canRecord)
+    }
     private val accounts = listOf(Account("a", ownerUserId = "me", poolType = "personal", currency = "CNY"),
         Account("b", ownerUserId = "partner", poolType = "personal", currency = "CNY"),
         Account("c", poolType = "shared", currency = "CNY"))

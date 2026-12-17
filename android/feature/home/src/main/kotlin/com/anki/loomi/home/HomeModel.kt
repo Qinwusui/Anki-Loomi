@@ -11,6 +11,10 @@ import java.io.File
 import java.time.*
 import java.time.temporal.ChronoUnit
 
+/** 同名心愿可由双方独立创建，只有同一记录才合并。 */
+internal fun orderedWishes(rows: List<Entry>): List<Entry> =
+    rows.sortedBy { it.createdAt }.distinctBy { it.id }
+
 data class Question(val id: String, val title: String, val mine: Boolean, val answers: List<Entry>)
 fun unlock(rows: List<Entry>, uid: String): List<Question> = rows.groupBy { it.id }.map { (id, entries) ->
     val mine = entries.any { it.authorId == uid }
@@ -170,7 +174,7 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
             val questions = unlock(api.daily(), member.uid)
             val capsules = api.capsules().sortedBy { it.unlockAt }
             val places = api.footprints()
-            val wishes = api.wishes().sortedBy { it.createdAt }.associateBy { it.title }.values.toList()
+            val wishes = orderedWishes(api.wishes())
             archive.saveCapsules(member.key, capsules)
             archive.saveWishes(member.key, wishes)
             reduce { copy(questions = questions, capsules = capsules, places = places, wishes = wishes) }

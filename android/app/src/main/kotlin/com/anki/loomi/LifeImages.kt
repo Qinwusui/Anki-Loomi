@@ -9,6 +9,8 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.clickable
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
@@ -94,41 +96,64 @@ internal fun LifePicker(count: Int, send: (LifeIntent) -> Unit): Unit {
 
 /** 本机照片显示实际压缩数据，共享照片通过已有媒体鉴权链路加载。 */
 @Composable
-internal fun LifePhotos(ids: List<String>, images: List<String>, remove: ((Int) -> Unit)? = null): Unit {
+internal fun LifePhotos(
+    ids: List<String>, images: List<String>,
+    onStatus: ((Int, Boolean) -> Unit)? = null, remove: ((Int) -> Unit)? = null,
+): Unit {
     if (ids.isEmpty() && images.isEmpty()) return
     val io = koinInject<CoroutineDispatcher>()
     val api = koinInject<Api>()
     val dir = File(LocalContext.current.cacheDir, "life-images")
     Actions {
-        ids.forEach { id ->
-            val file by produceState<File?>(null, id) {
-                if (id.matches(Regex("[a-zA-Z0-9_-]+"))) {
-                    try { value = withContext(io) { api.cachedMedia(id, dir) } }
-                    catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { value = null }
+        repeat(ids.size + images.size) { index ->
+            val id = ids.getOrNull(index)
+            val local = index - ids.size
+            val encoded = if (id == null) images[local] else null
+            val tag = if (id != null) "life.photo.$id" else "life.image.$local"
+            var retry by remember(index, id, encoded) { mutableIntStateOf(0) }
+            key(index, id, encoded, retry) {
+                var failed by remember { mutableStateOf(false) }
+                var ready by remember { mutableStateOf(false) }
+                var enlarged by remember { mutableStateOf(false) }
+                val callback by rememberUpdatedState(onStatus)
+                val source by produceState<Any?>(null) {
+                    try {
+                        value = withContext(io) {
+                            if (id == null) Base64.getDecoder().decode(requireNotNull(encoded))
+                            else {
+                                require(id.matches(Regex("[a-zA-Z0-9_-]+")))
+                                if (retry > 0) File(dir, "$id.bin").delete()
+                                api.cachedMedia(id, dir)
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failed = true
+                    }
                 }
-            }
-            file?.let { LifePhoto(it, "life.photo.$id") } ?: Muted("照片暂不可见")
-        }
-        images.forEachIndexed { index, encoded ->
-            key(index, encoded) {
-                val source by produceState<ByteArray?>(null, encoded) {
-                    value = withContext(io) { Base64.getDecoder().decode(encoded) }
-                }
+                // 只接受实际显示的缩略图解码结果，下载完成并不等于可以核对。
+                DisposableEffect(index) { onDispose { callback?.invoke(index, false) } }
                 Column {
-                    source?.let { LifePhoto(it, "life.image.$index") }
-                    if (remove != null) Action("移除", "life.remove.$index") { remove(index) }
+                    source?.let { data ->
+                        val context = LocalContext.current
+                        val request = remember(data, context) { ImageRequest.Builder(context).data(data).build() }
+                        AsyncImage(request, "查看已选照片",
+                            Modifier.size(100.dp).testTag(tag).clip(RoundedCornerShape(14.dp))
+                                .clickable(enabled = ready) { enlarged = true },
+                            contentScale = ContentScale.Crop,
+                            onSuccess = { ready = true; callback?.invoke(index, true) },
+                            onError = { failed = true; ready = false; callback?.invoke(index, false) })
+                        if (enlarged) FullscreenImageDialog(data) { enlarged = false }
+                    }
+                    if (failed) Action("加载失败，重试", "life.retry.$index") { retry++ }
+                    else if (!ready) Muted("照片加载中…")
+                    if (remove != null && (id == null || onStatus != null)) {
+                        val position = if (onStatus == null) local else index
+                        Action("移除", "life.remove.$position") { remove(position) }
+                    }
                 }
             }
         }
     }
-}
-
-/** 点击缩略图检查完整内容。 */
-@Composable
-private fun LifePhoto(source: Any, tag: String): Unit {
-    var enlarged by remember(source) { mutableStateOf(false) }
-    LoomiImage(source, "查看已选照片", Modifier.size(100.dp).testTag(tag).clip(RoundedCornerShape(14.dp))
-        .clickable { enlarged = true }, ContentScale.Crop)
-    if (enlarged) FullscreenImageDialog(source) { enlarged = false }
 }

@@ -42,12 +42,21 @@ data class Form(val name: String = "", val opening: String = "", val source: Str
 data class State(val accounts: List<Account> = emptyList(), val transactions: List<Transaction> = emptyList(),
     val month: YearMonth = YearMonth.now(), val summary: List<Summary> = emptyList(),
     val breakdown: List<Pair<String, Long>> = emptyList(), val media: Map<String, File> = emptyMap(),
-    val form: Form = Form(), val loaded: Boolean = false)
+    val form: Form = Form(), val loaded: Boolean = false,
+    val draftId: Long = 0, val receipt: ReceiptPhase = ReceiptPhase.Empty, val saving: Boolean = false) {
+    /** 上传失败也需要主动移除，不能静默丢失凭证。 */
+    val canRecord: Boolean get() = !saving && (receipt == ReceiptPhase.Empty || receipt == ReceiptPhase.Ready)
+}
+
+enum class ReceiptPhase { Empty, Uploading, Ready, Failed }
 sealed interface Intent {
     data class Edit(val value: Form) : Intent
     data class Create(val shared: Boolean) : Intent
     data class Month(val value: YearMonth) : Intent
-    data class AttachReceipt(val uri: Uri) : Intent
+    data class BeginRecord(val value: Form) : Intent
+    data object CancelRecord : Intent
+    data object ClearReceipt : Intent
+    data class AttachReceipt(val uri: Uri, val draftId: Long) : Intent
     data class OpenReceipt(val id: String) : Intent
     data class RenameAccount(val id: String, val name: String) : Intent
     data class DeleteAccount(val id: String) : Intent
@@ -120,10 +129,56 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
         }
     }
 
+    private var upload: Job? = null
+
+    /** 清空、换单时使旧选择器和上传回调失效。 */
+    private fun resetDraft(value: Form) {
+        upload?.cancel()
+        upload = null
+        reduce { copy(form = value, draftId = draftId + 1, receipt = ReceiptPhase.Empty) }
+    }
+
+    private fun attach(intent: Intent.AttachReceipt) {
+        if (state.value.draftId != intent.draftId || state.value.saving) return
+        upload?.cancel()
+        reduce { copy(receipt = ReceiptPhase.Uploading, form = form.copy(receiptMediaId = "")) }
+        upload = perform {
+            var pending: File? = null
+            try {
+                val tmp = withContext(io) {
+                    val file = File.createTempFile("receipt", ".bin", context.cacheDir)
+                    pending = file
+                    requireNotNull(context.contentResolver.openInputStream(intent.uri)).use { input ->
+                        file.outputStream().use { out -> input.copyTo(out) }
+                    }
+                    file
+                }
+                val m = api.upload(tmp)
+                val cached = withContext(io) {
+                    cache.mkdirs()
+                    tmp.copyTo(File(cache, "${m.id}.bin"), overwrite = true)
+                }
+                ensureActive()
+                reduce {
+                    if (draftId != intent.draftId) this else copy(receipt = ReceiptPhase.Ready,
+                        form = form.copy(receiptMediaId = m.id), media = media + (m.id to cached))
+                }
+            } finally {
+                pending?.delete()
+                if (isActive) reduce {
+                    if (draftId == intent.draftId && receipt == ReceiptPhase.Uploading) copy(receipt = ReceiptPhase.Failed) else this
+                }
+            }
+        }
+    }
+
     override fun accept(intent: Intent) {
         val s = state.value
         when (intent) {
-            is Intent.Edit -> reduce { copy(form = intent.value) }
+            is Intent.BeginRecord -> if (!s.saving) resetDraft(intent.value)
+            Intent.CancelRecord -> if (!s.saving) resetDraft(Form())
+            Intent.ClearReceipt -> if (!s.saving) resetDraft(s.form.copy(receiptMediaId = ""))
+            is Intent.Edit -> if (!s.saving) reduce { copy(form = intent.value.copy(receiptMediaId = form.receiptMediaId)) }
             is Intent.Month -> render(s.accounts, s.transactions, intent.value)
             Intent.Refresh -> reload()
             is Intent.Create -> perform {
@@ -134,23 +189,7 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
                 reduce { copy(form = Form()) }
                 reload()
             }
-            is Intent.AttachReceipt -> perform {
-                val tmp = withContext(io) {
-                    val f = File.createTempFile("receipt", ".bin", context.cacheDir)
-                    context.contentResolver.openInputStream(intent.uri)!!.use { input ->
-                        f.outputStream().use { out -> input.copyTo(out) }
-                    }
-                    f
-                }
-                try {
-                    val m = api.upload(tmp)
-                    val cached = withContext(io) {
-                        cache.mkdirs()
-                        File(cache, "${m.id}.bin").also { dst -> tmp.copyTo(dst, overwrite = true) }
-                    }
-                    reduce { copy(form = form.copy(receiptMediaId = m.id), media = media + (m.id to cached)) }
-                } finally { tmp.delete() }
-            }
+            is Intent.AttachReceipt -> attach(intent)
             is Intent.OpenReceipt -> perform {
                 val file = api.cachedMedia(intent.id, cache)
                 reduce { copy(media = media + (intent.id to file)) }
@@ -167,10 +206,17 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
                 api.deleteTransaction(intent.id)
                 reload()
             }
-            Intent.Record -> perform {
-                api.transact(s.request(sync.member.value.uid))
-                reduce { copy(form = Form()) }
-                reload()
+            Intent.Record -> if (s.canRecord) {
+                reduce { copy(saving = true) }
+                perform {
+                    try {
+                        api.transact(s.request(sync.member.value.uid))
+                        resetDraft(Form())
+                        reload()
+                    } finally {
+                        reduce { copy(saving = false) }
+                    }
+                }
             }
         }
     }

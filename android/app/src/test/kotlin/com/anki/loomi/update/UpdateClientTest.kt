@@ -58,6 +58,30 @@ class UpdateClientTest {
         channel = "debug", packageName = local.packageName)
     private var article = full
     private var checks = 0
+    private var configStatus = 200
+
+    /** 接口缺失可重查，不解除已经核验的强制更新。 */
+    @Test fun missingConfigurationIsRecoverable(): Unit = runTest {
+        val client = client()
+        try {
+            configStatus = 404
+            client.check()
+            advanceUntilIdle()
+            assertEquals(UpdatePhase.ERROR, client.state.value.phase)
+            assertTrue(client.state.value.message.contains("服务器暂未提供"))
+            assertFalse(client.state.value.mandatory)
+            configStatus = 200
+            client.check()
+            advanceUntilIdle()
+            assertTrue(client.state.value.mandatory)
+            configStatus = 404
+            client.check()
+            advanceUntilIdle()
+            assertTrue(client.state.value.mandatory)
+        } finally {
+            client.close()
+        }
+    }
     private var downloads = 0
 
     private fun signed(): ByteArray {
@@ -83,7 +107,11 @@ class UpdateClientTest {
                 else -> error("意外请求")
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-                .code(if (request.url.encodedPath == path) 503 else 200)
+                .code(when (request.url.encodedPath) {
+                    path -> 503
+                    "/api/config" -> configStatus
+                    else -> 200
+                })
                 .message("test").body(data.toResponseBody()).build()
         }.build()
         return UpdateClient(app, this, StandardTestDispatcher(testScheduler), mock(PatchEngine::class.java),

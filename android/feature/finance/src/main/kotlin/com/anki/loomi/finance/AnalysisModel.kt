@@ -101,10 +101,13 @@ internal class AnalysisModel(private val api: Api, private val worker: Coroutine
                 throw cancel
             } catch (failure: RequestFailure) {
                 ensureActive()
-                val safe = if (failure.status == 401 || failure.status == 403) {
+                val unsupported = failure.status == 404 && command == null
+                val safe = if (failure.status == 401 || failure.status == 403 || unsupported) {
                     before.read("").copy(data = BillSnapshot(), ready = false)
                 } else before.reset()
-                reduce { safe.copy(notice = failure.reason) }
+                val notice = if (unsupported)
+                    "服务器暂未提供账单分析，请稍后刷新" else failure.reason
+                reduce { safe.copy(notice = notice) }
             } catch (failure: Exception) {
                 ensureActive()
                 LoomiLogger.warn(failure)

@@ -80,6 +80,7 @@ internal fun LifeSheet(s: LifePanel, send: (LifeIntent) -> Unit, close: () -> Un
                 }
                 if (!s.busy && s.remote.features.isEmpty() && s.error.isEmpty()) Muted("生活助手暂未开放")
                 when {
+                    s.unsupported -> Unit
                     draft != null -> LifeResult(draft, s, send, close)
                     preview -> LifePreview(s, send)
                     tool != null -> LifeInput(tool, s, send)
@@ -256,10 +257,17 @@ private fun LifeSources(tool: LifeTool, s: LifePanel, send: (LifeIntent) -> Unit
 private fun LifePreview(s: LifePanel, send: (LifeIntent) -> Unit): Unit {
     PillBadge("预览 · 尚未生成", Tone.Primary)
     Text(s.remote.preview, Modifier.testTag("life.summary"), fontSize = 14.sp, lineHeight = 22.sp)
-    LifePhotos(s.photoIds, s.form.images)
+    key(s.remote.token) {
+        LifePhotos(s.photoIds, s.form.images, onStatus = { index, ready ->
+            send(LifeIntent.ImageStatus(s.remote.token, index, ready))
+        }, remove = { index ->
+            if (index < s.photoIds.size) send(LifeIntent.Source(s.photoIds[index]))
+            else send(LifeIntent.Remove(index - s.photoIds.size))
+        })
+    }
     Muted("确认后将以上信息交给 AI 处理，生成结果仅自己可见。")
     FluentButton("确认并生成", ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("life.confirm"),
-        enabled = s.canPreview) { send(LifeIntent.Confirm) }
+        enabled = s.canConfirm) { send(LifeIntent.Confirm) }
     Action("返回修改", "life.edit", !s.busy) { send(LifeIntent.Edit) }
 }
 
@@ -298,13 +306,15 @@ private fun LifeDraft.visibility(): String = when {
 /** 分享和删除需要逐次确认，功能专属的后续动作仍按原有业务授权处理。 */
 @Composable
 private fun LifeResult(draft: LifeDraft, s: LifePanel, send: (LifeIntent) -> Unit, close: () -> Unit): Unit {
+    var writing by remember(draft.id) { mutableStateOf(false) }
+    val available = !s.busy && !writing
     Actions {
-        Action("返回", "life.result.back", !s.busy) { send(LifeIntent.View("")) }
+        Action("返回", "life.result.back", available) { send(LifeIntent.View("")) }
         PillBadge(draft.visibility(), Tone.Primary)
-        if (draft.owner) Action(if (draft.favorite) "取消收藏" else "收藏", "life.favorite", !s.busy) {
+        if (draft.owner) Action(if (draft.favorite) "取消收藏" else "收藏", "life.favorite", available) {
             send(LifeIntent.Favorite)
         }
-        Action("刷新", "life.result.refresh", !s.busy) { send(LifeIntent.Refresh) }
+        Action("刷新", "life.result.refresh", available) { send(LifeIntent.Refresh) }
     }
     HeroGlassCard("life.result") {
         Heading(draft.title)
@@ -315,15 +325,15 @@ private fun LifeResult(draft: LifeDraft, s: LifePanel, send: (LifeIntent) -> Uni
         GlassCard(item.title, "life.chapter.$index") { Text(item.body, fontSize = 14.sp, lineHeight = 23.sp) }
     }
     if (s.remote.testing) Muted("测试免次数，确认入账、发布等操作仍会生效。")
-    LifeDraftActions(draft, s.session, close) { send(LifeIntent.Refresh) }
+    LifeDraftActions(draft, s.session, close, s.busy, { writing = it }) { send(LifeIntent.Refresh) }
     if (draft.feature == "review" || draft.feature == "memoir") LifeExports(draft)
     if (!draft.owner) return
     var pending by remember(draft.id) { mutableStateOf<LifeIntent?>(null) }
     val command = pending
     if (command == null) {
         Actions {
-            if (s.canShare) Action("分享给伴侣", "life.share", !s.busy) { pending = LifeIntent.Share }
-            FluentButton("删除草稿", ButtonStyle.Danger, Modifier.testTag("life.delete"), enabled = !s.busy) {
+            if (s.canShare) Action("分享给伴侣", "life.share", available) { pending = LifeIntent.Share }
+            FluentButton("删除草稿", ButtonStyle.Danger, Modifier.testTag("life.delete"), enabled = available) {
                 pending = LifeIntent.Delete
             }
         }
@@ -334,7 +344,7 @@ private fun LifeResult(draft: LifeDraft, s: LifePanel, send: (LifeIntent) -> Uni
         Actions {
             Action("取消", "life.cancel") { pending = null }
             FluentButton(if (delete) "确认删除" else "确认分享", if (delete) ButtonStyle.Danger else ButtonStyle.Primary,
-                Modifier.testTag("life.action.confirm"), enabled = !s.busy) {
+                Modifier.testTag("life.action.confirm"), enabled = available) {
                 pending = null
                 send(command)
             }

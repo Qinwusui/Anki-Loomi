@@ -8,12 +8,15 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import com.anki.loomi.chat.buildChatItems
 import com.anki.loomi.chat.BotEvent
 import com.anki.loomi.chat.BotUi
+import com.anki.loomi.chat.BotPage
 import com.anki.loomi.chat.ChatScreen
 import com.anki.loomi.chat.Intent
 import com.anki.loomi.chat.State
@@ -165,5 +168,35 @@ class BotChatUiTest {
         ui.runOnIdle { count.value = 4 }
         ui.onNodeWithTag("bot.scan").assertIsNotEnabled()
         ui.onNodeWithTag("bot.receipt.clear").assertIsEnabled()
+    }
+
+    /** 跳过时隐藏输入字段，恢复后仍可编辑，整批跳过时不能提交空账单。 */
+    @Test fun skipAndRestoreScannedPayments(): Unit {
+        val first = BotEntry("a", 1800, "expense", "餐饮", "午餐", 1797000000L)
+        val second = first.copy(note = "晚餐")
+        val bot = BotUi(page = BotPage.Edit,
+            draft = BotDraft("scan", 1, BotKind.Ledger, listOf(first, second)),
+            accounts = listOf(BotAccount("a", "现金", "personal")))
+        val edits = mutableListOf<BotDraft>()
+        ui.setContent {
+            FluentGlassTheme {
+                CompositionLocalProvider(LocalMember provides member) {
+                    ChatScreen(State(bot = bot)) { action ->
+                        if (action is Intent.Bot) (action.event as? BotEvent.Update)?.let { edits.add(it.draft) }
+                    }
+                }
+            }
+        }
+        fun click(tag: String) {
+            ui.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.OnClick)
+        }
+        click("bot.skip.0")
+        ui.onNodeWithTag("bot.amount.0").assertDoesNotExist()
+        click("bot.skip.1")
+        ui.onNodeWithTag("bot.update").assertIsNotEnabled()
+        click("bot.skip.0")
+        ui.onNodeWithTag("bot.amount.0").assertExists()
+        click("bot.update")
+        ui.runOnIdle { assertEquals(listOf(first), edits.single().entries) }
     }
 }

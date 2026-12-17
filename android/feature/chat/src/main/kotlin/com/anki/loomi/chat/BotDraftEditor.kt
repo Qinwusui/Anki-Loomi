@@ -33,39 +33,41 @@ internal fun DraftEditor(source: BotDraft, accounts: List<BotAccount>, send: (Bo
                     if (entries.size > 1) Action(if (i in skip) "恢复这笔" else "跳过这笔", "bot.skip.$i") {
                         skip = if (i in skip) skip - i else skip + i
                     }
-                    if (i in skip) return@key
-                    Actions {
-                        accounts.forEach { account ->
-                            val active = account.id == entry.accountId
-                            val label = if (account.poolType == "personal") "个人" else "共同"
-                            FluentButton("${account.name} · $label · ${account.currency}",
-                                if (active) ButtonStyle.Primary else ButtonStyle.Ghost,
-                                Modifier.testTag("bot.account.$i.${account.id}")) {
-                                change(entry.copy(accountId = account.id))
+                    // 显式控制字段可见性，避免内联 key 的提前返回在 Release 中留下非法字节码。
+                    if (i !in skip) {
+                        Actions {
+                            accounts.forEach { account ->
+                                val active = account.id == entry.accountId
+                                val label = if (account.poolType == "personal") "个人" else "共同"
+                                FluentButton("${account.name} · $label · ${account.currency}",
+                                    if (active) ButtonStyle.Primary else ButtonStyle.Ghost,
+                                    Modifier.testTag("bot.account.$i.${account.id}")) {
+                                    change(entry.copy(accountId = account.id))
+                                }
                             }
                         }
-                    }
-                    FluentSegmentedControl(listOf("支出", "收入"), if (entry.type == "income") 1 else 0,
-                        Modifier.fillMaxWidth(), listOf("bot.expense.$i", "bot.income.$i")) {
-                        change(entry.copy(type = if (it == 0) "expense" else "income"))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FluentInput("金额", item.amount, Modifier.weight(1f).testTag("bot.amount.$i")) { raw ->
-                            values[i] = item.copy(amount = raw)
-                            change(entry.copy(amountCents = raw.botCents() ?: 0))
+                        FluentSegmentedControl(listOf("支出", "收入"), if (entry.type == "income") 1 else 0,
+                            Modifier.fillMaxWidth(), listOf("bot.expense.$i", "bot.income.$i")) {
+                            change(entry.copy(type = if (it == 0) "expense" else "income"))
                         }
-                        FluentInput("分类", entry.category, Modifier.weight(1f).testTag("bot.category.$i")) { raw ->
-                            change(entry.copy(category = raw.take(32)))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FluentInput("金额", item.amount, Modifier.weight(1f).testTag("bot.amount.$i")) { raw ->
+                                values[i] = item.copy(amount = raw)
+                                change(entry.copy(amountCents = raw.botCents() ?: 0))
+                            }
+                            FluentInput("分类", entry.category, Modifier.weight(1f).testTag("bot.category.$i")) { raw ->
+                                change(entry.copy(category = raw.take(32)))
+                            }
                         }
-                    }
-                    if (entry.amountCents <= 0) Muted("请填写大于 0 的金额，最多两位小数。")
-                    FluentInput("交易时间 YYYY-MM-DD HH:mm:ss", item.day, Modifier.testTag("bot.date.$i")) { raw ->
-                        values[i] = item.copy(day = raw)
-                        change(entry.copy(occurredAt = source.entries[i].occurredAt.withBotDate(raw) ?: 0))
-                    }
-                    if (entry.occurredAt == 0L) Muted("请填写有效日期和时间，精确到秒。")
-                    FluentInput("商户或用途 / 备注（可选）", entry.note, Modifier.testTag("bot.note.$i"), lines = 3) {
-                        change(entry.copy(note = it.take(200)))
+                        if (entry.amountCents <= 0) Muted("请填写大于 0 的金额，最多两位小数。")
+                        FluentInput("交易时间 YYYY-MM-DD HH:mm:ss", item.day, Modifier.testTag("bot.date.$i")) { raw ->
+                            values[i] = item.copy(day = raw)
+                            change(entry.copy(occurredAt = source.entries[i].occurredAt.withBotDate(raw) ?: 0))
+                        }
+                        if (entry.occurredAt == 0L) Muted("请填写有效日期和时间，精确到秒。")
+                        FluentInput("商户或用途 / 备注（可选）", entry.note, Modifier.testTag("bot.note.$i"), lines = 3) {
+                            change(entry.copy(note = it.take(200)))
+                        }
                     }
                 }
             }

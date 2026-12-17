@@ -15,6 +15,23 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn(b"\x70\x01", release.payload(info, 0, "silent", "改进", "a"*64, 321, True))
         self.assertIn(b"\x38\x05", release.payload(info, 5, "prompt", "修改", "a"*64, 444))
 
+    def test_reflective_registrars_need_pinned_constructors(self):
+        """保留类名或其他重载都不能保证组件可以通过无参反射创建。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "AndroidManifest.xml"
+            seeds = Path(tmp) / "seeds.txt"
+            manifest.write_text("""<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application><service>
+                <meta-data android:name="com.google.firebase.components:demo.TextRegistrar"
+                    android:value="com.google.firebase.components.ComponentRegistrar"/>
+                <meta-data android:name="unrelated" android:value="ignored"/>
+              </service></application></manifest>""")
+            seeds.write_text("demo.TextRegistrar\ndemo.TextRegistrar: TextRegistrar(int)\n")
+            with self.assertRaisesRegex(ValueError, "demo.TextRegistrar"):
+                release.check_registrars(manifest, seeds)
+            seeds.write_text("demo.TextRegistrar\ndemo.TextRegistrar: TextRegistrar()\n")
+            release.check_registrars(manifest, seeds)
+
     def test_monotonic_patch(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

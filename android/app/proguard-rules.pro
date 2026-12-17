@@ -1,5 +1,10 @@
 -keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod, SourceFile, LineNumberTable
 
+# Firebase 从清单读取注册器类名，再反射调用无参构造方法。R8 完整模式只保留类名仍会裁掉构造方法。
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    public <init>();
+}
+
 # Koin SPI (ServiceLoader)
 -keep interface com.anki.loomi.model.KoinModuleProvider { *; }
 -keep class * implements com.anki.loomi.model.KoinModuleProvider { <init>(); }

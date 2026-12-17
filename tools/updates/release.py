@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 from urllib.parse import urlsplit
+import xml.etree.ElementTree as ET
 import zipfile
 
 TOOLS = Path(__file__).resolve().parent
@@ -84,6 +85,22 @@ def gradle(*args):
     subprocess.run(["bash", "gradlew", *args], cwd=ANDROID, check=True)
 
 
+def check_registrars(manifest, seeds):
+    """按实际打包清单核对 R8 保留的无参构造方法，覆盖所有按名称发现的 Firebase 组件。"""
+    android = "{http://schemas.android.com/apk/res/android}"
+    prefix = "com.google.firebase.components:"
+    registrars = {
+        item.get(android + "name", "")[len(prefix):]
+        for item in ET.parse(manifest).iter("meta-data")
+        if item.get(android + "value") == "com.google.firebase.components.ComponentRegistrar"
+        and item.get(android + "name", "").startswith(prefix)
+    }
+    kept = set(seeds.read_text(encoding="utf-8").splitlines())
+    missing = sorted(name for name in registrars if f"{name}: {name.split('.')[-1]}()" not in kept)
+    if missing:
+        raise ValueError("R8 未保留组件无参构造方法 " + ", ".join(missing))
+
+
 def signed_by(apk):
     """Require a single signer and verify the APK before using it as a baseline."""
     tool = shutil.which("apksigner")
@@ -129,6 +146,9 @@ def build(args, work):
     gradle("-I", str(TOOLS / "loader.gradle"), *params, f"-PloomiBase={identifier}",
            f"-PloomiChannel={args.channel}", f":app:assemble{variant}", ":app:recordUpdateLoader")
     app = ANDROID / "app/build"
+    if args.channel == "release":
+        manifest = app / "intermediates/packaged_manifests/release/processReleaseManifestForPackage/AndroidManifest.xml"
+        check_registrars(manifest, app / "outputs/mapping/release/seeds.txt")
     outputs = app / "outputs/apk" / args.channel
     data = json.loads((outputs / "output-metadata.json").read_text())
     entry, = data["elements"]

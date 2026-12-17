@@ -14,6 +14,7 @@ import (
 
 var limited = errors.New("too_many_requests")
 var unavailable = errors.New("service_unavailable")
+var errRegistrationClosed = errors.New("registration_disabled")
 
 type credentials struct {
 	Gender       store.Gender `json:"gender"`
@@ -30,6 +31,9 @@ type credentials struct {
 
 func (a *API) auth(c *gin.Context, action string) (any, error) {
 	ctx := c.Request.Context()
+	if action == "register" && a.Config.RegistrationDisabled {
+		return nil, errRegistrationClosed
+	}
 	var in credentials
 	if e := decode(c, &in); e != nil {
 		return nil, e
@@ -63,6 +67,9 @@ func (a *API) auth(c *gin.Context, action string) (any, error) {
 	case "send-code":
 		if in.Purpose != "register" && in.Purpose != "reset" {
 			return nil, store.Bad
+		}
+		if in.Purpose == "register" && a.Config.RegistrationDisabled {
+			return nil, errRegistrationClosed
 		}
 		if !a.Cache.Allow("mail:"+in.Email, 1, time.Minute) {
 			return nil, limited

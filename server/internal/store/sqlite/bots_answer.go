@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,9 +34,41 @@ func botTitle(kind bot.Intent) string {
 	}
 }
 
+// botSources is request-local and never stored in a response or retry record.
+type botSources struct {
+	messages []string
+	profiles []store.BotProfile
+}
+
+// sourcesCurrent checks only selected evidence, so unrelated chat activity is harmless.
+func (d *DB) sourcesCurrent(ctx context.Context, t *sql.Tx, cid string, used botSources) (bool, error) {
+	for _, mid := range used.messages {
+		var present bool
+		if err := t.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM messages WHERE couple_id=? AND id=? AND recalled_at IS NULL)", cid, mid).Scan(&present); err != nil {
+			return false, err
+		}
+		if !present {
+			return false, nil
+		}
+	}
+	if len(used.profiles) > 0 {
+		profiles, err := d.readBotProfiles(ctx, t, cid)
+		if err != nil {
+			return false, err
+		}
+		for _, p := range used.profiles {
+			if !slices.Contains(profiles, p) {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
+}
+
 // botAnswer resolves dates and money deterministically. Open questions get a
 // bounded selection of pair-visible conversation, never a raw chat export.
-func (d *DB) botAnswer(ctx context.Context, p store.Pair, uid string, kind bot.Intent, actor, text string, generate bot.Generate, mask pairMask) (string, error) {
+func (d *DB) botAnswer(ctx context.Context, s *botSession, kind bot.Intent, actor, text string, generate bot.Generate, mask pairMask) (string, error) {
+	p, uid := s.pair, s.uid
 	today := time.Unix(midnight(d.now()), 0).In(analysis.Beijing)
 	var answer, contextText string
 	err := d.tx(ctx, func(t *sql.Tx) error {
@@ -64,7 +97,7 @@ func (d *DB) botAnswer(ctx context.Context, p store.Pair, uid string, kind bot.I
 				answer = "AI 暂不可用。你们仍可以查询相恋天数、纪念日、心愿和账本。"
 				break
 			}
-			contextText, err = d.botContext(ctx, t, uid, p.ID, kind, text, mask)
+			contextText, err = d.botContext(ctx, t, s, kind, text, mask)
 		default:
 			return store.Bad
 		}
@@ -247,8 +280,9 @@ func botMoney(cents int64) string {
 
 // botContext limits external material to filtered plain messages or image tags.
 // System cards, quoted records, private workflow inputs and calendar details never enter this query.
-func (d *DB) botContext(ctx context.Context, t *sql.Tx, uid, cid string, kind bot.Intent, question string, mask pairMask) (string, error) {
-	rows, err := list(ctx, t, `SELECT m.sender_id,substr(CASE WHEN m.msg_type='image' THEN i.labels ELSE m.content_md END,1,500) AS snippet
+func (d *DB) botContext(ctx context.Context, t *sql.Tx, s *botSession, kind bot.Intent, question string, mask pairMask) (string, error) {
+	uid, cid := s.uid, s.cid
+	rows, err := list(ctx, t, `SELECT m.id,m.sender_id,substr(CASE WHEN m.msg_type='image' THEN i.labels ELSE m.content_md END,1,500) AS snippet
  FROM messages m LEFT JOIN chat_image_tags i ON m.id=i.message_id
  WHERE m.couple_id=? AND m.recalled_at IS NULL AND m.bot_card IS NULL
  AND (m.msg_type IN('text','markdown') OR (m.msg_type='image' AND i.labels IS NOT NULL))
@@ -271,6 +305,7 @@ func (d *DB) botContext(ctx context.Context, t *sql.Tx, uid, cid string, kind bo
 		}
 		for _, p := range profiles[:min(12, len(profiles))] {
 			if text := mask.text(p.Text); text != "" {
+				s.sources.profiles = append(s.sources.profiles, p)
 				fmt.Fprintf(&b, "%s偏好：%s\n", speaker(p.Owner), text)
 			}
 		}
@@ -293,6 +328,7 @@ func (d *DB) botContext(ctx context.Context, t *sql.Tx, uid, cid string, kind bo
 			}
 		}
 		if use {
+			s.sources.messages = append(s.sources.messages, r["id"].(string))
 			snippets = append(snippets, fmt.Sprintf("%s：%s\n", speaker(r["sender_id"]), text))
 		}
 		if len(snippets) == cap(snippets) {

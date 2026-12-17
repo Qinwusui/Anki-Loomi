@@ -150,6 +150,9 @@ private fun Modifier.botShimmer(active: Boolean): Modifier {
 private fun DraftCard(draft: BotDraft, ui: BotUi, send: (BotEvent) -> Unit) {
     val writing = ui.busy == BotAction.Confirm
     val live = ui.busy == null
+    val complete = remember(draft, ui.accounts) {
+        draft.validForConfirm(ui.accounts.map { it.id }.toSet())
+    }
     val title = when {
         ui.success -> "记账成功"
         writing -> "正在写入…"
@@ -182,9 +185,12 @@ private fun DraftCard(draft: BotDraft, ui: BotUi, send: (BotEvent) -> Unit) {
                     }
                 }
             }
+            if (!ui.success && !complete && draft.kind == BotKind.Ledger) {
+                Muted("请点编辑，逐笔核对账户、金额和其他必填项。")
+            }
             if (ui.success) Action("完成", "bot.done") { send(BotEvent.DismissSuccess) }
             else Actions {
-                FluentButton("确认", ButtonStyle.Primary, Modifier.testTag("bot.confirm"), enabled = live) {
+                FluentButton("确认", ButtonStyle.Primary, Modifier.testTag("bot.confirm"), enabled = live && complete) {
                     send(BotEvent.Write(BotAction.Confirm))
                 }
                 Action("重写", "bot.rewrite", live) { send(BotEvent.Open(BotPage.Rewrite)) }

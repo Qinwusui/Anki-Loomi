@@ -194,7 +194,12 @@ func Open(ctx context.Context, path string, c config.Config) (*DB, error) {
 		if v != 16 {
 			return errors.New("unsupported database version")
 		}
-		return nil
+		// Older v16 databases may have overlapping schedules. Preserve drafts and the
+		// latest active batch per pair, including ties created within the same second.
+		return exec(ctx, t, `WITH ranked AS (
+            SELECT id,row_number() OVER (PARTITION BY couple ORDER BY created DESC,rowid DESC) AS position
+            FROM life_drafts WHERE testing=0 AND feature='daily' AND released_daily>0
+        ) UPDATE life_drafts SET released_daily=0 WHERE id IN (SELECT id FROM ranked WHERE position>1)`)
 	})
 	if e != nil {
 		return nil, errors.Join(e, db.Close())

@@ -33,6 +33,7 @@ type botSession struct {
 	accounts []bot.Account
 	enabled  bool
 	current  botRecord
+	sources  botSources
 }
 
 func (d *DB) botSession(ctx context.Context, t *sql.Tx, uid, cid, keyHash string) (botSession, error) {
@@ -57,7 +58,7 @@ func (d *DB) botSession(ctx context.Context, t *sql.Tx, uid, cid, keyHash string
 	for _, r := range rows {
 		s.accounts = append(s.accounts, bot.Account{ID: r["id"].(string), Name: r["name"].(string), Pool: r["pool_type"].(string), Currency: r["currency"].(string)})
 	}
-	if err = exec(ctx, t, "DELETE FROM bot_commands WHERE couple=? AND owner=? AND created<?", cid, uid, s.now-7*86400); err != nil {
+	if err = exec(ctx, t, "DELETE FROM bot_commands WHERE couple=? AND owner=? AND created<=?", cid, uid, s.now-taskTTL); err != nil {
 		return s, err
 	}
 	s.current, _, err = s.record(ctx, d.key, currentBotDraft)
@@ -191,7 +192,7 @@ func (d *DB) BotCommand(ctx context.Context, uid, keyHash string, q bot.Request,
 			out.Draft, err = bot.Propose(ctx, q, state.accounts, d.now(), generate, mask.text)
 		} else {
 			out.Status = "answered"
-			answer, err = d.botAnswer(ctx, state.pair, uid, intent, actor, text, generate, mask)
+			answer, err = d.botAnswer(ctx, &state, intent, actor, text, generate, mask)
 		}
 	case "cancel":
 		out.Status = "cancelled"
@@ -226,6 +227,14 @@ func (d *DB) BotCommand(ctx context.Context, uid, keyHash string, q bot.Request,
 			}
 			events.Messages = append(events.Messages, row)
 			if out.Status == "answered" {
+				// Recheck the actual inputs in the publication transaction. Never replay a paid call.
+				valid, err := d.sourcesCurrent(ctx, t, s.cid, state.sources)
+				if err != nil {
+					return err
+				}
+				if !valid {
+					answer = "参考素材已撤回或更改，本次回答已丢弃。请重新提问。"
+				}
 				if _, e = d.SendBotCard(ctx, t, uid, s.cid, s.aad(q.ID), store.BotCard{Bot: actor, Kind: "answer", Title: botTitle(intent), Body: answer}); e != nil {
 					return e
 				}

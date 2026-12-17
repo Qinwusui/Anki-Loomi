@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -42,6 +43,14 @@ func Propose(ctx context.Context, q Request, accounts []Account, now time.Time, 
 	if d.Kind == "ledger" && len(accounts) == 0 {
 		return nil, ErrNoAccount
 	}
+	// Keep separators out of the matches: in “12、34元” both numbers need review.
+	var amounts [][]string
+	if d.Kind == "ledger" {
+		amounts = amountTokens.FindAllStringSubmatch(dateOrTime.ReplaceAllString(text+" "+q.OCR, " "), 13)
+		if len(amounts) > 12 {
+			return nil, store.Bad
+		}
+	}
 	if generate != nil {
 		instruction := "仅返回 JSON，不要 Markdown。按要求为两人起草决定，格式 {\"title\":\"简短标题\",\"options\":[\"选项一\",\"选项二\"]}。2-8个不重复选项，每项最多24字。"
 		if d.Kind == "ledger" {
@@ -71,7 +80,7 @@ func Propose(ctx context.Context, q Request, accounts []Account, now time.Time, 
 			for i, v := range s.Items {
 				s.Items[i].Category = filter(v.Category)
 			}
-			if applySuggestion(&d, s, now, accounts, text) {
+			if s.matchesAmounts(amounts) && applySuggestion(&d, s, now, accounts, text) {
 				return &d, nil
 			}
 		}
@@ -82,7 +91,17 @@ func Propose(ctx context.Context, q Request, accounts []Account, now time.Time, 
 		}
 		return &d, nil
 	}
-	if !parseEntry(&d, text, q.OCR, now, accounts) && (q.Action == "rewrite" || len(q.Images) > 0) {
+	if len(amounts) > 1 {
+		// An incomplete model answer or an ambiguous local parse must never post just the first item.
+		entries := make([]Entry, len(amounts))
+		for i := range entries {
+			entries[i] = entryAt(&d, i, accounts, now, text)
+			entries[i].Amount = 0
+		}
+		d.Entries = entries
+		return &d, nil
+	}
+	if !parseEntry(&d, text, amounts, now, accounts) && (q.Action == "rewrite" || len(q.Images) > 0) {
 		return nil, store.Bad
 	}
 	return &d, nil
@@ -124,19 +143,50 @@ func applySuggestion(d *Draft, s suggestion, now time.Time, accounts []Account, 
 	return true
 }
 
+// entryAt keeps an edited account only when the rewrite does not change the selection.
+// An absent or ambiguous pool is left blank for the owner to resolve in the editor.
 func entryAt(d *Draft, i int, accounts []Account, now time.Time, text string) Entry {
-	e := Entry{AccountID: accounts[0].ID, Type: "expense", Category: "其他", Occurred: now.Unix()}
+	e := Entry{Type: "expense", Category: "其他", Occurred: now.Unix()}
 	if i < len(d.Entries) {
 		e = d.Entries[i]
 	}
+	shared := contains(text, "共同", "公共", "共享")
+	personal := contains(text, "个人", "自己", "我的账户", "我的账本")
+	if shared && personal {
+		e.AccountID = ""
+		return e
+	}
+	var named, eligible []string
 	for _, a := range accounts {
-		if contains(text, "共同", "公共") && a.Pool == "shared" || contains(text, "个人", "自己") && a.Pool == "personal" || !contains(text, "共同", "公共", "个人", "自己") && strings.Contains(text, a.Name) {
-			e.AccountID = a.ID
-			break
+		if shared && a.Pool != "shared" || personal && a.Pool != "personal" {
+			continue
 		}
+		eligible = append(eligible, a.ID)
+		if a.Name != "" && strings.Contains(text, a.Name) {
+			named = append(named, a.ID)
+		}
+	}
+	switch {
+	case len(named) == 1:
+		e.AccountID = named[0]
+	case len(named) > 1:
+		e.AccountID = ""
+	case !shared && !personal && i < len(d.Entries):
+		if !slices.Contains(eligible, e.AccountID) {
+			e.AccountID = ""
+		}
+	case len(eligible) == 1:
+		e.AccountID = eligible[0]
+	default:
+		e.AccountID = ""
 	}
 	return e
 }
+
+// Date and time fields are not amounts. Consume complete numeric tokens before
+// validating precision, so an overlong number can never be truncated to a valid one.
+var dateOrTime = regexp.MustCompile(`[0-9]{4}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?|[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?`)
+var amountTokens = regexp.MustCompile(`([0-9]+)(?:\.([0-9]+))?`)
 
 var splitOptions = regexp.MustCompile(`(?:、|，|,|/|还是|或者|或|\n)+`)
 
@@ -171,8 +221,41 @@ func clip(text string, maxChars int) string {
 	return text
 }
 
+// matchesAmounts prevents a model from silently dropping or duplicating one of
+// several explicit amounts. Rewrites with a single correction may keep other entries.
+func (s suggestion) matchesAmounts(parts [][]string) bool {
+	if len(parts) < 2 {
+		return true
+	}
+	if len(s.Items) != len(parts) {
+		return false
+	}
+	for i, part := range parts {
+		if value := amountCents(part); value == 0 || value != s.Items[i].Cents {
+			return false
+		}
+	}
+	return true
+}
+
+// amountCents parses one complete token without rounding or truncation.
+func amountCents(part []string) int64 {
+	if len(part[1]) > 9 || len(part[2]) > 2 {
+		return 0
+	}
+	units, err := strconv.ParseInt(part[1], 10, 64)
+	if err != nil {
+		return 0
+	}
+	fraction, err := strconv.ParseInt((part[2] + "00")[:2], 10, 64)
+	if err != nil {
+		return 0
+	}
+	return units*100 + fraction
+}
+
 // parseEntry provides an editable local fallback. Never imply certainty for ambiguous scans.
-func parseEntry(d *Draft, text, ocr string, now time.Time, accounts []Account) bool {
+func parseEntry(d *Draft, text string, parts [][]string, now time.Time, accounts []Account) bool {
 	e := entryAt(d, 0, accounts, now, text)
 	if contains(text, "收入", "收到", "到账", "工资") {
 		e.Type = "income"
@@ -188,20 +271,10 @@ func parseEntry(d *Draft, text, ocr string, now time.Time, accounts []Account) b
 	if contains(text, "地铁", "公交", "打车") {
 		e.Category = "交通"
 	}
-	parts := amount.FindAllStringSubmatch(text+" "+ocr, -1)
-	if len(parts) != 1 || len(d.Entries) > 1 {
-		d.Entries = []Entry{e}
-		return false
+	e.Amount = 0
+	if len(parts) == 1 && len(d.Entries) <= 1 {
+		e.Amount = amountCents(parts[0])
 	}
-	units, err := strconv.ParseInt(parts[0][1], 10, 64)
-	if err != nil {
-		return false
-	}
-	fraction, err := strconv.ParseInt((parts[0][2] + "00")[:2], 10, 64)
-	if err != nil {
-		return false
-	}
-	e.Amount = units*100 + fraction
 	d.Entries = []Entry{e}
 	return e.Amount > 0
 }

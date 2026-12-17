@@ -112,7 +112,9 @@ internal class ReadingSession(
 ) {
     val batch = ReadBatch(initial, SystemClock::elapsedRealtime)
 
-    suspend fun run(publish: suspend (Reading) -> Unit): Unit = coroutineScope {
+    suspend fun run(
+        reconcileIncoming: suspend () -> Unit, publish: suspend (Reading) -> Unit,
+    ): Unit = coroutineScope {
         val owner = member.key
         val floor = batch.current.accepted
         launch {
@@ -143,30 +145,30 @@ internal class ReadingSession(
             }
             api.online.collectLatest { online ->
                 batch.connection(online)
-                if (online) safely { reconcile() }
+                if (online) {
+                    safely { reconcileIncoming() }
+                    safely { reconcilePartner() }
+                }
             }
         }
     }
 
-    /** 重连只核对未确认区间。利用累计语义二分查找边界，不逐条请求历史。 */
-    private suspend fun reconcile() {
-        for (mine in listOf(true, false)) {
-            val from = if (mine) member.pair.partnerId else member.uid
-            val floor = if (mine) batch.current.accepted else batch.current.partner
-            val rows = timeline.unreadSequences(member.key, from, floor).first()
-            var low = 0
-            var high = rows.size
-            while (low < high) {
-                val mid = if (low == 0) 0 else (low + high) / 2
-                val page = api.history(rows[mid] - 1).filter { it.coupleId == member.pair.id && it.senderId == from }
-                if (page.firstOrNull()?.seq != rows[mid]) break
-                val last = page.lastOrNull { it.readAt != null }?.seq
-                if (last == null) high = mid
-                else {
-                    batch.confirm(last, mine)
-                    if (page.last().seq > last) break
-                    low = rows.binarySearch(last).let { if (it < 0) it.inv() else it + 1 }
-                }
+    /** 对方累计已读可二分定位。本人收到的消息另按未读页核对撤回。 */
+    private suspend fun reconcilePartner() {
+        val from = member.uid
+        val rows = timeline.unreadSequences(member.key, from, batch.current.partner).first()
+        var low = 0
+        var high = rows.size
+        while (low < high) {
+            val mid = if (low == 0) 0 else (low + high) / 2
+            val page = api.history(rows[mid] - 1).filter { it.coupleId == member.pair.id && it.senderId == from }
+            if (page.firstOrNull()?.seq != rows[mid]) break
+            val last = page.lastOrNull { it.readAt != null }?.seq
+            if (last == null) high = mid
+            else {
+                batch.confirm(last, false)
+                if (page.last().seq > last) break
+                low = rows.binarySearch(last).let { if (it < 0) it.inv() else it + 1 }
             }
         }
     }

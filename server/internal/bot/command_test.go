@@ -72,3 +72,47 @@ func TestBotProposals(t *testing.T) {
 		t.Fatal(draft, err)
 	}
 }
+
+// TestBotDraftAccounts rejects fallback to the wrong pool, including during rewrites.
+func TestBotDraftAccounts(t *testing.T) {
+	personal := Account{ID: "a", Name: "现金", Pool: "personal"}
+	shared := Account{ID: "s", Name: "共同卡", Pool: "shared"}
+	for _, tc := range []struct {
+		text     string
+		accounts []Account
+	}{
+		{"/记账 共同午餐68元", []Account{personal}},
+		{"/记账 个人午餐68元", []Account{shared}},
+		{"/记账 我的账户午餐68元", []Account{shared}},
+		{"/记账 共享账户午餐68元", []Account{personal}},
+		{"/记账 个人和共同午餐68元", []Account{personal, shared}},
+		{"/记账 共同午餐68元", []Account{shared, {ID: "s2", Name: "饭卡", Pool: "shared"}}},
+	} {
+		d, err := Propose(t.Context(), Request{Action: "ask", Text: tc.text}, tc.accounts, time.Now(), nil, aisafe.Text)
+		if err != nil || len(d.Entries) != 1 || d.Entries[0].AccountID != "" || d.Entries[0].Amount != 6800 {
+			t.Errorf("expected manual selection for %s: %+v %v", tc.text, d, err)
+		}
+	}
+	previous := &Draft{Kind: "ledger", Entries: []Entry{{AccountID: "a", Amount: 100}}}
+	d, err := Propose(t.Context(), Request{Action: "rewrite", Text: "改成共同68元", Draft: previous}, []Account{personal}, time.Now(), nil, aisafe.Text)
+	if err != nil || d.Entries[0].AccountID != "" {
+		t.Fatal("rewrite kept personal account", d, err)
+	}
+}
+
+// TestBotDraftAmounts requires an editable row per amount and no guessed totals.
+func TestBotDraftAmounts(t *testing.T) {
+	accounts := []Account{{ID: "a", Name: "现金", Pool: "personal"}}
+	for _, text := range []string{"12、34元", "12元和34元", "12.50,34.60元"} {
+		for _, model := range []Generate{nil, func(context.Context, string, []string) (string, error) {
+			return `{"items":[{"type":"expense","cents":1200,"category":"餐饮"}]}`, nil
+		}, func(context.Context, string, []string) (string, error) {
+			return `{"items":[{"type":"expense","cents":1200,"category":"餐饮"},{"type":"expense","cents":1200,"category":"餐饮"}]}`, nil
+		}} {
+			d, err := Propose(t.Context(), Request{Action: "ask", Text: "/记账 早餐和午餐 " + text}, accounts, time.Now(), model, aisafe.Text)
+			if err != nil || len(d.Entries) != 2 || d.Entries[0].Amount != 0 || d.Entries[1].Amount != 0 {
+				t.Errorf("ambiguous %s: %+v %v", text, d, err)
+			}
+		}
+	}
+}

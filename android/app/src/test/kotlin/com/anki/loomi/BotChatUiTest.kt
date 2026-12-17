@@ -3,6 +3,7 @@ package com.anki.loomi
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -96,6 +97,27 @@ class BotChatUiTest {
         ui.onNodeWithText("游泳", substring = true).assertDoesNotExist()
         ui.onNodeWithTag("chat.card.result").performClick()
         ui.onNodeWithText("游泳", substring = true).assertExists()
+    }
+
+    /** 未指定可写账户或仍有待核对的金额时不能直接确认。 */
+    @Test fun incompleteLedgerRequiresEditingBeforeConfirmation() {
+        val entry = BotEntry("a", 6800, "expense", "餐饮", "", 1797000000L)
+        val draft = BotDraft("d", 1, BotKind.Ledger, listOf(entry))
+        val rows = mutableStateOf(listOf(entry.copy(accountId = "")))
+        ui.setContent {
+            FluentGlassTheme {
+                CompositionLocalProvider(LocalMember provides member) {
+                    val bot = BotUi(draft = draft.copy(entries = rows.value),
+                        accounts = listOf(BotAccount("a", "现金", "personal")))
+                    ChatScreen(State(bot = bot)) {}
+                }
+            }
+        }
+        ui.onNodeWithTag("bot.confirm").assertIsNotEnabled()
+        ui.runOnIdle { rows.value = listOf(entry, entry.copy(amountCents = 0)) }
+        ui.onNodeWithTag("bot.confirm").assertIsNotEnabled()
+        ui.runOnIdle { rows.value = listOf(entry, entry.copy(amountCents = 3400)) }
+        ui.onNodeWithTag("bot.confirm").assertIsEnabled()
     }
 
     @Test fun disabledDuringWriteAndShowsReceiptAfterConfirmation() {

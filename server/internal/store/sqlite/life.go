@@ -285,6 +285,16 @@ func (d *DB) finishLife(parent context.Context, s lifeSession, q life.Request, i
 			discarded = true
 			return nil
 		}
+		// A message can be withdrawn while the provider is running. Check before
+		// saving even a private draft, in the same transaction as publication.
+		valid, e := d.sourcesCurrent(ctx, t, s.cid, botSources{messages: in.messages})
+		if e != nil {
+			return e
+		}
+		if !valid {
+			discarded = true
+			return nil
+		}
 		if out.Items == nil {
 			out.Items = []life.Item{}
 		}
@@ -310,7 +320,7 @@ func (d *DB) finishLife(parent context.Context, s lifeSession, q life.Request, i
 	state.RequestID = s.state.RequestID
 	switch {
 	case discarded:
-		state.Message = "权限发生变化，结果未保存，请刷新"
+		state.Message = "权限或素材发生变化，结果未保存，请刷新"
 	case errors.Is(callErr, context.Canceled):
 		state.Message = "已取消"
 	case outcome(callErr) == aitask.Unknown:

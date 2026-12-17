@@ -21,6 +21,13 @@ func (d *DB) publishLife(ctx context.Context, t *sql.Tx, uid, cid string, x life
 		if day < 1 || day > len(x.Items) {
 			return store.Bad
 		}
+		// Supersession is permanent, even when the new draft is later deleted.
+		if day == 1 {
+			if err := exec(ctx, t, `UPDATE life_drafts SET released_daily=0
+                WHERE couple=? AND feature='daily' AND testing=0 AND released_daily>0 AND id<>?`, cid, x.ID); err != nil {
+				return err
+			}
+		}
 		card.Title = "每日一问"
 		card.Body = x.Items[day-1].Title
 		key += fmt.Sprintf(":%d", day)

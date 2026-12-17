@@ -3,7 +3,18 @@ package com.anki.loomi
 import android.app.Application
 import androidx.room.Room
 import com.anki.loomi.database.LoomiDatabase
-import com.anki.loomi.model.Message
+import com.anki.loomi.database.Storage
+import com.anki.loomi.model.*
+import com.anki.loomi.network.Api
+import com.anki.loomi.sync.ChatNotice
+import com.anki.loomi.sync.Sync
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import org.mockito.Mockito.mock
+import org.mockito.Mockito.`when`
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
@@ -19,6 +30,44 @@ import org.robolectric.annotation.SQLiteMode
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class ReadingDatabaseTest {
+    /** 两页未读中仅末条在离线期间撤回，没有新消息也必须清除正文、未读和通知。 */
+    @Test fun reconnectReconcilesCachedUnreadBeyondFirstPage() = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(app, LoomiDatabase::class.java).build()
+        try {
+            val api = mock(Api::class.java)
+            val storage = mock(Storage::class.java)
+            `when`(storage.open()).thenReturn(db)
+            `when`(api.sessions).thenReturn(flowOf(Session(User("me", gender = "female"), "sid", "", "", 0)))
+            `when`(api.couple()).thenReturn(Couple("pair", status = "active", partnerId = "other"))
+            val sync = Sync(api, storage, app, StandardTestDispatcher(testScheduler))
+            val member = sync.refresh()
+            val rows = (1L..101L).map { n ->
+                Message(id = "m$n", clientMsgId = "c$n", senderId = "other", seq = n,
+                    coupleId = "pair", msgType = "text", contentMd = "old")
+            }
+            val dao = db.timeline()
+            dao.receive(member.key, rows)
+            val removed = rows.last().copy(recalledAt = 42L, contentMd = "")
+            `when`(api.history(0)).thenReturn(rows.take(100))
+            `when`(api.history(100)).thenReturn(listOf(removed))
+            `when`(api.history(101)).thenReturn(emptyList())
+            val notices = mutableListOf<ChatNotice>()
+            backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { sync.chatNotices.toList(notices) }
+            // 同一配对的在线状态更新不会重建阅读会话。
+            `when`(api.couple()).thenReturn(member.pair.copy(partnerOnline = true))
+            sync.refresh()
+            sync.catchUp(member)
+            testScheduler.runCurrent()
+            assertEquals((1L..100L).toList(), dao.unreadSequences(member.key, "other", 0).first())
+            assertEquals(removed, codec.decodeFromString<Message>(requireNotNull(dao.storedPayload(member.key, 101))))
+            assertEquals(listOf(ChatNotice.Recall("pair", "m101")), notices)
+            assertEquals(101L, dao.last(member.key))
+        } finally {
+            db.close()
+        }
+    }
+
     @Test fun unreadIsNotLimitedToTheLatestTwoHundred() = runTest {
         val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), LoomiDatabase::class.java).build()
         try {

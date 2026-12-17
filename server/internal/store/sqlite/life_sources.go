@@ -152,6 +152,7 @@ func (s lifeSession) dateContext(ctx context.Context, t *sql.Tx) (string, error)
 type lifeInput struct {
 	text          string
 	photos, paths []string
+	messages      []string // Only the explicitly selected message IDs, for the final recall check.
 }
 
 func (s lifeSession) prepareLife(ctx context.Context, t *sql.Tx, r rule, q life.Request, all map[string]material) (lifeInput, error) {
@@ -201,6 +202,9 @@ func (s lifeSession) prepareLife(ctx context.Context, t *sql.Tx, r rule, q life.
 			return in, errLifeSource
 		}
 		fields = append(fields, m.content)
+		if m.Kind == "message" {
+			in.messages = append(in.messages, m.ID)
+		}
 		if m.Kind == "photo" {
 			in.photos = append(in.photos, k)
 			in.paths = append(in.paths, m.path)

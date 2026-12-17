@@ -326,3 +326,23 @@ func TestLifePrivateProgress(t *testing.T) {
 		t.Fatal("secret shared")
 	}
 }
+
+// TestLifeWithdrawalDuringGeneration covers the interval after preview and confirmation.
+func TestLifeWithdrawalDuringGeneration(t *testing.T) {
+	d, _ := book(t)
+	ctx := t.Context()
+	pair, err := d.Pair(ctx, "a", "get", "")
+	must(t, err)
+	_, err = d.db.ExecContext(ctx, "INSERT INTO messages(id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,created_at) VALUES('m',?,'b','m',1,'text','hello',?)", pair.ID, d.now().Unix())
+	must(t, err)
+	provider := &lifeProvider{during: func() {
+		must(t, d.Within(ctx, "b", true, func(g store.Group) error { return g.Chat.Recall(ctx, "m") }))
+	}}
+	run := sessions(t, d, provider)
+	state := run("a", life.Request{Action: "generate", Feature: life.Chat, IDs: []string{"m"}})
+	var cards int
+	must(t, d.db.QueryRowContext(ctx, "SELECT count(*) FROM messages WHERE bot_card IS NOT NULL").Scan(&cards))
+	if cards != 0 || len(state.Drafts) != 0 || provider.calls != 1 || state.Message == "" {
+		t.Fatalf("after recall: cards=%d drafts=%d calls=%d", cards, len(state.Drafts), provider.calls)
+	}
+}

@@ -155,3 +155,35 @@ func TestBotDecisionReplacement(t *testing.T) {
 		t.Fatal("invitation was not atomically created once")
 	}
 }
+
+// TestBotIncompleteLedger checks that an ambiguous batch needs explicit repair and commits just once.
+func TestBotIncompleteLedger(t *testing.T) {
+	s, a, _, cid := botFixture(t)
+	account := s.request("POST", "/finance/accounts", a, obj{"pool_type": "personal", "name": "现金"}, 200)
+	result := s.request("POST", botPath, a, botAsk(cid, "/记账 共同早餐和午餐 12、34元"), 200)
+	draft := result["draft"].(map[string]any)
+	rows := draft["entries"].([]any)
+	if len(rows) != 2 {
+		t.Fatal("expected both placeholders")
+	}
+	s.request("POST", botPath, a, botWrite(cid, "confirm", draft), 400)
+	for i, row := range rows {
+		entry := row.(map[string]any)
+		if entry["account_id"] != "" || entry["amount_cents"] != float64(0) {
+			t.Fatal("unexpected default")
+		}
+		entry["amount_cents"] = []int{1200, 3400}[i]
+	}
+	s.request("POST", botPath, a, botWrite(cid, "confirm", draft), 403)
+	for _, row := range rows {
+		row.(map[string]any)["account_id"] = account["id"]
+	}
+	confirm := botWrite(cid, "confirm", draft)
+	for range 2 {
+		s.request("POST", botPath, a, confirm, 200)
+	}
+	txs := s.request("GET", "/finance/transactions", a, nil, 200)["rows"].([]any)
+	if len(txs) != 2 {
+		t.Fatal("repair or retry produced wrong entry count")
+	}
+}

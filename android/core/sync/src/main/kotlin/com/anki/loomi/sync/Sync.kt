@@ -91,7 +91,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                     val cache = archive()
                     val session = ReadingSession(m, sid, api, dao, cache, ReadingSession.restore(m, dao, cache))
                     reader = session
-                    session.run { state ->
+                    session.run(reconcileIncoming = { reconcileUnread(m, dao, session.batch.current.accepted) }) { state ->
                         val old = progress.value
                         progress.value = state
                         if (state.through > old.through) notices.emit(ChatNotice.Read(m.pair.id, state.through))
@@ -217,10 +217,42 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         }
     }
 
+    /** 撤回不产生新序号。只请求有未读记录的页，避免旧内容覆盖新状态或重复提醒。 */
+    private suspend fun reconcileUnread(identity: Membership, dao: TimelineDao, floor: Long) {
+        val partner = identity.pair.partnerId
+        // 阅读会话只随账号、配对和写权限切换。昵称或在线状态变化不应中断核对。
+        fun samePair(): Boolean {
+            val active = current.value
+            return active.key == identity.key && active.pair.partnerId == partner &&
+                active.writable == identity.writable
+        }
+        val unread = dao.unreadSequences(identity.key, partner, floor).first()
+        var index = 0
+        while (index < unread.size && samePair()) {
+            val start = unread[index]
+            val page = api.history(start - 1)
+            if (!samePair() || page.firstOrNull()?.seq != start ||
+                page.any { it.coupleId != identity.pair.id }) return
+            val updates = page.filter { row ->
+                row.senderId == partner && (row.recalledAt != null || row.readAt != null) &&
+                    unread.binarySearch(row.seq) >= 0
+            }
+            if (updates.isNotEmpty()) receiveMessages(dao, identity, updates)
+            val end = page.last().seq
+            if (end < start) return
+            while (index < unread.size && unread[index] <= end) index++
+        }
+    }
+
     /** 重新进入时还要核对旧消息的撤回和已读状态。 */
     suspend fun catchUp(identity: Membership, full: Boolean = false): Unit = historyLock.withLock {
         val dao = storage.open().timeline()
         val cursor = dao.last(identity.key)
+        // 后台同步可能没有常驻阅读会话，前台则由连接建立后的回调核对。
+        if (!full && cursor != null && reader?.member?.key != identity.key) {
+            val floor = ReadingSession.restore(identity, dao, archive()).accepted
+            reconcileUnread(identity, dao, floor)
+        }
         val pending = if (full || cursor == null) null else dao.pendingReview(identity.key)
         var seq = if (full) 0L else minOf(cursor ?: 0L, pending?.minus(1) ?: Long.MAX_VALUE)
         // 首次拉取整个历史库时，沿用原来的 30 秒新消息窗口。

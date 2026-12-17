@@ -28,6 +28,10 @@ func (d *DB) Expire(ctx context.Context) error {
 		if err := exec(ctx, t, "DELETE FROM ai_requests WHERE expires<=?", now); err != nil {
 			return err
 		}
+		// Inactive users may never reopen the bot. Expire encrypted drafts and replay records too.
+		if err := exec(ctx, t, "DELETE FROM bot_commands WHERE created<=?", now-taskTTL); err != nil {
+			return err
+		}
 		return exec(ctx, t, "UPDATE partner_presence SET "+clearLocation+" WHERE sampled_at>0 AND sampled_at<=?", now-locationTTL)
 	})
 }

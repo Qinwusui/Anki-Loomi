@@ -142,7 +142,7 @@ private data class ActionState(
 @Composable
 internal fun LifeDraftActions(
     draft: LifeDraft, session: String, onClose: () -> Unit, reading: Boolean,
-    onWriting: (Boolean) -> Unit, onRefresh: () -> Unit,
+    onWriting: (Boolean) -> Unit, payments: List<ScannedPayment>, onRefresh: () -> Unit,
 ): Unit = key(session, draft.id) {
     val member = LocalMember.current
     val active = draft.owner && member.writable
@@ -182,7 +182,7 @@ internal fun LifeDraftActions(
     val tool = remember(draft.feature) { LifeTool.entries.find { it.key == draft.feature } }
     when (tool) {
         null -> Unit
-        LifeTool.Receipt -> if (api != null) LedgerActions(draft, member, api, state, ::submit)
+        LifeTool.Receipt -> if (api != null) LedgerActions(draft, member, api, state, payments, ::submit)
         LifeTool.Chat, LifeTool.Reflect -> if (active && chat != null) {
             Muted("可另外将文案追加到聊天输入框，以自己的身份编辑并发送。")
             Action("写入聊天输入框", "life.chat.insert", draft.body.isNotBlank()) {
@@ -290,7 +290,7 @@ private fun ConfirmChange(
 /** 获取当前账户及已入账明细；读取失败时不开放跳过查重的提交路径。 */
 @Composable
 private fun LedgerActions(
-    draft: LifeDraft, member: Membership, api: Api, state: ActionState, submit: (LifeChange) -> Unit,
+    draft: LifeDraft, member: Membership, api: Api, state: ActionState, payments: List<ScannedPayment>, submit: (LifeChange) -> Unit,
 ): Unit {
     if (draft.posted || state.confirmed.any { it is LifeChange.Ledger }) {
         PillBadge("已入账 · 请到账本查看", Tone.Success)
@@ -317,8 +317,8 @@ private fun LedgerActions(
         failed -> Action("读取账本失败，重试", "life.receipt.retry") { retry++ }
         available == null -> Muted("正在核对已有流水…")
         else -> {
-            val rows = remember(draft.items, draft.createdAt) {
-                draft.items.map {
+            val rows = remember(draft.items, draft.createdAt, payments) {
+                if (payments.isNotEmpty()) draft.receiptRows(payments) else draft.items.map {
                     // 识别结果只有日期，补入生成该份草稿时的本地时分秒。
                     val stamp = it.date.ledgerSeconds(ZoneId.systemDefault(), draft.createdAt)
                     ReceiptRow(money(it.cents), it.currency, it.kind, stamp?.ledgerTime() ?: it.date, it.category,
@@ -430,3 +430,11 @@ private fun LifePlanPreview(): Unit {
         }
     }
 }
+
+/** 每笔本机识别结果只与同额的模型建议匹配一次，不把第一行的商户或时间套到其余交易。 */
+internal fun LifeDraft.receiptRows(payments: List<ScannedPayment>): List<ReceiptRow> =
+    payments.matchSuggestions(items) { it.cents }.map { (row, hint) ->
+        ReceiptRow(money(row.cents), hint?.currency?.ifBlank { "CNY" } ?: "CNY", row.kind(hint?.kind),
+            row.occurred(createdAt).ledgerTime(), row.category.ifBlank { hint?.category.orEmpty().ifBlank { "其他" } },
+            row.merchant.ifBlank { listOfNotNull(hint?.title, hint?.body).filter(String::isNotBlank).joinToString(" · ") })
+    }

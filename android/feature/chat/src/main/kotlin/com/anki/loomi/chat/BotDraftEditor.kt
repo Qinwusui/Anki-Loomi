@@ -14,6 +14,7 @@ import com.anki.loomi.model.*
 @Composable
 internal fun DraftEditor(source: BotDraft, accounts: List<BotAccount>, send: (BotEvent) -> Unit): Unit {
     var draft by remember(source) { mutableStateOf(source) }
+    var skip by remember(source) { mutableStateOf(emptySet<Int>()) }
     val entries = draft.entries
     val options = draft.options
     val accountIds = remember(accounts) { accounts.map { it.id }.toSet() }
@@ -29,6 +30,10 @@ internal fun DraftEditor(source: BotDraft, accounts: List<BotAccount>, send: (Bo
                     }
                     val item = values[i]
                     Heading("第 ${i + 1} 笔 · 账户")
+                    if (entries.size > 1) Action(if (i in skip) "恢复这笔" else "跳过这笔", "bot.skip.$i") {
+                        skip = if (i in skip) skip - i else skip + i
+                    }
+                    if (i in skip) return@key
                     Actions {
                         accounts.forEach { account ->
                             val active = account.id == entry.accountId
@@ -84,7 +89,8 @@ internal fun DraftEditor(source: BotDraft, accounts: List<BotAccount>, send: (Bo
             if (options.size < 8) Action("添加选项", "bot.add") { draft = draft.copy(options = options + "") }
         }
     }
-    Action("更新草稿", "bot.update", draft.validForConfirm(accountIds)) { send(BotEvent.Update(draft)) }
+    val selected = remember(draft, skip) { draft.copy(entries = entries.filterIndexed { i, _ -> i !in skip }) }
+    Action("更新草稿", "bot.update", selected.validForConfirm(accountIds)) { send(BotEvent.Update(selected)) }
 }
 
 private data class EditRow(val amount: String, val day: String)

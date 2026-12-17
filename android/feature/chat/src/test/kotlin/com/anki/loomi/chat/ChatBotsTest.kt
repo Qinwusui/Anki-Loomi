@@ -76,7 +76,7 @@ class ChatBotsTest {
                 if (edit != null) edits++
                 listOf(BotTrait("a", member.uid, "我的"), BotTrait("b", "other", "伴侣"))
             },
-            { emptyList() }, { "sanitized" }, { text = it }, { if (it == text) text = "" }
+            { emptyList() }, { ReceiptScan("sanitized", emptyList()) }, { emptyList() }, { text = it }, { if (it == text) text = "" }
         )
         init { bots.bind("session", member) }
     }
@@ -188,5 +188,44 @@ class ChatBotsTest {
         assertEquals(expected.toEpochSecond(), stamp)
         assertNull(99L.withBotDate("2026-12-17 24:00:00"))
         assertNull(99L.withBotDate("2026-12-17 20:38:60"))
+    }
+
+    /** 两张重叠票据不能被 AI 合并，也不能未经二次确认就写入。 */
+    @Test fun duplicateScanNeedsExplicitConfirmation(): Unit = runTest {
+        val f = Fixture(this)
+        val row = ScannedPayment(1350, "支出", merchant = "大米先生")
+        val batch = ledger.withPayments(listOf(row, row), accounts, 1797000000)
+        assertEquals(listOf("大米先生", "大米先生"), batch.entries.map { it.note })
+        f.result = BotResult(BotStatus.Draft, accounts, batch)
+        f.bots.intercept(question)
+        testScheduler.advanceUntilIdle()
+        f.bots.event(BotEvent.Write(BotAction.Confirm))
+        testScheduler.advanceUntilIdle()
+        assertEquals(setOf(0, 1), f.state.bot.duplicates)
+        assertEquals(1, f.sent.size)
+        f.bots.event(BotEvent.Write(BotAction.Confirm))
+        testScheduler.advanceUntilIdle()
+        assertEquals(BotAction.Confirm, f.sent.last().action)
+    }
+
+    /** 最多 4 页、12 笔，拒绝超限后仍保留先前成功的页。 */
+    @Test fun chatBatchIsAllOrNothing(): Unit {
+        val page = ReceiptScan("safe", List(3) { ScannedPayment(1500, "支出") })
+        val kept = List(3) { page }.appendScans(listOf(page), 12)
+        assertEquals(4, kept.size)
+        assertThrows(RequestFailure::class.java) { kept.appendScans(listOf(page), 12) }
+        assertThrows(RequestFailure::class.java) {
+            kept.take(3).appendScans(listOf(page.copy(payments = page.payments + page.payments)), 12)
+        }
+        assertEquals(12, kept.flatMap { it.payments }.size)
+    }
+
+    /** 同额不同方向不算重复，历史同日支出需要提示。 */
+    @Test fun historyChecksAccountAndDirection(): Unit {
+        val first = ledger.entries.single()
+        val history = listOf(Transaction(accountId = first.accountId, txType = first.type, amountCents = first.amountCents,
+            occurredAt = first.occurredAt))
+        val draft = ledger.copy(entries = listOf(first, first.copy(type = "income"), first.copy(accountId = "other")))
+        assertEquals(setOf(0), draft.duplicatePayments(history))
     }
 }

@@ -381,4 +381,60 @@ class LifeModelTest {
         assertEquals(listOf("qa", "qb"), acknowledged)
         observer.cancel()
     }
+
+    /** 两次添加、超限失败、移除、再次选择和会话关闭均不能打乱已选页。 */
+    @Test fun receiptBatchPreservesPagesAndRejectsOverflow(): Unit = runTest(main) {
+        val vm = LifeModel { _, _ -> available }
+        vm.accept(LifeIntent.Open("s", "receipt"))
+        runCurrent()
+        val payment = ScannedPayment(1800, "支出", merchant = "大米先生")
+        fun add(name: String, n: Int) {
+            vm.accept(LifeIntent.Scan { listOf(ReceiptScan(name, List(n) { payment })) })
+            runCurrent()
+        }
+        add("a", 10)
+        add("b", 10)
+        add("c", 1)
+        assertTrue(vm.state.value.error.contains("分批"))
+        assertEquals(listOf("a", "b"), vm.state.value.form.images)
+        vm.accept(LifeIntent.Remove(0))
+        add("c", 1)
+        assertEquals(listOf("b", "c"), vm.state.value.form.images)
+        assertEquals(11, vm.state.value.scans.sumOf { it.payments.size })
+        vm.accept(LifeIntent.Close)
+        assertTrue(vm.state.value.scans.isEmpty())
+    }
+
+    /** 仅发送重绘摘要，异步返回的同号草稿才使用本地商户。 */
+    @Test fun reviewedReceiptKeepsBothPayments(): Unit = runTest(main) {
+        val panel = available.copy(features = listOf(LifeFeature("receipt", enabled = true)))
+        val draft = LifeDraft("draft", "receipt", owner = true, createdAt = 1797000000,
+            items = listOf(LifeItem(cents = 1800, category = "餐饮")))
+        val done = AiTask("scan", "receipt", parts = listOf(AiPart(AiScope.Life, AiStatus.Done, resultId = draft.id)))
+        val vm = LifeModel { _, request ->
+            when (request?.action) {
+                "preview" -> {
+                    assertEquals(listOf("clean"), request.images)
+                    assertTrue(request.text.isEmpty())
+                    panel.copy(preview = "摘要", token = "token", requestId = "scan")
+                }
+                "confirm" -> panel.copy(tasks = listOf(done), drafts = listOf(draft))
+                else -> panel
+            }
+        }
+        vm.accept(LifeIntent.Open("s", "receipt"))
+        runCurrent()
+        val payment = ScannedPayment(1800, "支出", merchant = "大米先生")
+        vm.accept(LifeIntent.Scan { listOf(ReceiptScan("clean", listOf(payment, payment.copy(merchant = "书店")))) })
+        runCurrent()
+        vm.accept(LifeIntent.Preview)
+        runCurrent()
+        vm.accept(LifeIntent.ImageStatus("token", 0, true))
+        vm.accept(LifeIntent.Confirm)
+        runCurrent()
+        val state = vm.state.value
+        val rows = draft.receiptRows(state.reviewScans.getValue(draft.id))
+        assertEquals(listOf("大米先生", "书店"), rows.map { it.note })
+        assertTrue(state.scans.isEmpty())
+    }
 }

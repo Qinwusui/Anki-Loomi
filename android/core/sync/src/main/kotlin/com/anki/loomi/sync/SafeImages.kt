@@ -1,5 +1,8 @@
 package com.anki.loomi.sync
 
+import android.content.Context
+import android.net.Uri
+import com.anki.loomi.model.ReceiptScan
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -41,17 +44,53 @@ import kotlinx.coroutines.withTimeoutOrNull
 object SafeImages {
     private val scans = Semaphore(1)
 
-    /** 票据一律保留空白底板和白名单字段，遗漏识别的文字、人脸及二维码均不可能随图外发。 */
-    suspend fun receipt(open: () -> InputStream): String = scan(open) { _, input ->
-        val fields = ImagePolicy.receiptFields(recognize(input).text)
-        if (fields.isEmpty()) throw RequestFailure(400, "未能安全识别票据金额，请手动填写")
-        val page = createBitmap(760, 80 + fields.size * 70)
+    /** 仅删除本应用创建的扫描缓存，绝不删除相册或文档选择器返回的文件。 */
+    suspend fun readReceipt(context: Context, uri: Uri): ReceiptScan = try {
+        scanReceipt { requireNotNull(context.contentResolver.openInputStream(uri)) }
+    } finally {
+        if (uri.authority == context.packageName + ".fileprovider" &&
+            uri.pathSegments.size == 2 && uri.pathSegments.first() == "capture" &&
+            uri.lastPathSegment?.matches(Regex("scan_[0-9]+[.]jpg")) == true
+        ) context.contentResolver.delete(uri, null, null)
+    }
+
+    /** 保留既有仅取脱敏摘要的调用约定。 */
+    suspend fun receipt(open: () -> InputStream): String = scanReceipt(open).summary
+
+    /** ML Kit 会把商户、金额拆成左右两列，按垂直位置对齐后再判定收支。 */
+    private fun receiptText(result: Text): String {
+        val parts = result.textBlocks.flatMap { it.lines }
+        if (parts.any { it.boundingBox == null }) return result.text
+        val rows = mutableListOf<MutableList<Text.Line>>()
+        for (line in parts.sortedBy { it.boundingBox!!.centerY() }) {
+            val box = line.boundingBox!!
+            val row = rows.lastOrNull()
+            val ref = row?.firstOrNull()?.boundingBox
+            if (ref != null && box.centerY() - ref.centerY() <= minOf(ref.height(), box.height()) / 2) {
+                row.add(line)
+            } else rows.add(mutableListOf(line))
+        }
+        return rows.joinToString("\n") { group ->
+            group.sortedBy { it.boundingBox!!.left }.joinToString(" ") { it.text }
+        }
+    }
+
+    /** 每一笔单独重绘，原始文字、商户、二维码和原图都不会成为上传内容。 */
+    private suspend fun scanReceipt(open: () -> InputStream): ReceiptScan = scan(open) { _, input ->
+        val text = receiptText(recognize(input))
+        val payments = ImagePolicy.receiptPayments(text)
+        if (payments.isEmpty()) throw RequestFailure(400, "未能安全识别票据金额，请换图或手动填写")
+        if (payments.size > 20) throw RequestFailure(400, "单张超过 20 笔，请分段截图后分批识别")
+        val fields = ImagePolicy.receiptFields(text, payments)
+        // 兼容既有服务端的 760 × (80 + 70n) 票据格式，最多 1060 像素高。
+        val page = createBitmap(760, ImagePolicy.summaryHeight(fields.size))
+        val spacing = (page.height - 80f) / fields.size
         try {
             val canvas = Canvas(page)
             canvas.drawColor(Color.WHITE)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = 38f }
-            fields.forEachIndexed { index, line -> canvas.drawText(line, 32f, 72f + index * 70f, paint) }
-            encode(page)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textSize = minOf(38f, spacing * .75f) }
+            fields.forEachIndexed { index, line -> canvas.drawText(line, 32f, 72f + index * spacing, paint) }
+            ReceiptScan(encode(page), payments)
         } finally { page.recycle() }
     }
 

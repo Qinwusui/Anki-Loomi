@@ -1,6 +1,7 @@
 package com.anki.loomi
 
 import android.graphics.Bitmap
+import android.net.Uri
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
@@ -76,23 +77,42 @@ internal fun lifeJPEG(open: () -> InputStream): String {
 
 /** 系统照片选择器只读取本次所选项，拒绝把过量选择静默裁掉。 */
 @Composable
-internal fun LifePicker(count: Int, send: (LifeIntent) -> Unit, receipt: Boolean): Unit {
+internal fun LifePicker(count: Int, send: (LifeIntent) -> Unit, receipt: Boolean, busy: Boolean): Unit {
     val io = koinInject<CoroutineDispatcher>()
-    val resolver = LocalContext.current.applicationContext.contentResolver
-    val picker = rememberLauncherForActivityResult(PickMultipleVisualMedia(4)) { uris ->
-        if (uris.isNotEmpty()) send(LifeIntent.Attach {
-            if (uris.size + count > 4) throw RequestFailure(400, "最多选择 4 张图片")
+    val app = LocalContext.current.applicationContext
+    fun scan(uris: List<Uri>) {
+        send(LifeIntent.Scan {
+            if (uris.size + count > 4) throw RequestFailure(400, "每批最多 4 张，请分批识别")
             withContext(io) {
                 uris.map { uri ->
                     ensureActive()
-                    val open = { requireNotNull(resolver.openInputStream(uri)) }
-                    if (receipt) SafeImages.receipt(open) else SafeImages.album(open)
+                    SafeImages.readReceipt(app, uri)
                 }
             }
         })
     }
-    Action("添加图片 · $count / 4", "life.images", count < 4) {
-        picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
+    val picker = rememberLauncherForActivityResult(PickMultipleVisualMedia(4)) { uris ->
+        if (uris.isEmpty() || busy) return@rememberLauncherForActivityResult
+        if (receipt) scan(uris) else send(LifeIntent.Attach {
+            if (uris.size + count > 4) throw RequestFailure(400, "最多选择 4 张图片")
+            withContext(io) {
+                uris.map { uri ->
+                    ensureActive()
+                    SafeImages.album { requireNotNull(app.contentResolver.openInputStream(uri)) }
+                }
+            }
+        })
+    }
+    val canAdd = !busy && count < 4
+    val camera = rememberReceiptCamera(LocalMember.current.key) { uri ->
+        if (receipt && canAdd) scan(listOf(uri))
+        receipt && canAdd
+    }
+    Actions {
+        if (receipt) Action(if (count == 0) "拍照扫描" else "继续拍照", "life.scan", canAdd, camera)
+        Action("添加图片 · $count / 4", "life.images", canAdd) {
+            picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
+        }
     }
     Muted(if (receipt) "只上传本机识别后重绘的票据摘要，请核对金额。"
         else "在本机遮挡文字、人脸和条码。识别可能有遗漏，请在预览中核对。")

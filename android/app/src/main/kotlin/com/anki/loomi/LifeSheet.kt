@@ -209,7 +209,11 @@ private fun LifeInput(tool: LifeTool, s: LifePanel, send: (LifeIntent) -> Unit):
         }
         FluentInput(tool.hint, input.text, Modifier.testTag("life.text"), lines = 5) { send(LifeIntent.Text(it)) }
         if (input.text.length > 1800) Muted("${input.text.codePointCount(0, input.text.length)} / 2000 字")
-        if (tool == LifeTool.Receipt || tool == LifeTool.Memoir) LifePicker(s.imageCount, send, tool == LifeTool.Receipt)
+        if (tool == LifeTool.Receipt || tool == LifeTool.Memoir) LifePicker(s.imageCount, send, tool == LifeTool.Receipt, s.busy)
+        if (tool == LifeTool.Receipt) {
+            val count = remember(s.scans) { s.scans.sumOf { it.payments.size } }
+            Muted("可继续拍小票或选择账单截图 · 已识别 $count / 20 笔", Modifier.testTag("life.scan.count"))
+        }
         LifePhotos(s.photoIds, input.images) { send(LifeIntent.Remove(it)) }
     }
     if ("message" in tool.sources) Muted("仅可选择最近 100 条有效文字消息。")
@@ -336,7 +340,7 @@ private fun LifeResult(draft: LifeDraft, s: LifePanel, send: (LifeIntent) -> Uni
         GlassCard(item.title, "life.chapter.$index") { Text(item.body, fontSize = 14.sp, lineHeight = 23.sp) }
     }
     if (s.remote.testing) Muted("隔离测试中，确认入账、发布等操作仍会生效。")
-    LifeDraftActions(draft, s.session, close, s.busy, { writing = it }) { send(LifeIntent.Refresh) }
+    LifeDraftActions(draft, s.session, close, s.busy, { writing = it }, s.reviewScans[draft.id].orEmpty()) { send(LifeIntent.Refresh) }
     if (draft.feature == "review" || draft.feature == "memoir") LifeExports(draft)
     if (!draft.owner) return
     var pending by remember(draft.id) { mutableStateOf<LifeIntent?>(null) }

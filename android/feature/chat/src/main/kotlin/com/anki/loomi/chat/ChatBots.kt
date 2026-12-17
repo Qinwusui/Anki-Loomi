@@ -18,6 +18,8 @@ data class BotUi(
     val accounts: List<BotAccount> = emptyList(),
     val success: Boolean = false,
     val receiptCount: Int = 0,
+    val paymentCount: Int = 0,
+    val duplicates: Set<Int> = emptySet(),
     val scanning: Boolean = false,
     val loading: Boolean = false,
     val traits: List<BotTrait> = emptyList(),
@@ -63,15 +65,18 @@ internal class ChatBots(
     private val submit: suspend (String, BotRequest?) -> BotResult,
     private val profiles: suspend (String, TraitEdit?) -> List<BotTrait>,
     private val weekly: suspend (String) -> List<BotReport>,
-    private val receipt: suspend (Uri) -> String,
+    private val receipt: suspend (Uri) -> ReceiptScan,
+    private val history: suspend () -> List<Transaction>,
     private val setText: (String) -> Unit,
     private val clearSent: (String) -> Unit,
 ) {
     private val ui: BotUi get() = state().bot
     private val attempt = BotAttempt()
+    // 仅相同请求重试可跳过重复提示，防止已成功但响应丢失时误判自身。
+    private var checked: BotRequest? = null
     private var session: String? = null
     private var valid = member.writable
-    private var images = emptyList<String>()
+    private var images = emptyList<ReceiptScan>()
     private var inFlight: Job? = null
     private var loading: Job? = null
     private var recovery: Job? = null
@@ -83,6 +88,7 @@ internal class ChatBots(
     fun bind(sessionId: String?, current: Membership): Unit {
         val allowed = current.writable && current.key == member.key
         if (session == sessionId && allowed == valid) return
+        checked = null
         session = sessionId
         valid = allowed
         inFlight?.cancel()
@@ -103,7 +109,7 @@ internal class ChatBots(
                 val restored = submit(id, null)
                 currentCoroutineContext().ensureActive()
                 if (ui.busy == null && (force || restored.draft != null && ui.draft == null)) {
-                    change { copy(draft = restored.draft, accounts = restored.accounts, success = false) }
+                    change { copy(draft = restored.draft, accounts = restored.accounts, duplicates = emptySet(), success = false) }
                 }
             } catch (_: RequestFailure) {
                 // 旧服务端没有此入口，普通聊天不弹出错误，实际使用时再给出升级提示。
@@ -140,7 +146,7 @@ internal class ChatBots(
     private fun resetImages() {
         images = emptyList()
         scan?.cancel()
-        change { copy(receiptCount = 0, scanning = false) }
+        change { copy(receiptCount = 0, paymentCount = 0, scanning = false) }
     }
 
     fun event(event: BotEvent): Unit {
@@ -157,19 +163,24 @@ internal class ChatBots(
             }
             is BotEvent.Receipt -> {
                 if (ui.busy != null || !state().botComposerEnabled()) return
-                if (event.uris.size > 4) {
+                if (ui.scanning) return
+                if (event.uris.size + images.size > 4) {
                     emit("一次最多选择 4 张票据，请重新选择")
                     return
                 }
-                resetImages()
-                if (event.uris.isEmpty()) return
+                if (event.uris.isEmpty()) {
+                    resetImages()
+                    attempt.forget()
+                    return
+                }
                 change { copy(scanning = true) }
                 scan = launch {
                     try {
                         val filtered = event.uris.map { receipt(it) }
                         currentCoroutineContext().ensureActive()
-                        images = filtered
-                        change { copy(receiptCount = filtered.size) }
+                        images = images.appendScans(filtered, 12)
+                        attempt.forget()
+                        change { copy(receiptCount = images.size, paymentCount = images.sumOf { it.payments.size }) }
                     } finally {
                         if (currentCoroutineContext()[Job]?.isActive == true) change { copy(scanning = false) }
                     }
@@ -179,7 +190,7 @@ internal class ChatBots(
                 val current = ui.draft ?: return
                 if (ui.busy == null && !ui.success && current.id == event.draft.id &&
                     current.version == event.draft.version && current.kind == event.draft.kind
-                ) change { copy(draft = event.draft, page = null) }
+                ) change { copy(draft = event.draft, duplicates = emptySet(), page = null) }
             }
             is BotEvent.Correct -> if (!ui.loading && ui.page == BotPage.Profiles &&
                 ui.traits.any { it.id == event.id && it.owner == member.uid }
@@ -247,7 +258,7 @@ internal class ChatBots(
         }
         if (ui.success) change { copy(draft = null, success = false) }
         send(BotRequest(member.pair.id, "", BotAction.Ask, input.recipient, input.text,
-            if (input.acceptsReceipt) images else emptyList()), text)
+            if (input.acceptsReceipt) images.map { it.summary } else emptyList()), text)
         return true
     }
 
@@ -274,9 +285,21 @@ internal class ChatBots(
         change { copy(busy = request.action) }
         inFlight = launch {
             try {
+                val draft = operation.draft
+                if (operation.action == BotAction.Confirm && draft?.kind == BotKind.Ledger && operation != checked) {
+                    val duplicates = draft.duplicatePayments(history())
+                    currentCoroutineContext().ensureActive()
+                    if (duplicates.isNotEmpty() && ui.duplicates != duplicates) {
+                        change { copy(duplicates = duplicates) }
+                        return@launch
+                    }
+                    checked = operation
+                }
+                val scanned = if (operation.images.isEmpty()) emptyList() else images.flatMap { it.payments }
                 val result = submit(id, operation)
                 currentCoroutineContext().ensureActive()
                 attempt.forget()
+                checked = null
                 if (original != null) {
                     resetImages()
                     clearSent(original)
@@ -284,12 +307,12 @@ internal class ChatBots(
                 val accounts = result.accounts.ifEmpty { ui.accounts }
                 val showSuccess = result.status == BotStatus.Success && result.draft?.kind == BotKind.Ledger
                 val updated = when (result.status) {
-                    BotStatus.Draft, BotStatus.Replace -> result.draft
+                    BotStatus.Draft, BotStatus.Replace -> result.draft?.withPayments(scanned, accounts, now())
                     BotStatus.Success -> result.draft.takeIf { showSuccess }
                     BotStatus.Idle, BotStatus.Answered, BotStatus.Cancelled -> null
                 }
                 change {
-                    copy(draft = updated, accounts = accounts, success = showSuccess, correction = "",
+                    copy(draft = updated, accounts = accounts, duplicates = emptySet(), success = showSuccess, correction = "",
                         page = BotPage.Replace.takeIf { result.status == BotStatus.Replace })
                 }
                 if (result.status == BotStatus.Success && !showSuccess) emit("邀请已发送")
@@ -312,5 +335,34 @@ internal class ChatBots(
         409 -> "草稿或决定有变化，请核对最新信息"
         422 -> "请先在账本中创建可用账户"
         else -> error.reason
+    }
+}
+
+/** 以本地扫描行数为准。模型只补充分组和账户，不能合并金额相同的两笔。 */
+internal fun BotDraft.withPayments(rows: List<ScannedPayment>, accounts: List<BotAccount>, stamp: Long): BotDraft {
+    if (kind != BotKind.Ledger || rows.isEmpty()) return this
+    val merged = rows.matchSuggestions(entries) { it.amountCents }.map { (row, hint) ->
+        BotEntry(
+            accountId = hint?.accountId ?: accounts.singleOrNull()?.id.orEmpty(),
+            amountCents = row.cents, type = row.kind(hint?.type),
+            category = row.category.ifBlank { hint?.category.orEmpty().ifBlank { "其他" } },
+            note = row.merchant.ifBlank { hint?.note.orEmpty() },
+            occurredAt = row.occurred(stamp),
+        )
+    }
+    return copy(entries = merged)
+}
+
+/** 后续显式确认才允许保留重叠截图或历史同日同额交易。 */
+internal fun BotDraft.duplicatePayments(history: List<Transaction>): Set<Int> {
+    data class Match(val id: String, val type: String, val cents: Long, val day: String)
+    val posted = history.mapTo(mutableSetOf()) { Match(it.accountId, it.txType, it.amountCents, it.occurredAt.botDay()) }
+    val first = mutableMapOf<Match, Int>()
+    return buildSet {
+        entries.forEachIndexed { index, entry ->
+            val key = Match(entry.accountId, entry.type, entry.amountCents, entry.occurredAt.botDay())
+            if (key in posted) add(index)
+            first.putIfAbsent(key, index)?.let { add(it); add(index) }
+        }
     }
 }

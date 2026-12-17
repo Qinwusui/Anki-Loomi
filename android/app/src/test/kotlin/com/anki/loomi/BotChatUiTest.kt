@@ -149,4 +149,21 @@ class BotChatUiTest {
         ui.onNodeWithTag("bot.done").performClick()
         ui.runOnIdle { assertEquals(BotEvent.DismissSuccess, actions.last()) }
     }
+
+    /** 系统相机和相册同属记账指令面板，满四张不能继续添加。 */
+    @Test fun receiptCameraAppearsOnlyForLedger(): Unit {
+        val count = mutableStateOf(0)
+        ui.setContent {
+            FluentGlassTheme {
+                CompositionLocalProvider(LocalMember provides member) {
+                    ChatScreen(State(bot = BotUi(receiptCount = count.value)), draft = "/记账 ") {}
+                }
+            }
+        }
+        ui.onNodeWithTag("bot.scan").assertIsEnabled()
+        ui.onNodeWithTag("bot.receipt").assertIsEnabled()
+        ui.runOnIdle { count.value = 4 }
+        ui.onNodeWithTag("bot.scan").assertIsNotEnabled()
+        ui.onNodeWithTag("bot.receipt.clear").assertIsEnabled()
+    }
 }

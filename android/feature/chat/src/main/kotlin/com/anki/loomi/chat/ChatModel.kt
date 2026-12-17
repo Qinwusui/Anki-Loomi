@@ -615,9 +615,10 @@ class ChatViewModel(
         weekly = { session -> api.botReports(session, member.pair.id) },
         receipt = { uri ->
             withContext(io) {
-                SafeImages.receipt { requireNotNull(context.contentResolver.openInputStream(uri)) }
+                SafeImages.readReceipt(context, uri)
             }
         },
+        history = { api.transactions() },
         setText = { accept(Intent.Type(it)) },
         clearSent = { text ->
             if (_draft.value == text && state.value.botComposerEnabled()) accept(Intent.Type(""))

@@ -22,7 +22,7 @@ import com.anki.loomi.model.*
 
 /** 指令面板附着于聊天输入框。等待操作的表单不进入对方可见的消息列表。 */
 @Composable
-internal fun BotDock(ui: BotUi, text: String, member: Membership, pickReceipt: () -> Unit, send: (BotEvent) -> Unit): Unit {
+internal fun BotDock(ui: BotUi, text: String, member: Membership, pickReceipt: () -> Unit, scanPhoto: () -> Unit, send: (BotEvent) -> Unit): Unit {
     val input = remember(text) { botInput(text) }
     val mention = text.firstOrNull() == '@' || text.firstOrNull() == '＠'
     val slash = text.firstOrNull() == '/' || text.firstOrNull() == '／'
@@ -32,7 +32,7 @@ internal fun BotDock(ui: BotUi, text: String, member: Membership, pickReceipt: (
         else emptyList()
     }
     val commands = remember(slash, filter, text.length) {
-        if (slash && text.length == filter.length + 1) BotCommand.entries.filter { filter in it.label }
+        if (slash && text.length == filter.length + 1 && input?.acceptsReceipt != true) BotCommand.entries.filter { filter in it.label }
         else emptyList()
     }
     val pending = ui.draft
@@ -65,14 +65,13 @@ internal fun BotDock(ui: BotUi, text: String, member: Membership, pickReceipt: (
                 val page = input.command?.page
                 if (page != null) Muted("只打开「${page.title}」，不发送聊天消息")
                 else Muted("${input.recipient.display} · 提问和正式 AI 答复双方可见，操作草稿仅自己可见")
-                if (input.acceptsReceipt) Actions {
-                    if (ui.receiptCount > 0) {
-                        Muted("已处理 ${ui.receiptCount} 张票据")
-                        Action("移除票据", "bot.receipt.clear") { send(BotEvent.Receipt(emptyList())) }
-                    } else {
-                        Action("添加票据", "bot.receipt", onClick = pickReceipt)
-                        Muted("最多 4 张 · 本机重绘票据，原图不进聊天")
+                if (input.acceptsReceipt) {
+                    Actions {
+                        Action(if (ui.receiptCount == 0) "拍照扫描" else "继续拍照", "bot.scan", ui.receiptCount < 4, scanPhoto)
+                        Action("添加票据", "bot.receipt", ui.receiptCount < 4, pickReceipt)
+                        if (ui.receiptCount > 0) Action("清空", "bot.receipt.clear") { send(BotEvent.Receipt(emptyList())) }
                     }
+                    Muted("已选 ${ui.receiptCount}/4 张 · 识别 ${ui.paymentCount}/12 笔 · 原图不上传")
                 }
             }
         }
@@ -188,9 +187,12 @@ private fun DraftCard(draft: BotDraft, ui: BotUi, send: (BotEvent) -> Unit) {
             if (!ui.success && !complete && draft.kind == BotKind.Ledger) {
                 Muted("请点编辑，逐笔核对账户、金额和其他必填项。")
             }
+            if (ui.duplicates.isNotEmpty()) {
+                Muted("第 ${ui.duplicates.joinToString("、") { (it + 1).toString() }} 笔疑似重复，可编辑跳过，或再次确认保留。")
+            }
             if (ui.success) Action("完成", "bot.done") { send(BotEvent.DismissSuccess) }
             else Actions {
-                FluentButton("确认", ButtonStyle.Primary, Modifier.testTag("bot.confirm"), enabled = live && complete) {
+                FluentButton(if (ui.duplicates.isEmpty()) "确认" else "确认保留", ButtonStyle.Primary, Modifier.testTag("bot.confirm"), enabled = live && complete) {
                     send(BotEvent.Write(BotAction.Confirm))
                 }
                 Action("重写", "bot.rewrite", live) { send(BotEvent.Open(BotPage.Rewrite)) }
@@ -249,7 +251,7 @@ private fun ReadingPanel(ui: BotUi, member: Membership, send: (BotEvent) -> Unit
 @Preview
 @Composable
 private fun BotDockPreview() {
-    FluentGlassTheme { BotDock(BotUi(), "@", Membership(), {}) {} }
+    FluentGlassTheme { BotDock(BotUi(), "@", Membership(), {}, {}) {} }
 }
 
 @Preview

@@ -47,6 +47,10 @@ internal data class LifePanel(
     val unsupported: Boolean = false,
     val confirming: String = "",
     val reload: Boolean = false,
+    // 仅在当前会话保留未提交的商户和时间。异步生成按请求编号匹配，不能串入其他草稿。
+    val scans: List<ReceiptScan> = emptyList(),
+    val pendingScans: Map<String, List<ScannedPayment>> = emptyMap(),
+    val reviewScans: Map<String, List<ScannedPayment>> = emptyMap(),
 ) {
     val tool: LifeTool? get() = LifeTool.entries.find { it.key == form.feature }
     val option: LifeFeature? get() = remote.features.find { it.feature == form.feature }
@@ -90,6 +94,7 @@ internal sealed interface LifeIntent {
     data class Period(val value: String) : LifeIntent
     data class Source(val id: String) : LifeIntent
     data class Attach(val load: suspend () -> List<String>) : LifeIntent
+    data class Scan(val load: suspend () -> List<ReceiptScan>) : LifeIntent
     data class Remove(val index: Int) : LifeIntent
     data class View(val id: String) : LifeIntent
     data object Preview : LifeIntent
@@ -116,8 +121,9 @@ internal class LifeModel(
     private var refreshDue = false
 
     /** 编辑任一字段都移除之前的确认凭据。 */
-    private fun edit(next: LifeRequest): Unit = reduce {
+    private fun edit(next: LifeRequest, pages: List<ReceiptScan>? = null): Unit = reduce {
         copy(form = next.copy(albumImages = emptyList()), selected = "", decoded = emptySet(), error = "",
+            scans = pages ?: scans.takeIf { next.feature == "receipt" && next.images == form.images }.orEmpty(),
             remote = remote.copy(preview = "", token = "", requestId = "", message = ""))
     }
 
@@ -170,7 +176,13 @@ internal class LifeModel(
                 }
                 edit(input.copy(ids = ids))
             }
-            is LifeIntent.Attach -> if (s.tool == LifeTool.Receipt || s.tool == LifeTool.Memoir) {
+            is LifeIntent.Scan -> if (s.tool == LifeTool.Receipt) work {
+                val found = intent.load()
+                currentCoroutineContext().ensureActive()
+                val pages = s.scans.appendScans(found, 20)
+                edit(input.copy(images = pages.map { it.summary }), pages)
+            }
+            is LifeIntent.Attach -> if (s.tool == LifeTool.Memoir) {
                 work {
                     val images = intent.load()
                     currentCoroutineContext().ensureActive()
@@ -178,7 +190,8 @@ internal class LifeModel(
                     else edit(input.copy(images = input.images + images))
                 }
             }
-            is LifeIntent.Remove -> edit(input.copy(images = input.images.filterIndexed { i, _ -> i != intent.index }))
+            is LifeIntent.Remove -> edit(input.copy(images = input.images.filterIndexed { i, _ -> i != intent.index }),
+                s.scans.filterIndexed { i, _ -> i != intent.index })
             is LifeIntent.View -> {
                 edit(input)
                 reduce { copy(selected = intent.id) }
@@ -208,6 +221,8 @@ internal class LifeModel(
             if (command?.action == "confirm") {
                 val task = AiTask(remote.requestId, form.feature, parts = listOf(AiPart(AiScope.Life, AiStatus.Pending)))
                 copy(busy = true, confirming = task.requestId, error = "",
+                    pendingScans = if (scans.isEmpty()) pendingScans else
+                        pendingScans + (task.requestId to scans.flatMap { it.payments }),
                     remote = remote.copy(tasks = remote.tasks.mergeTasks(listOf(task), false), token = "", preview = ""))
             } else copy(busy = true, confirming = "", error = "")
         }
@@ -304,13 +319,25 @@ internal class LifeModel(
             else result.copy(preview = "", token = "", requestId = "")
         val history = snapshot.drafts.sortedByDescending { it.owner && it.favorite }
         val missing = result.message.isBlank() && requested.isNotEmpty() && incoming.isEmpty() && command?.action != "ack"
+        val pending = pendingScans.toMutableMap()
+        val reviews = reviewScans.toMutableMap()
+        for (task in incoming) {
+            if (task.pending) continue
+            val rows = pending[task.requestId] ?: continue
+            val receipt = history.find { it.owner && it.feature == "receipt" && it.id == task.parts.firstOrNull()?.resultId }
+            if (task.succeeded && receipt != null) reviews[receipt.id] = rows
+            if (!task.succeeded || receipt != null) pending.remove(task.requestId)
+        }
+        val reset = draft != null && command?.action == "confirm"
         return copy(remote = snapshot.copy(drafts = history, tasks = tasks), selected = shown,
+            pendingScans = pending, reviewScans = reviews.filterKeys { id -> history.any { it.id == id && !it.posted } },
+            scans = if (reset) emptyList() else scans,
             decoded = emptySet(), unsupported = false, confirming = "", reload = false,
             error = when {
                 !result.autoChat -> "当前服务暂不支持新版本的 AI 隐私保护，已暂停生成。"
                 missing -> "暂时无法确认结果，请刷新查看草稿。"
                 else -> ""
             },
-            form = if (draft != null && command?.action == "confirm") tool?.form() ?: form else form)
+            form = if (reset) tool?.form() ?: form else form)
     }
 }

@@ -234,6 +234,13 @@ fun ChatScreen(
             send(Intent.Bot(BotEvent.Receipt(uris)))
         }
     }
+    // 和相册选择器一样，系统相机返回前即使卡片暂时隐藏，也保持注册。
+    val scanPhoto = rememberReceiptCamera(member.key) { uri ->
+        val accept = member.writable && s.botComposerEnabled() && botInput(draft)?.acceptsReceipt == true &&
+            !s.bot.scanning && s.bot.busy == null && s.bot.receiptCount < 4
+        if (accept) send(Intent.Bot(BotEvent.Receipt(listOf(uri))))
+        accept
+    }
     val exposure = remember(member.key) { ExposedMessages() }
     val progressSink by rememberUpdatedState(send)
     LaunchedEffect(listState, member.key) {
@@ -539,7 +546,7 @@ fun ChatScreen(
                         }
                         if (!hidden && cycle == null && !fullEditorOpen) BotDock(
                             s.bot, if (s.botComposerEnabled()) draft else "", member,
-                            pickReceipt = { receiptPicker.launch(arrayOf("image/*")) },
+                            pickReceipt = { receiptPicker.launch(arrayOf("image/*")) }, scanPhoto = scanPhoto,
                         ) { send(Intent.Bot(it)) }
                         if (member.writable) ChatComposer(
                             draft = draft,

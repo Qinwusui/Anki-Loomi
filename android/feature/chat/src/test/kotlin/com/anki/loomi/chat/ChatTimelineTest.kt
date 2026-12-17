@@ -9,6 +9,27 @@ import java.time.ZoneOffset
 
 class ChatTimelineTest {
     private val zone = ZoneOffset.UTC
+
+    @Test fun nudgeBoundaryAndSearchUseOriginalSequences() {
+        val rows = (5L downTo 1).map { Message(id = "m$it", seq = it, senderId = "other", contentMd = NUDGE_SENTINEL) }
+        val items = buildChatItems(rows, emptyList(), "me", unreadBoundary = 3)
+        val groups = items.filterIsInstance<NudgeBannerItem>()
+        assertEquals(listOf(3, 2), groups.map { it.count })
+        assertEquals(5L, groups.first().readableSequence())
+        assertTrue(groups.first().covers(3L))
+        assertEquals("unread_3", items[1].stableKey)
+        val hits = buildChatItems(rows, emptyList(), "me", "想你", unreadBoundary = 3)
+        assertFalse(hits.any { it.stableKey.startsWith("unread_") })
+        assertEquals(5L, hits.maxOf { it.readableSequence() })
+    }
+
+    @Test fun onlyVisiblePartnerMessagesAreReadable() {
+        val base = Message(id = "p", senderId = "other", seq = 1)
+        val rows = listOf(base.copy(id = "mine", senderId = "me", seq = 4),
+            base.copy(id = "recall", recalledAt = 5, seq = 3), base.copy(id = "system", msgType = "system", seq = 2), base)
+        val items = buildChatItems(rows, emptyList(), "me")
+        assertEquals(1L, items.maxOf { it.readableSequence() })
+    }
     private val today = LocalDate.of(2026, 12, 15)
 
     @Test

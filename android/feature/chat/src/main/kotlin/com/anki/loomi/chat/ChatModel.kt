@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.Immutable
 import com.anki.loomi.model.*
+import com.anki.loomi.database.Snapshot
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.*
 import com.anki.loomi.webrtc.Calls
@@ -88,6 +89,8 @@ data class NudgeBannerItem(
     val timestamps: List<String>,
     val dateLabel: String,
     val createdAt: Long,
+    val newestSeq: Long = 0,
+    val oldestSeq: Long = newestSeq,
 ) : ChatListItem {
     override val contentType: String get() = "nudge"
 }
@@ -143,6 +146,12 @@ data class State(
     val query: String = "",
     val hasMore: Boolean = false,
     val unreadCount: Int = 0,
+    val firstUnread: Long = 0,
+    val initialUnread: Long = 0,
+    val pageReady: Boolean = false,
+    val displayedQuery: String = "",
+    val targetSeq: Long = 0,
+    val receipt: ReceiptDetail? = null,
     val isAtBottom: Boolean = true,
     val scrollToBottomTick: Int = 0,
     val pendingScrollToKey: String? = null,
@@ -228,7 +237,10 @@ sealed interface Intent {
     data object Tools : Intent
     data object Pierce : Intent
     data object Join : Intent
-    data object MarkRead : Intent
+    data class Viewed(val seq: Long) : Intent
+    data class Scrolling(val active: Boolean) : Intent
+    data class Locate(val seq: Long) : Intent
+    data class Receipt(val item: BubbleItem?) : Intent
 }
 
 private val timeFmt = DateTimeFormatter.ofPattern("HH:mm")
@@ -379,7 +391,8 @@ fun buildChatItems(
     myUid: String,
     query: String = "",
     zone: ZoneId = ZoneId.systemDefault(),
-    today: LocalDate = LocalDate.now(zone),
+    today: LocalDate = LocalDate.now(),
+    unreadBoundary: Long = 0,
 ): List<ChatListItem> {
     val persistedClientIds = HashSet<String>(rows.size * 2)
     val byId = HashMap<String, Message>(rows.size * 2)
@@ -447,10 +460,11 @@ fun buildChatItems(
             val dLabel = formatDateLabel(zdt.toLocalDate(), today)
             val mine = m.senderId == myUid
             val prev = rawNodes.lastOrNull()
-            if (prev is NudgeBannerItem && prev.mine == mine && prev.dateLabel == dLabel) {
+            if (prev is NudgeBannerItem && prev.mine == mine && prev.dateLabel == dLabel &&
+                prev.oldestSeq != unreadBoundary) {
                 rawNodes[rawNodes.lastIndex] = prev.copy(
                     count = prev.count + 1,
-                    timestamps = prev.timestamps + tText,
+                    timestamps = prev.timestamps + tText, oldestSeq = m.seq,
                 )
             } else {
                 rawNodes.add(
@@ -461,7 +475,7 @@ fun buildChatItems(
                         latestTimeText = tText,
                         timestamps = listOf(tText),
                         dateLabel = dLabel,
-                        createdAt = m.createdAt,
+                        createdAt = m.createdAt, newestSeq = m.seq,
                     )
                 )
             }
@@ -531,6 +545,9 @@ fun buildChatItems(
             kotlin.math.abs(curr.createdAt - older.createdAt) <= 180L
         ) curr.copy(compactWithPrev = true) else curr
         result.add(item)
+        if (query.isBlank() && item.covers(unreadBoundary)) {
+            result.add(DateDividerItem("unread_$unreadBoundary", "以下是新消息"))
+        }
         val currDate = dateOf(curr)
         if (older == null || dateOf(older) != currDate) {
             // 跨日保留的失败任务位于最新消息之前，同一天可能形成两个分组。
@@ -546,6 +563,7 @@ private data class ChatPage(
     val items: List<ChatListItem>,
     val hasMore: Boolean,
     val thumbnails: Set<String>,
+    val query: String,
 )
 
 /** Chat 的单向状态入口。输入框草稿与消息流解耦，避免打字时触发全列表重组。 */
@@ -568,7 +586,8 @@ class ChatViewModel(
     private val decodedCache = HashMap<Long, Pair<String, Message>>()
     private val pageLimit = MutableStateFlow(60)
     private val searchQuery = MutableStateFlow("")
-    private var maxKnownSeq: Long = -1L
+    private var locateJob: Job? = null
+    private var receiptJob: Job? = null
     private var nextInlineImgNo: Int = 1
     private val draftDirectory = File(context.filesDir, "chat-drafts/${member.key}")
     private var draftCopy: Job? = null
@@ -725,7 +744,15 @@ class ChatViewModel(
         }
 
         perform {
+            sync.reading.filter { it.owner == member.key }.collect { p ->
+                reduce { copy(unreadCount = p.count, firstUnread = p.first) }
+            }
+        }
+        perform {
             val timeline = sync.timeline()
+            val initial = sync.reading.first { it.owner == member.key }
+            if (initial.first > 0) expandTo(initial.first)
+            reduce { copy(initialUnread = initial.first) }
             val messagesFlow = pageLimit.flatMapLatest { limit -> timeline.messagesPaged(member.key, limit) }
             val pendingFlow = timeline.pending(member.key)
             val countFlow = timeline.messageCount(member.key)
@@ -743,33 +770,26 @@ class ChatViewModel(
                     }
                     val ordinary = outbox.map { Pending(codec.decodeFromString(it.payload), it.failed, it.queued / 1000L, queuedAtMs = it.queued) }
                     val pend = mergePending(member.key, ordinary, jobs)
-                    val items = buildChatItems(decoded, pend, member.uid, q, zone, today)
+                    val items = buildChatItems(decoded, pend, member.uid, q, zone, today, initial.first)
                     val thumbnails = decoded.asSequence().flatMap { it.chatAttachments() }
                         .map { it.thumbId }.filter { it.isNotBlank() }.toSet()
-                    ChatPage(decoded, items, totalCount > decoded.size, thumbnails)
+                    ChatPage(decoded, items, totalCount > decoded.size, thumbnails, q)
                 }
             }.onEach { (decoded, items, _, thumbnails) ->
                 cycles.reconcile(items)
                 thumbnailIds = thumbnails
-                val newestSeq = decoded.firstOrNull()?.seq ?: 0L
-                val prevMax = maxKnownSeq
-                if (prevMax < 0L) {
-                    maxKnownSeq = newestSeq
-                } else if (newestSeq > prevMax) {
-                    val newPartnerMsgs = decoded.count { it.seq > prevMax && it.senderId != member.uid }
-                    maxKnownSeq = newestSeq
-                    if (newPartnerMsgs > 0 && !state.value.isAtBottom) {
-                        reduce { copy(unreadCount = unreadCount + newPartnerMsgs) }
-                    } else if (newPartnerMsgs > 0 && state.value.isAtBottom) {
-                        accept(Intent.MarkRead)
-                    }
-                }
                 prefetchMedia(decoded)
-            }.combine(tasks) { page, jobs ->
-                page.items.withProgress(jobs) to page.hasMore
-            }.collect { (items, hasMore) ->
+            }.combine(tasks) { page, jobs -> page.copy(items = page.items.withProgress(jobs)) }
+                .combine(sync.reading.filter { it.owner == member.key }.map { it.partnerThrough }.distinctUntilChanged()) { page, through ->
+                    page.copy(items = page.items.map { row ->
+                        if (row is BubbleItem && row.mine && row.seq in 1..through && row.status == MsgStatus.Sent)
+                            row.copy(status = MsgStatus.Read) else row
+                    })
+                }.collect { page ->
+                val items = page.items
                 val previews = pendingPreviews(items)
-                reduce { copy(items = items, hasMore = hasMore, media = media - pendingUris + previews) }
+                reduce { copy(items = items, hasMore = page.hasMore, media = media - pendingUris + previews,
+                    pageReady = true, displayedQuery = page.query) }
                 pendingUris = previews.keys
             }
         }
@@ -950,7 +970,6 @@ class ChatViewModel(
             reduce {
                 copy(
                     media = this.media + (media.id to cached),
-                    unreadCount = 0,
                     pendingScrollToKey = key,
                     scrollToBottomTick = scrollToBottomTick + 1,
                 )
@@ -966,7 +985,6 @@ class ChatViewModel(
         transfers.enqueue(member, jobs.map { it.copy(urgent = state.value.urgent && state.value.partnerFocus != null) })
         reduce {
             copy(
-                unreadCount = 0,
                 pendingScrollToKey = jobs.last().message.clientMsgId,
                 scrollToBottomTick = scrollToBottomTick + 1,
             )
@@ -1120,7 +1138,73 @@ class ChatViewModel(
     private var handingOff = false
 
     /** 聊天窗口退出后不阻塞已经离屏的预览。 */
-    internal fun mediaWindow(active: Boolean): Unit = transfers.chatActive(active)
+    internal fun mediaWindow(active: Boolean) {
+        transfers.chatActive(active)
+        if (!active) sync.flushReading(member.key)
+    }
+
+    /** 直接扩大到包含目标的窗口，避免逐页加载时错误曝光最新消息。 */
+    private suspend fun expandTo(seq: Long) {
+        val size = sync.timeline().windowSize(member.key, seq)
+        pageLimit.update { maxOf(it, size + 12) }
+    }
+
+    private fun locate(seq: Long, id: String? = null) {
+        locateJob?.cancel()
+        reduce { copy(targetSeq = seq, searching = false, query = "", jumpToMsgKey = null) }
+        searchQuery.value = ""
+        locateJob = perform {
+            try {
+                val target = if (id == null) seq else sync.timeline().sequenceOf(member.key, id) ?: 0L
+                if (target <= 0) {
+                    emit("原消息已不可用")
+                    return@perform
+                }
+                expandTo(target)
+                val page = withTimeoutOrNull(5_000L) {
+                    state.first { s ->
+                        s.pageReady && s.displayedQuery.isEmpty() &&
+                            (s.items.any { it.covers(target) } || !s.hasMore)
+                    }
+                } ?: return@perform emit("暂时无法定位，请稍后重试")
+                val row = page.items.firstOrNull { it.covers(target) }
+                    ?: page.items.firstOrNull { it.covers(page.firstUnread) }
+                    ?: page.items.firstOrNull()
+                reduce { copy(jumpToMsgKey = row?.stableKey) }
+            } finally {
+                if (isActive) reduce { copy(targetSeq = 0L) }
+            }
+        }
+    }
+
+    /** 不把本地收到回执的时刻当作首次已读时间。只缓存按 ID 核验过的服务端值。 */
+    private fun showReceipt(item: BubbleItem?) {
+        receiptJob?.cancel()
+        val detail = item?.takeIf { it.mine && !it.recalled && it.seq > 0 &&
+            it.status in setOf(MsgStatus.Sent, MsgStatus.Read) }
+            ?.let { ReceiptDetail(it.createdAt, it.status == MsgStatus.Read) }
+        reduce { copy(receipt = detail) }
+        if (item == null || detail == null) return
+        receiptJob = perform {
+            val cache = sync.archive()
+            val key = "receipt." + item.messageId
+            val known = cache.read(member.key, key)?.toLongOrNull()
+            val confirmed = known ?: try {
+                api.history(item.seq - 1).firstOrNull { row ->
+                    row.seq == item.seq && row.id == item.messageId && row.coupleId == member.pair.id &&
+                        row.senderId == member.uid && row.recalledAt == null
+                }?.readAt
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) { null }
+            ensureActive()
+            if (confirmed != null && confirmed > 0 && sync.member.value.key == member.key) {
+                sync.verifiedPartnerRead(member.key, item.seq)
+                reduce { copy(receipt = detail.copy(read = true, time = confirmed)) }
+                if (known == null) cache.put(Snapshot(member.key, key, confirmed.toString()))
+            }
+        }
+    }
 
     /** 保留卡片之外的原草稿，拒绝待发期间混用附件或普通发送。 */
     override fun accept(intent: Intent): Unit {
@@ -1201,22 +1285,14 @@ class ChatViewModel(
             Intent.Tools -> reduce { copy(tools = !tools) }
             Intent.Pierce -> reduce { copy(urgent = !urgent) }
             Intent.LoadMore -> if (s.hasMore) pageLimit.value += 60
-            Intent.ScrollToBottom -> {
-                reduce { copy(unreadCount = 0, scrollToBottomTick = scrollToBottomTick + 1) }
-                accept(Intent.MarkRead)
-            }
-            is Intent.ViewportBottom -> {
-                if (intent.atBottom != s.isAtBottom) {
-                    reduce { copy(isAtBottom = intent.atBottom, unreadCount = if (intent.atBottom) 0 else unreadCount) }
-                } else if (intent.atBottom && s.unreadCount > 0) {
-                    reduce { copy(unreadCount = 0) }
-                }
-                if (intent.atBottom) accept(Intent.MarkRead)
-            }
-            is Intent.JumpToQuote -> {
-                val targetKey = s.items.firstOrNull { it is BubbleItem && it.messageId == intent.messageId }?.stableKey
-                if (targetKey != null) reduce { copy(jumpToMsgKey = targetKey) }
-            }
+            Intent.ScrollToBottom -> if (s.firstUnread > 0) locate(s.firstUnread)
+                else reduce { copy(scrollToBottomTick = scrollToBottomTick + 1) }
+            is Intent.ViewportBottom -> reduce { copy(isAtBottom = intent.atBottom) }
+            is Intent.JumpToQuote -> locate(-1L, intent.messageId)
+            is Intent.Locate -> locate(intent.seq)
+            is Intent.Scrolling -> sync.scrolling(member.key, intent.active)
+            is Intent.Receipt -> showReceipt(intent.item)
+            is Intent.Viewed -> if (member.writable && intent.seq > 0) sync.viewed(member.key, intent.seq)
             Intent.ToggleDefaultSpeaker -> reduce { copy(defaultSpeaker = !defaultSpeaker) }
             Intent.ToggleAudioOnlyAnswer -> reduce { copy(audioOnlyAnswer = !audioOnlyAnswer) }
             Intent.ClearHighlight -> reduce { copy(jumpToMsgKey = null) }
@@ -1309,7 +1385,6 @@ class ChatViewModel(
                         quotePost = null,
                         quoteTx = null,
                         urgent = false,
-                        unreadCount = 0,
                         pendingScrollToKey = key,
                         scrollToBottomTick = scrollToBottomTick + 1,
                         draftImages = if (isSticker) draftImages else emptyList(),
@@ -1423,8 +1498,9 @@ class ChatViewModel(
                 sync.setFocus(EntryInput(intent.title.ifBlank { "专注中" }, now() + mins * 60L))
             }
             is Intent.Search -> {
+                locateJob?.cancel()
                 searchQuery.value = if (intent.open) intent.query else ""
-                reduce { copy(searching = intent.open, query = if (intent.open) intent.query else "") }
+                reduce { copy(searching = intent.open, query = searchQuery.value, targetSeq = 0L, jumpToMsgKey = null) }
             }
             Intent.Focus -> perform {
                 sync.setFocus(if (s.mine) null else EntryInput("专注 25 分钟", now() + 1500))
@@ -1437,10 +1513,6 @@ class ChatViewModel(
             is Intent.Control -> perform {
                 reduce { copy(watch = intent.watch) }
                 api.signal("watch.sync", intent.watch)
-            }
-            Intent.MarkRead -> perform {
-                val latest = s.items.firstOrNull { it is BubbleItem && !it.mine && it.status != MsgStatus.Read && it.seq < Long.MAX_VALUE } as? BubbleItem
-                if (latest != null && member.writable && s.isAtBottom) api.read(latest.seq)
             }
         }
     }

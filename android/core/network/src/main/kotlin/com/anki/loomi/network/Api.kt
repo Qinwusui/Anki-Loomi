@@ -239,6 +239,10 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun send(value: Outgoing): Message = call("chat/messages", codec.encodeToString(value))
     suspend fun recall(id: String): Accepted = call("chat/messages/$id/recall", "{}")
     suspend fun read(seq: Long): ReadReceipt = call("chat/read", codec.encodeToString(ReadReceipt(seq)))
+
+    /** 离线阅读进度仅能由对应登录会话提交。 */
+    suspend fun readInSession(seq: Long, session: String): ReadReceipt =
+        call("chat/read", codec.encodeToString(ReadReceipt(seq)), expectedSessionId = session)
     suspend fun messageReactions(): List<MessageReaction> = call("chat/reactions")
     suspend fun toggleMessageReaction(messageId: String, emoji: String): MessageReaction =
         call("chat/messages/$messageId/reactions", codec.encodeToString(MessageReactionInput(emoji)))

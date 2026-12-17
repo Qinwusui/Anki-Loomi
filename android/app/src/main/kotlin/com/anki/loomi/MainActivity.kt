@@ -91,22 +91,32 @@ class MainActivity : ComponentActivity() {
 
     private val chatAlerts: ChatAlerts by inject()
     private var chatTarget by mutableStateOf<String?>(null)
+    private var noticeSeq by mutableLongStateOf(0L)
+    private var noticeOwner by mutableStateOf<String?>(null)
 
     /** 已运行的页面直接接收点击，新建页面则等配对恢复后再消费目标。 */
     override fun onNewIntent(intent: Intent): Unit {
         super.onNewIntent(intent)
-        intent.getStringExtra(CHAT_TARGET)?.let { chatTarget = it }
+        intent.getStringExtra(CHAT_TARGET)?.let {
+            noticeOwner = it
+            noticeSeq = intent.getLongExtra(CHAT_SEQ, 0L)
+            chatTarget = it
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle): Unit {
         super.onSaveInstanceState(outState)
         outState.putString(CHAT_TARGET, chatTarget)
+        outState.putLong(CHAT_SEQ, noticeSeq)
+        outState.putString("noticeOwner", noticeOwner)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         chatTarget = if (savedInstanceState == null) intent.getStringExtra(CHAT_TARGET)
             else savedInstanceState.getString(CHAT_TARGET)
+        noticeSeq = savedInstanceState?.getLong(CHAT_SEQ) ?: intent.getLongExtra(CHAT_SEQ, 0L)
+        noticeOwner = if (savedInstanceState == null) chatTarget else savedInstanceState.getString("noticeOwner")
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
@@ -221,7 +231,15 @@ class MainActivity : ComponentActivity() {
             }
             FluentGlassTheme(theme) {
                 var minimizedCall by rememberSaveable { mutableStateOf(false) }
+                val reading by sync.reading.collectAsStateWithLifecycle()
+                val target = if (noticeOwner == member.key && noticeSeq > 0) NoticeJump(noticeSeq) {
+                    noticeSeq = 0L
+                    noticeOwner = null
+                } else null
                 CompositionLocalProvider(
+                    LocalChatCovered provides (calling && !minimizedCall),
+                    LocalNoticeJump provides target,
+                    LocalChatUnread provides if (reading.owner == member.key) reading.count else 0,
                     LocalUpdateCard provides {
                         val progress by updates.state.collectAsStateWithLifecycle()
                         AboutUpdates(updates.running, updates.installId, updates.lastCheck, progress, updates::check)
@@ -636,7 +654,12 @@ private fun Destination(tab: Tab, active: Boolean, modifier: Modifier, click: ()
         .background(if (active) p.primary.copy(if (rail) .16f else .18f) else Color.Transparent)
         .selectable(active, role = Role.Tab, onClick = click),
         Arrangement.spacedBy(2.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
-        Icon(tab.icon, null, Modifier.size(21.dp), tint = color)
+        Box {
+            Icon(tab.icon, null, Modifier.size(21.dp), tint = color)
+            if (tab == Tab.Home && !active && LocalChatUnread.current > 0)
+                Box(Modifier.align(Alignment.TopEnd).offset(x = 4.dp).size(8.dp)
+                    .background(p.danger, CircleShape).testTag("nav.home.unread"))
+        }
         Text(tab.label, color = color, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }

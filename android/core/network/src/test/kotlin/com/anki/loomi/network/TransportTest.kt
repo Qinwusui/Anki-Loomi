@@ -12,6 +12,28 @@ import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    @Test fun cumulativeReadingOnlySendsTheSequenceInTheExpectedSession(): Unit = runTest {
+        var calls = 0
+        val engine = MockEngine { request ->
+            calls++
+            assertEquals(HttpMethod.Post, request.method)
+            assertEquals("/api/v1/chat/read", request.url.encodedPath)
+            assertEquals("""{"seq":1000}""", request.body.toByteArray().decodeToString())
+            respondOk("""{"seq":1000}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try {
+                api.readInSession(1, "other-session")
+                fail("不应跨会话提交进度")
+            } catch (error: RequestFailure) {
+                assertEquals(401, error.status)
+            }
+            assertEquals(1000L, api.readInSession(1000, "s").seq)
+            assertEquals(1, calls)
+        }
+    }
+
     /** 月存计划使用整数分，收藏状态在历史刷新时保留。 */
     @Test fun lifeMonthlyPlanAndFavorite(): Unit = runTest {
         val engine = MockEngine { request ->

@@ -17,6 +17,7 @@ import com.anki.loomi.model.Membership
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.MediaTransfers
 import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.Reading
 import com.anki.loomi.webrtc.Calls
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -84,6 +85,7 @@ class ChatInlineDraftTest {
         val sync = mock(Sync::class.java)
         `when`(sync.member).thenReturn(MutableStateFlow(member))
         `when`(sync.focus).thenReturn(MutableStateFlow(emptyList()))
+        `when`(sync.reading).thenReturn(MutableStateFlow(Reading(owner = member.key)))
         `when`(sync.refresh()).thenReturn(member)
         val timeline = mock(TimelineDao::class.java)
         `when`(sync.timeline()).thenReturn(timeline)

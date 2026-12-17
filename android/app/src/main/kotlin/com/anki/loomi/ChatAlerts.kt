@@ -22,9 +22,10 @@ import com.anki.loomi.chat.summarizeQuote
 import com.anki.loomi.model.Membership
 import com.anki.loomi.model.Message
 import kotlinx.coroutines.awaitCancellation
+import com.anki.loomi.sync.ChatNotice
 
-/** 通知只携带配对标识，点击时仍由登录和配对状态决定能否打开聊天。 */
 internal const val CHAT_TARGET = "com.anki.loomi.CHAT_TARGET"
+internal const val CHAT_SEQ = "com.anki.loomi.CHAT_SEQ"
 private const val PRIVATE_CHAT = "private-chat"
 private const val NUDGE = "partner-nudge"
 private const val CHAT_ID = 9201
@@ -36,7 +37,8 @@ internal class ChatAlerts(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val keyguard = context.getSystemService(KeyguardManager::class.java)
     private val power = context.getSystemService(PowerManager::class.java)
-    private val previews = mutableMapOf<Int, Notification>()
+    private data class Preview(val id: String, val seq: Long, val notification: Notification)
+    private val previews = mutableMapOf<Int, Preview>()
     private var visible = false
 
     init {
@@ -48,10 +50,9 @@ internal class ChatAlerts(private val context: Context) {
         manager.createNotificationChannels(listOf(chat, nudge))
     }
 
-    /** 仅在前台聊天页可见时抑制通知，返回聊天后移除已查看的提醒。 */
+    /** 页面可见不等于读到通知对应的消息，只有累计进度或撤回可以清除。 */
     fun chatVisible(active: Boolean): Unit {
         visible = active
-        if (active) clear()
     }
 
     /** 切换账号或配对时撤销先前的消息预览。 */
@@ -89,13 +90,28 @@ internal class ChatAlerts(private val context: Context) {
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val active = manager.activeNotifications.associateBy { it.id }
         previews.keys.retainAll(active.keys)
-        for ((id, notice) in previews) {
+        for ((id, preview) in previews) {
+            val notice = preview.notification
             val version = if (locked) notice.publicVersion else notice
             val alreadyRedacted = active[id]?.notification?.publicVersion == null
             if (locked == alreadyRedacted) continue
             val silent = version.clone()
             silent.flags = silent.flags or Notification.FLAG_ONLY_ALERT_ONCE
             manager.notify(id, silent)
+        }
+    }
+
+    /** 仅移除匹配当前配对与消息的通知，旧回执不能清掉后到的消息。 */
+    fun receive(member: Membership, event: ChatNotice): Unit {
+        if (event is ChatNotice.Incoming) return receive(member, event.message)
+        previews.entries.removeAll { (slot, preview) ->
+            val expired = when (event) {
+                is ChatNotice.Incoming -> false
+                is ChatNotice.Recall -> event.pair == member.pair.id && event.id == preview.id
+                is ChatNotice.Read -> event.pair == member.pair.id && preview.seq <= event.through
+            }
+            if (expired) manager.cancel(slot)
+            expired
         }
     }
 
@@ -118,6 +134,7 @@ internal class ChatAlerts(private val context: Context) {
         val open = Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(CHAT_TARGET, member.key)
+            .putExtra(CHAT_SEQ, message.seq)
         val tap = PendingIntent.getActivity(context, id, open,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val generic = "收到一条私语"
@@ -127,7 +144,7 @@ internal class ChatAlerts(private val context: Context) {
             .setSmallIcon(R.drawable.ic_island)
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setContentIntent(tap)
-            .setAutoCancel(true)
+            .setAutoCancel(false)
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText(generic)
         val redacted = builder().build()
@@ -136,7 +153,7 @@ internal class ChatAlerts(private val context: Context) {
             .setContentTitle(member.partnerName)
             .setContentText(preview)
             .build()
-        previews[id] = notice
+        previews[id] = Preview(message.id, message.seq, notice)
         manager.notify(id, if (locked) redacted else notice)
     }
 

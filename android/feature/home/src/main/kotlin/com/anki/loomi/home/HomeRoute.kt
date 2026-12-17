@@ -546,11 +546,18 @@ private fun Partner(s: State, write: Boolean, onOpenChat: () -> Unit, send: (Int
                         }
                     }
                 }
-                GlassSurface(pill = true) {
-                    FluentButton(
-                        "聊天", ButtonStyle.Tonal, Modifier.fillMaxWidth().testTag("home.chat"),
-                        icon = Icons.Rounded.ChatBubble, onClick = onOpenChat,
-                    )
+                Box {
+                    GlassSurface(pill = true) {
+                        FluentButton(
+                            "聊天", ButtonStyle.Tonal, Modifier.fillMaxWidth().testTag("home.chat"),
+                            icon = Icons.Rounded.ChatBubble, onClick = onOpenChat,
+                        )
+                    }
+                    val unread = LocalChatUnread.current
+                    if (unread > 0) Badge(Modifier.align(Alignment.TopEnd).offset(5.dp, (-5).dp)
+                        .testTag("home.chat.unread"), containerColor = LocalFluentPalette.current.danger) {
+                        Text(if (unread > 99) "99+" else unread.toString(), maxLines = 1)
+                    }
                 }
             }
         }

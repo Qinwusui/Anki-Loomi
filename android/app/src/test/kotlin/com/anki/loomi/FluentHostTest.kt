@@ -28,6 +28,8 @@ import com.anki.loomi.auth.AuthScreen
 import com.anki.loomi.auth.State as Auth
 import com.anki.loomi.auth.Intent as AuthIntent
 import com.anki.loomi.chat.ChatScreen
+import com.anki.loomi.chat.buildChatItems
+import com.anki.loomi.chat.ReceiptDetail
 import com.anki.loomi.chat.State as Chat
 import com.anki.loomi.chat.Intent as ChatIntent
 import com.anki.loomi.designsystem.*
@@ -68,6 +70,66 @@ class FluentHostTest {
                 CompositionLocalProvider(LocalMember provides member) { content() }
             }
         }
+    }
+
+    @Test fun openingUnreadHistoryDoesNotReadTheTemporaryBottom() {
+        val rows = (500L downTo 1).map { Message(id = "p$it", senderId = "partner",
+            seq = it, contentMd = "新消息 $it", createdAt = 1_800_000_000) }
+        val chat = Chat(items = buildChatItems(rows, emptyList(), "mine", unreadBoundary = 1),
+            pageReady = true, unreadCount = 500, firstUnread = 1, initialUnread = 1)
+        val seen = mutableListOf<Long>()
+        var covered by mutableStateOf(true)
+        paired {
+            CompositionLocalProvider(LocalChatCovered provides covered) {
+                ChatScreen(chat) { if (it is ChatIntent.Viewed) seen.add(it.seq) }
+            }
+        }
+        node("chat.unread.divider").assertIsDisplayed()
+        node("message.p1").assertIsDisplayed()
+        ui.runOnIdle {
+            assertTrue(seen.isEmpty())
+            covered = false
+        }
+        ui.waitForIdle()
+        assertTrue("实际曝光 $seen", seen.isNotEmpty() && seen.all { it in 1..30 })
+    }
+
+    @Test fun receiptClickDoesNotOpenBubbleMenu() {
+        val sent = Message(id = "sent", seq = 12, senderId = "mine", contentMd = "你好",
+            createdAt = 1_800_000_000, readAt = 1_800_000_001)
+        var chat by mutableStateOf(Chat(items = buildChatItems(listOf(sent), emptyList(), "mine")))
+        paired {
+            ChatScreen(chat) {
+                if (it is ChatIntent.Receipt) chat = chat.copy(receipt =
+                    it.item?.let { row -> ReceiptDetail(row.createdAt, true) })
+            }
+        }
+        node("chat.receipt.sent").performClick()
+        node("chat.receipt.detail").assertIsDisplayed()
+        ui.onNodeWithText("已读时间待同步").assertIsDisplayed()
+        node("chat.receipt.close").performClick()
+        node("chat.receipt.detail").assertDoesNotExist()
+        node("message.sent").performClick()
+        node("chat.receipt.detail").assertDoesNotExist()
+        node("quote.sent").assertIsDisplayed()
+    }
+
+    @Test fun unreadBadgeAndHomeDotShareOneCount() {
+        var count by mutableIntStateOf(103)
+        paired {
+            CompositionLocalProvider(LocalChatUnread provides count) {
+                Dashboard { tab, _, _, _, links ->
+                    if (tab == Tab.Home) HomeScreen(Home(), onOpenChat = links.openChat) {}
+                }
+            }
+        }
+        node("home.chat.unread").assertIsDisplayed()
+        ui.onNodeWithText("99+").assertIsDisplayed()
+        node("nav.home.unread").assertDoesNotExist()
+        node("nav.Plaza").performClick()
+        ui.onNodeWithTag("nav.home.unread", useUnmergedTree = true).assertIsDisplayed()
+        ui.runOnIdle { count = 0 }
+        ui.onNodeWithTag("nav.home.unread", useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test fun verificationAndReset() {

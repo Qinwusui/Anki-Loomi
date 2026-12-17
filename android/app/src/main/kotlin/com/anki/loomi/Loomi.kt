@@ -62,7 +62,7 @@ class LoomiDelegate(
         }
         // 先订阅提醒，再启动同步，避免漏掉刚连上时补回的新消息。
         scope.launch {
-            sync.incomingMessages.collect { message ->
+            sync.chatNotices.collect { message ->
                 safely { chatAlerts.receive(sync.member.value, message) }
             }
         }

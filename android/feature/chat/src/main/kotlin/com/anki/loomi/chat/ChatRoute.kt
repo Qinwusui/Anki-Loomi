@@ -122,6 +122,13 @@ fun ChatRoute(
     val state by vm.state.collectAsStateWithLifecycle()
     val draft by vm.draft.collectAsStateWithLifecycle()
     Notices(vm.effects)
+    val notice = LocalNoticeJump.current
+    LaunchedEffect(notice?.seq) {
+        if (notice != null) {
+            vm.accept(Intent.Locate(notice.seq))
+            notice.consumed()
+        }
+    }
     var resumed by remember(vm) { mutableStateOf(false) }
     LifecycleResumeEffect(vm, hideCycleCards) {
         resumed = true
@@ -219,6 +226,11 @@ fun ChatScreen(
     val tablet = LocalTablet.current
     val context = LocalContext.current
     val listState = rememberLazyListState()
+    val exposure = remember(member.key) { ExposedMessages() }
+    val progressSink by rememberUpdatedState(send)
+    LaunchedEffect(listState, member.key) {
+        snapshotFlow { listState.isScrollInProgress }.collect { progressSink(Intent.Scrolling(it)) }
+    }
     val hidden = LocalCycleHidden.current || !member.writable
     val cycles = remember(hidden, s.online, s.cycleLoading, s.cycleCards) {
         CycleHistoryUi(hidden, s.online, s.cycleLoading, s.cycleCards)
@@ -464,42 +476,51 @@ fun ChatScreen(
                                 Arrangement.spacedBy(8.dp)) { tools() }
                         }
                         Box(Modifier.weight(1f).fillMaxWidth()) {
-                            MessageTimeline(
-                                items = s.items,
-                                cycles = cycles,
-                                media = s.media,
-                                reactions = s.reactions,
-                                myUid = member.uid,
-                                partnerName = member.partnerName,
-                                hasMore = s.hasMore,
-                                isAtBottom = s.isAtBottom,
-                                scrollToBottomTick = s.scrollToBottomTick,
-                                pendingScrollToKey = s.pendingScrollToKey,
-                                jumpToMsgKey = s.jumpToMsgKey,
-                                writable = canAct,
-                                listState = listState,
-                                onViewportBottom = { send(Intent.ViewportBottom(it)) },
-                                onLoadMore = { send(Intent.LoadMore) },
-                                onQuote = { send(Intent.Quote(it)) },
-                                onRecall = { send(Intent.Recall(it)) },
-                                onReact = { mid, em -> send(Intent.ReactMessage(mid, em)) },
-                                onOpenReactPicker = { reactPickerTarget = it },
-                                onRetry = { send(Intent.Retry(it)) },
-                                onOpenMedia = { send(Intent.Open(it)) },
-                                onJumpToQuote = { send(Intent.JumpToQuote(it)) },
-                                onClearHighlight = { send(Intent.ClearHighlight) },
-                                onClearPendingScroll = { send(Intent.ClearPendingScroll) },
-                                onPreviewPhoto = { previewPhoto = it },
-                                onMediaAction = send,
-                                onDismissIme = {
-                                    focusManager.clearFocus()
-                                    keyboard?.hide()
-                                    emojiOpen = false
-                                },
-                                onOpenDailyQuestion = onOpenDailyQuestion,
-                                onOpenPlazaPost = onOpenPlazaPost,
-                                onOpenFinanceTransaction = onOpenFinanceTransaction,
-                            )
+                            CompositionLocalProvider(LocalExposure provides exposure) {
+                                MessageTimeline(
+                                    pageReady = s.pageReady,
+                                    initialUnread = s.initialUnread,
+                                    canRead = member.writable && sheet == null && !confirm && !moreOpen &&
+                                        !fullEditorOpen && previewPhoto == null && s.openedMedia == null &&
+                                        reactPickerTarget == null && selection.uris.isEmpty() &&
+                                        s.receipt == null && !LocalChatCovered.current && !requestCall &&
+                                        s.displayedQuery == s.query && s.targetSeq == 0L && LocalNoticeJump.current == null,
+                                    items = s.items,
+                                    cycles = cycles,
+                                    media = s.media,
+                                    reactions = s.reactions,
+                                    myUid = member.uid,
+                                    partnerName = member.partnerName,
+                                    hasMore = s.hasMore,
+                                    isAtBottom = s.isAtBottom,
+                                    scrollToBottomTick = s.scrollToBottomTick,
+                                    pendingScrollToKey = s.pendingScrollToKey,
+                                    jumpToMsgKey = s.jumpToMsgKey,
+                                    writable = canAct,
+                                    listState = listState,
+                                    onViewportBottom = { send(Intent.ViewportBottom(it)) },
+                                    onLoadMore = { send(Intent.LoadMore) },
+                                    onQuote = { send(Intent.Quote(it)) },
+                                    onRecall = { send(Intent.Recall(it)) },
+                                    onReact = { mid, em -> send(Intent.ReactMessage(mid, em)) },
+                                    onOpenReactPicker = { reactPickerTarget = it },
+                                    onRetry = { send(Intent.Retry(it)) },
+                                    onOpenMedia = { send(Intent.Open(it)) },
+                                    onJumpToQuote = { send(Intent.JumpToQuote(it)) },
+                                    onClearHighlight = { send(Intent.ClearHighlight) },
+                                    onClearPendingScroll = { send(Intent.ClearPendingScroll) },
+                                    onPreviewPhoto = { previewPhoto = it },
+                                    onMediaAction = send,
+                                    onDismissIme = {
+                                        focusManager.clearFocus()
+                                        keyboard?.hide()
+                                        emojiOpen = false
+                                    },
+                                    onOpenDailyQuestion = onOpenDailyQuestion,
+                                    onOpenPlazaPost = onOpenPlazaPost,
+                                    onOpenFinanceTransaction = onOpenFinanceTransaction,
+                                )
+                            }
                             ScrollToBottomFab(
                                 visible = !s.isAtBottom || s.unreadCount > 0,
                                 unreadCount = s.unreadCount,
@@ -615,6 +636,7 @@ fun ChatScreen(
             onDismiss = { selection = MediaSelection() },
         )
     }
+    s.receipt?.let { ReceiptSheet(it) { send(Intent.Receipt(null)) } }
     previewPhoto?.let { FullscreenImageDialog(it) { previewPhoto = null } }
     s.openedMedia?.let { request ->
         key(request.file) {
@@ -769,6 +791,9 @@ fun ChatScreen(
 /** 独立消息列表容器：不接触输入框草稿，具备像素级锚定、分页加载与顶部悬浮日期胶囊。 */
 @Composable
 private fun MessageTimeline(
+    pageReady: Boolean,
+    initialUnread: Long,
+    canRead: Boolean,
     items: List<ChatListItem>,
     cycles: CycleHistoryUi,
     media: Map<String, File>,
@@ -817,6 +842,22 @@ private fun MessageTimeline(
         }
     }
 
+    // 反向列表先将目标放在视口靠上位置，不让首帧的最新气泡推进阅读。
+    var positioned by remember(listState) { mutableStateOf(false) }
+    var locating by remember { mutableStateOf(false) }
+    val exposure = LocalExposure.current
+    if (exposure != null) ObserveReading(exposure, listState,
+        canRead && positioned && !locating && jumpToMsgKey == null) { onMediaAction(Intent.Viewed(it)) }
+    LaunchedEffect(pageReady, initialUnread, listState) {
+        if (!pageReady || positioned) return@LaunchedEffect
+        val index = items.indexOfFirst { it.covers(initialUnread) }
+        if (index >= 0 && jumpToMsgKey == null && pendingScrollToKey == null && scrollToBottomTick == 0) {
+            autoScroll { listState.scrollToItem(index, -(listState.layoutInfo.viewportSize.height * .65f).toInt()) }
+        }
+        withFrameNanos { }
+        positioned = true
+    }
+
     // 1. 监听是否处于列表底部（reverseLayout = true 时 index == 0 即最新底部）
     val atBottomNow by remember {
         derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= 12 }
@@ -834,7 +875,8 @@ private fun MessageTimeline(
 
     // 3. 发送消息后确保滚动到底部；其余情况在顶部插入历史消息时保持像素锚定
     var prevTopKey by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(items, pendingScrollToKey) {
+    LaunchedEffect(items.firstOrNull()?.stableKey, pendingScrollToKey, positioned) {
+        if (!positioned || jumpToMsgKey != null) return@LaunchedEffect
         val first = items.firstOrNull()
         val oldKey = prevTopKey
         val newTopKey = first?.stableKey
@@ -850,16 +892,8 @@ private fun MessageTimeline(
             return@LaunchedEffect
         }
         if (oldKey != null && newTopKey != null && oldKey != newTopKey) {
-            if (isAtBottom) {
-                scrollToLatest()
-            } else {
-                val delta = items.indexOfFirst { it.stableKey == oldKey }
-                if (delta > 0) {
-                    autoScroll {
-                        listState.scrollToItem(listState.firstVisibleItemIndex + delta, listState.firstVisibleItemScrollOffset)
-                    }
-                }
-            }
+            // 有稳定 key 的 LazyColumn 自动保留历史锚点，不再二次加上新增条数。
+            if (isAtBottom && !listState.isScrollInProgress) scrollToLatest()
         }
         prevTopKey = newTopKey
     }
@@ -871,18 +905,28 @@ private fun MessageTimeline(
         }
     }
 
-    // 5. 点击引用条平滑跳转到目标消息并高亮闪烁
+    // 5. 直接定位引用、通知或未读，避免中间画面推进累计已读。
     var highlightedKey by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(jumpToMsgKey) {
         val key = jumpToMsgKey ?: return@LaunchedEffect
         val idx = items.indexOfFirst { it.stableKey == key }
-        if (idx >= 0) {
-            autoScroll { listState.animateScrollToItem(idx) }
-            highlightedKey = key
+        locating = true
+        try {
+            if (idx >= 0) {
+                autoScroll { listState.scrollToItem(idx, -(listState.layoutInfo.viewportSize.height * .55f).toInt()) }
+                withFrameNanos { }
+                highlightedKey = key
+            }
+        } finally {
+            locating = false
+            onClearHighlight()
+        }
+    }
+    LaunchedEffect(highlightedKey) {
+        if (highlightedKey != null) {
             delay(1300)
             highlightedKey = null
         }
-        onClearHighlight()
     }
 
     // 6. 滚动时收起输入法并显示悬浮日期胶囊
@@ -925,7 +969,15 @@ private fun MessageTimeline(
                 contentType = { it.contentType },
             ) { item ->
                 when (item) {
-                    is DateDividerItem -> DateDividerRow(item.label)
+                    is DateDividerItem -> if (item.stableKey.startsWith("unread_")) {
+                        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp).testTag("chat.unread.divider"),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            val tint = LocalFluentPalette.current.primary
+                            HorizontalDivider(Modifier.weight(1f), color = tint.copy(alpha = .26f))
+                            Text(item.label, color = tint, fontSize = 12.sp)
+                            HorizontalDivider(Modifier.weight(1f), color = tint.copy(alpha = .26f))
+                        }
+                    } else DateDividerRow(item.label)
                     is NudgeBannerItem -> NudgeBannerRow(item, partnerName)
                     is BubbleItem -> ChatBubbleRow(
                         item = item,
@@ -1295,7 +1347,7 @@ private fun NudgeBannerRow(item: NudgeBannerItem, partnerName: String) {
     var expanded by remember(item.stableKey) { mutableStateOf(false) }
     val who = if (item.mine) "我" else partnerName
     Column(
-        Modifier.fillMaxWidth().padding(vertical = 6.dp).testTag("nudge.banner"),
+        Modifier.fillMaxWidth().padding(vertical = 6.dp).reportExposure(item).testTag("nudge.banner"),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -1443,7 +1495,7 @@ private fun ChatBubbleRow(
                 Column(horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
                     Box {
                         Column(
-                            Modifier.testTag("message." + (item.messageId.ifBlank { item.stableKey }))
+                            Modifier.reportExposure(item).testTag("message." + (item.messageId.ifBlank { item.stableKey }))
                                 .then(if (standaloneCard) Modifier else Modifier.clip(shape).then(fill))
                                 .combinedClickable(
                                     enabled = actionable || (item.status == MsgStatus.Failed && item.transfer == null),
@@ -1547,8 +1599,9 @@ private fun ChatBubbleRow(
 
                         // 内联右下角时间 + 状态勾（Sending / Sent / Read / Failed）
                         Row(
-                            Modifier.align(Alignment.End),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            // 极短文字也为气泡正文保留独立点击区域，防止图标的扩展触摸区抢占菜单。
+                            Modifier.align(Alignment.End).then(if (mine) Modifier.widthIn(min = 68.dp) else Modifier),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(item.timeText, color = ink.copy(.72f), fontSize = 10.5.sp)
@@ -1556,9 +1609,16 @@ private fun ChatBubbleRow(
                                 when (item.status) {
                                     MsgStatus.Sending -> Icon(Icons.Rounded.Schedule, "发送中", Modifier.size(12.dp), tint = ink.copy(.72f))
                                     MsgStatus.Failed -> Icon(Icons.Rounded.ErrorOutline, "发送失败，点击重试", Modifier.size(13.dp), tint = p.danger)
-                                    MsgStatus.Sent -> Icon(Icons.Rounded.Done, "已发送", Modifier.size(13.dp), tint = ink.copy(.82f))
-                                    MsgStatus.Read -> Icon(Icons.Rounded.DoneAll, "已读", Modifier.size(13.dp),
-                                        tint = if (item.stickerOnly || standaloneCard) p.primary else Color(0xFFA5F3FC))
+                                    MsgStatus.Sent, MsgStatus.Read -> {
+                                        val read = item.status == MsgStatus.Read
+                                        Icon(if (read) Icons.Rounded.DoneAll else Icons.Rounded.Done,
+                                            if (read) "已读" else "已发送",
+                                            Modifier.size(16.dp).then(if (item.seq <= 0 || item.recalled) Modifier else
+                                                Modifier.testTag("chat.receipt." + item.messageId)
+                                                    .clickable { onMediaAction(Intent.Receipt(item)) }),
+                                            tint = if (!read) ink.copy(.82f)
+                                                else if (item.stickerOnly || standaloneCard) p.primary else Color(0xFFA5F3FC))
+                                    }
                                 }
                             }
                         }

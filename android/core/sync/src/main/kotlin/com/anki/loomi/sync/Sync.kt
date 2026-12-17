@@ -17,9 +17,17 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.JsonObject
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import java.util.concurrent.TimeUnit
+
+/** 新消息与已读、撤回事件共用一个有序流，避免先撤销再补发通知。 */
+sealed interface ChatNotice {
+    data class Incoming(val message: Message) : ChatNotice
+    data class Recall(val pair: String, val id: String) : ChatNotice
+    data class Read(val pair: String, val through: Long) : ChatNotice
+}
 
 /** 界面和后台工作共享配对状态，账号切换会取消旧连接。 */
 class Sync(private val api: Api, private val storage: Storage, private val context: Context,
@@ -29,8 +37,9 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     private val delivered = MutableSharedFlow<Message>(extraBufferCapacity = 16)
     /** 消费实时回执和断线补拉。即使 HTTP 回包丢失也能完成对应的上传任务。 */
     val deliveredMedia: SharedFlow<Message> = delivered.asSharedFlow()
+    private val notices = MutableSharedFlow<ChatNotice>(extraBufferCapacity = 16)
+    val chatNotices: SharedFlow<ChatNotice> = notices.asSharedFlow()
     private val incoming = MutableSharedFlow<Message>(extraBufferCapacity = 16)
-    /** 仅向当前进程发送新收到的对方未读消息，不在重新订阅时回放。 */
     val incomingMessages: SharedFlow<Message> = incoming.asSharedFlow()
     private val receiveLock = Mutex()
     private val activeFocus = MutableStateFlow<List<Entry>>(emptyList())
@@ -44,6 +53,61 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     private val flushing = Mutex()
     private val historyLock = Mutex()
 
+    private val progress = MutableStateFlow(Reading())
+    val reading: StateFlow<Reading> = progress.asStateFlow()
+    @Volatile private var reader: ReadingSession? = null
+
+    /** 界面只上报已经曝光的序号，退出页面时仍由应用作用域提交。 */
+    fun viewed(owner: String, seq: Long) {
+        val active = reader ?: return
+        if (active.member.key == owner && member.value.key == owner && member.value.writable)
+            active.batch.observe(seq)
+    }
+
+    /** 用户查询历史核对成功时，同时补齐漏掉的实时回执。 */
+    fun verifiedPartnerRead(owner: String, seq: Long) {
+        reader?.takeIf { it.member.key == owner }?.batch?.confirm(seq, false)
+    }
+
+    fun scrolling(owner: String, active: Boolean) {
+        reader?.takeIf { it.member.key == owner }?.batch?.scroll(active)
+    }
+
+    fun flushReading(owner: String) {
+        scrolling(owner, false)
+        reader?.takeIf { it.member.key == owner }?.batch?.flush()
+    }
+
+    private suspend fun readings() {
+        combine(member, api.sessions) { m, login ->
+            if (login != null && login.user.id == m.uid && m.paired) m to login.sessionId else null
+        }.distinctUntilChangedBy { Triple(it?.first?.key, it?.first?.writable, it?.second) }.collectLatest { pair ->
+            progress.value = Reading()
+            if (pair == null) return@collectLatest
+            val (m, sid) = pair
+            while (currentCoroutineContext().isActive) {
+                try {
+                    val dao = timeline()
+                    val cache = archive()
+                    val session = ReadingSession(m, sid, api, dao, cache, ReadingSession.restore(m, dao, cache))
+                    reader = session
+                    session.run { state ->
+                        val old = progress.value
+                        progress.value = state
+                        if (state.through > old.through) notices.emit(ChatNotice.Read(m.pair.id, state.through))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    LoomiLogger.warn(e)
+                } finally {
+                    reader = null
+                }
+                delay(2_000)
+            }
+        }
+    }
+
     suspend fun refresh(): Membership = gate.withLock {
         val session = api.sessions.first()
         val next = if (session?.user?.hasGender != true) Membership() else Membership(session.user.id, api.couple())
@@ -56,6 +120,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
 
     /** 在应用进程作用域中启动。轮询弥补配对状态没有 WS 事件的问题。 */
     suspend fun run(): Unit = coroutineScope {
+        launch { readings() }
         launch { safely { archive().clearPresence() } }
         launch {
             latestCity.collectLatest { status ->
@@ -108,12 +173,21 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                                 }
                                 "chat.recall" -> {
                                     val ack = codec.decodeFromJsonElement<Accepted>(event.data)
-                                    if (ack.id.isNotBlank()) dao.markRecalled(identity.key, ack.id, now())
+                                    if (ack.id.isNotBlank()) receiveLock.withLock {
+                                        notices.emit(ChatNotice.Recall(identity.pair.id, ack.id))
+                                        dao.markRecalled(identity.key, ack.id, now())
+                                    }
                                     else catchUp(identity, true)
                                 }
                                 "chat.ack" -> {
-                                    val receipt = codec.decodeFromJsonElement<ReadReceipt>(event.data)
-                                    if (receipt.seq > 0) dao.markReadUpTo(identity.key, event.user_id, receipt.seq, now())
+                                    // WebSocket 发送确认也叫 chat.ack，只有纯序号事件代表阅读。
+                                    val data = event.data as? JsonObject ?: return@safely
+                                    if (data.keys != setOf("seq")) return@safely
+                                    val seq = codec.decodeFromJsonElement<ReadReceipt>(data).seq
+                                    if (seq > 0 && event.user_id in listOf(identity.uid, identity.pair.partnerId)) {
+                                        reader?.takeIf { it.member.key == identity.key }?.batch
+                                            ?.confirm(seq, event.user_id == identity.uid)
+                                    }
                                 }
                                 "chat.focus" -> activeFocus.value = codec.decodeFromJsonElement(event.data)
                                 "couple.meta" -> safely { refresh() }
@@ -174,7 +248,22 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                 dao.storedPayload(identity.key, row.seq) == null
         }
         dao.receive(identity.key, rows)
-        for (row in fresh) incoming.emit(row)
+        val batch = reader?.takeIf { it.member.key == identity.key }?.batch
+        rows.filter { it.senderId == identity.uid && it.readAt != null }.maxOfOrNull { it.seq }
+            ?.let { batch?.confirm(it, false) }
+        for (row in fresh) {
+            if (row.seq <= (batch?.current?.seen ?: 0L) || row.msgType == "system") continue
+            notices.emit(ChatNotice.Incoming(row))
+            incoming.emit(row)
+        }
+        // 补拉可能同时包含较早的已读消息和更新的未读消息。
+        val partnerRows = rows.filter { it.senderId == identity.pair.partnerId }
+        for (row in partnerRows) if (row.recalledAt != null)
+            notices.emit(ChatNotice.Recall(row.coupleId, row.id))
+        partnerRows.filter { it.readAt != null }.maxOfOrNull { it.seq }?.let {
+            batch?.confirm(it, true)
+            notices.emit(ChatNotice.Read(identity.pair.id, it))
+        }
     }
 
     suspend fun archive(): ArchiveDao = storage.open().archive()

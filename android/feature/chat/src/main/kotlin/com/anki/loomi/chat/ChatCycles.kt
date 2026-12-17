@@ -281,7 +281,7 @@ internal class ChatCycles(
         reduce {
             copy(
                 pendingCycle = null, cycleReady = false, cycleSending = false,
-                unreadCount = 0, pendingScrollToKey = id, scrollToBottomTick = scrollToBottomTick + 1,
+                pendingScrollToKey = id, scrollToBottomTick = scrollToBottomTick + 1,
             )
         }
     }

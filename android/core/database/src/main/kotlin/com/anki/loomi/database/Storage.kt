@@ -45,7 +45,25 @@ interface TimelineDao {
     fun messagesPaged(key: String, limit: Int): Flow<List<StoredMessage>>
     @Query("SELECT count(*) FROM StoredMessage WHERE owner=:key")
     fun messageCount(key: String): Flow<Int>
-    @Query("SELECT * FROM StoredMessage WHERE owner=:owner AND seq<=:seq ORDER BY seq DESC LIMIT 200")
+    /** 只投影序号，不把整段聊天正文载入内存；累计水位以下不再参与统计。 */
+    @Query("""SELECT seq FROM StoredMessage WHERE owner=:owner AND seq>:floor
+        AND json_extract(payload,'$.sender_id')=:sender
+        AND json_extract(payload,'$.read_at') IS NULL AND json_extract(payload,'$.recalled_at') IS NULL
+        AND coalesce(json_extract(payload,'$.msg_type'),'') != 'system' ORDER BY seq""")
+    fun unreadSequences(owner: String, sender: String, floor: Long): Flow<List<Long>>
+
+    @Query("""SELECT max(seq) FROM StoredMessage WHERE owner=:owner
+        AND json_extract(payload,'$.sender_id')=:sender AND json_extract(payload,'$.read_at') IS NOT NULL""")
+    suspend fun lastRead(owner: String, sender: String): Long?
+
+    @Query("SELECT count(*) FROM StoredMessage WHERE owner=:owner AND seq>=:seq")
+    suspend fun windowSize(owner: String, seq: Long): Int
+
+    @Query("SELECT seq FROM StoredMessage WHERE owner=:owner AND json_extract(payload,'$.id')=:id LIMIT 1")
+    suspend fun sequenceOf(owner: String, id: String): Long?
+
+    @Query("""SELECT * FROM StoredMessage WHERE owner=:owner AND seq<=:seq
+        AND json_extract(payload,'$.read_at') IS NULL ORDER BY seq DESC""")
     suspend fun recentUpTo(owner: String, seq: Long): List<StoredMessage>
     @Query("SELECT * FROM StoredMessage WHERE owner=:owner AND payload LIKE '%' || :token || '%' LIMIT 5")
     suspend fun findByToken(owner: String, token: String): List<StoredMessage>
@@ -86,7 +104,7 @@ interface TimelineDao {
         var seq = last(owner) ?: 0
         for (message in messages) {
             // 在线卡片的 HTTP 回执可能晚于推送、已读或撤回，不能让旧回执复活消息。
-            val previous = if (message.cycleCard == 1 || !message.attachmentsJson.isNullOrEmpty()) storedPayload(owner, message.seq)?.let {
+            val previous = if (message.seq <= seq || message.cycleCard == 1 || !message.attachmentsJson.isNullOrEmpty()) storedPayload(owner, message.seq)?.let {
                 codec.decodeFromString<Message>(it)
             } else null
             if (previous?.recalledAt == null) {

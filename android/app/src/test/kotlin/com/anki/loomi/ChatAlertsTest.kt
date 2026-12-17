@@ -26,6 +26,7 @@ import com.anki.loomi.model.User
 import com.anki.loomi.model.now
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.ChatNotice
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
@@ -56,6 +57,22 @@ class ChatAlertsTest {
     private val app = RuntimeEnvironment.getApplication()
     private val manager = app.getSystemService(NotificationManager::class.java)
     private val alerts = ChatAlerts(app)
+
+    /** 迟到的旧撤回和已读不能清除同槽位的新通知。 */
+    @Test fun recallAndReadOnlyClearMatchingNotifications(): Unit {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(app.getSystemService(KeyguardManager::class.java)).setKeyguardLocked(true)
+        alerts.receive(member, message)
+        alerts.receive(member, ChatNotice.Recall("pair", message.id))
+        assertTrue(manager.activeNotifications.isEmpty())
+        alerts.receive(member, message.copy(id = "later", seq = 3))
+        alerts.receive(member, ChatNotice.Recall("pair", message.id))
+        alerts.receive(member, ChatNotice.Recall("previous", "later"))
+        alerts.receive(member, ChatNotice.Read("pair", 2))
+        assertEquals(1, manager.activeNotifications.size)
+        alerts.receive(member, ChatNotice.Read("pair", 3))
+        assertTrue(manager.activeNotifications.isEmpty())
+    }
 
     /** 首次同步跳过旧记录，再次同步不重复提醒，乱序已落库的消息也排除。 */
     @Test fun syncAlertsOnlyForNewUnreadPartnerMessages(): Unit = runTest {
@@ -88,8 +105,8 @@ class ChatAlertsTest {
         assertEquals(listOf(fresh), received)
     }
 
-    /** 通知跳转只消费一次，保留返回原页能力，聊天可见时清除提醒。 */
-    @Test fun unlockedNotificationOpensChatAndClearsOnEntry(): Unit {
+    /** 通知跳转只消费一次，进聊天后等实际阅读再清除。 */
+    @Test fun unlockedNotificationWaitsForActualReading(): Unit {
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         shadowOf(app.getSystemService(KeyguardManager::class.java)).setKeyguardLocked(false)
         alerts.receive(member, message)
@@ -116,7 +133,9 @@ class ChatAlertsTest {
         ui.onNodeWithText("聊天").assertIsDisplayed()
         ui.runOnIdle {
             assertNull(target)
-            assertTrue(manager.activeNotifications.isEmpty())
+            assertEquals(message.seq, intent.getLongExtra(CHAT_SEQ, 0))
+            assertEquals(1, manager.activeNotifications.size)
+            alerts.receive(member, ChatNotice.Read("pair", message.seq))
             alerts.receive(member, message.copy(seq = 2))
             assertTrue(manager.activeNotifications.isEmpty())
         }
@@ -163,6 +182,8 @@ class ChatAlertsTest {
         alerts.chatVisible(true)
         alerts.receive(member, nudge.copy(seq = 3))
         assertTrue(shadowOf(app.getSystemService(Vibrator::class.java)).isVibrating)
+        assertEquals(2, manager.activeNotifications.size)
+        alerts.receive(member, ChatNotice.Read("pair", 2))
         assertTrue(manager.activeNotifications.isEmpty())
         alerts.chatVisible(false)
         alerts.receive(member, message.copy(seq = 4))

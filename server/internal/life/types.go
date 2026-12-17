@@ -1,9 +1,13 @@
 // Package life defines the typed, preview-first contract for the couple's AI tools.
 package life
 
-import "context"
+import (
+	"context"
 
-// Feature names double as the persistent quota keys.
+	"com.anki.loomi/server/internal/aitask"
+)
+
+// Feature names double as the persistent policy keys.
 type Feature string
 
 const (
@@ -48,6 +52,7 @@ type PhotoLoader func(context.Context, string) (string, error)
 
 // Request supplies a draft operation or a one-use generation consent.
 type Request struct {
+	RequestID    string   `json:"request_id,omitempty"`
 	Action       string   `json:"action"`
 	Feature      Feature  `json:"feature"`
 	Period       string   `json:"period"`
@@ -89,40 +94,38 @@ type Source struct {
 	Label string `json:"label"`
 }
 
-// Quota projects the effective per-user or per-pair policy.
-type Quota struct {
-	Feature   Feature `json:"feature"`
-	Label     string  `json:"label"`
-	Enabled   bool    `json:"enabled"`
-	Limit     int     `json:"limit"`
-	Window    string  `json:"window"`
-	Remaining int     `json:"remaining"`
+// FeatureState projects the effective per-user or per-pair policy.
+type FeatureState struct {
+	Feature Feature `json:"feature"`
+	Label   string  `json:"label"`
+	Enabled bool    `json:"enabled"`
 }
 
 // State never contains the other member's private drafts or future questions.
 type State struct {
-	Enabled        bool     `json:"enabled"`
-	Testing        bool     `json:"testing"`
-	Consent        bool     `json:"consent"`
-	PartnerConsent bool     `json:"partner_consent"`
-	Features       []Quota  `json:"features"`
-	Preview        string   `json:"preview,omitempty"`
-	Token          string   `json:"token,omitempty"`
-	Message        string   `json:"message,omitempty"`
-	Drafts         []Draft  `json:"drafts"`
-	Sources        []Source `json:"sources"`
+	RequestID      string         `json:"request_id,omitempty"`
+	Tasks          []aitask.Task  `json:"tasks,omitempty"`
+	Enabled        bool           `json:"enabled"`
+	Testing        bool           `json:"testing"`
+	Consent        bool           `json:"consent"`
+	PartnerConsent bool           `json:"partner_consent"`
+	Features       []FeatureState `json:"features"`
+	Preview        string         `json:"preview,omitempty"`
+	Token          string         `json:"token,omitempty"`
+	Message        string         `json:"message,omitempty"`
+	Drafts         []Draft        `json:"drafts"`
+	Sources        []Source       `json:"sources"`
 }
 
 // Policy is the administrator-editable part of a usage rule.
 type Policy struct {
 	Feature Feature `json:"feature"`
 	Enabled bool    `json:"enabled"`
-	Limit   int     `json:"limit"`
 }
 
 // Usage is aggregated without any user content.
 type Usage struct {
-	Quota
+	FeatureState
 	Used         int `json:"used"`
 	InputTokens  int `json:"input_tokens"`
 	OutputTokens int `json:"output_tokens"`

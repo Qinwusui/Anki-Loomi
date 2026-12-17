@@ -12,12 +12,13 @@ import (
 	"strings"
 	"time"
 
+	"com.anki.loomi/server/internal/aitask"
 	"com.anki.loomi/server/internal/life"
 	"com.anki.loomi/server/internal/store"
 )
 
 // A signed preview is valid once, for ten minutes, for exactly the displayed
-// material, login owner, relationship, test mode, billing key and quota window.
+// material, login owner, relationship, test mode, billing key and preview period.
 func (d *DB) lifeSignature(s lifeSession, r rule, q life.Request, in lifeInput, nonce string) (string, error) {
 	q.Action = ""
 	q.Token = ""
@@ -50,16 +51,16 @@ func (d *DB) authorizeLife(s lifeSession, r rule, q life.Request, in lifeInput) 
 func (d *DB) snapshot(ctx context.Context, t *sql.Tx, s *lifeSession, q life.Request) (lifeInput, error) {
 	var in lifeInput
 	var selected rule
-	var quota life.Quota
+	var enabled bool
 	for _, r := range rules {
-		limit, err := s.quota(ctx, t, r)
-		if err != nil {
+		item := life.FeatureState{Feature: r.key, Label: r.name}
+		if err := t.QueryRowContext(ctx, "SELECT enabled FROM life_policy WHERE feature=?", r.key).Scan(&item.Enabled); err != nil {
 			return in, err
 		}
-		s.state.Features = append(s.state.Features, limit)
+		s.state.Features = append(s.state.Features, item)
 		if r.key == q.Feature {
 			selected = r
-			quota = limit
+			enabled = item.Enabled
 		}
 	}
 	var err error
@@ -77,11 +78,8 @@ func (d *DB) snapshot(ctx context.Context, t *sql.Tx, s *lifeSession, q life.Req
 	if selected.key == "" {
 		return in, store.Bad
 	}
-	if !s.state.Enabled || !quota.Enabled {
+	if !s.state.Enabled || !enabled {
 		return in, errLifeOff
-	}
-	if quota.Remaining == 0 {
-		return in, errLifeQuota
 	}
 	in, err = s.prepareLife(ctx, t, selected, q, index)
 	if err != nil {
@@ -92,15 +90,21 @@ func (d *DB) snapshot(ctx context.Context, t *sql.Tx, s *lifeSession, q life.Req
 		return in, err
 	}
 	if q.Action == "preview" {
+		s.state.RequestID = requestID(token)
 		s.state.Token = token
 		s.state.Preview = in.text
 		return in, nil
 	}
-	return in, s.reserve(ctx, t, selected, token)
+	if err = s.reserve(ctx, t, selected, token); err != nil {
+		return in, err
+	}
+	s.state.RequestID = requestID(token)
+	x := aitask.Task{ID: s.state.RequestID, Feature: string(q.Feature), Parts: []aitask.Part{{Scope: "life", Status: aitask.Pending}}}
+	return in, d.createTask(ctx, t, s.owner(), x)
 }
 
 // Life supports local operations without a live model. Only a successful
-// confirmation reserves a call. There are no implicit retries.
+// confirmation reserves a call. A definitive transient failure may be retried once.
 func (d *DB) Life(ctx context.Context, uid, key string, q life.Request, model life.Generator, photo life.PhotoLoader) (life.State, error) {
 	var s lifeSession
 	var in lifeInput
@@ -111,7 +115,7 @@ func (d *DB) Life(ctx context.Context, uid, key string, q life.Request, model li
 			return err
 		}
 		switch q.Action {
-		case "", "preview", "confirm":
+		case "", "preview", "confirm", "status", "cancel", "ack":
 		case "save", "favorite", "consent", "delete", "share":
 			if err = d.changeLife(ctx, t, s, q); err != nil {
 				return err
@@ -124,10 +128,16 @@ func (d *DB) Life(ctx context.Context, uid, key string, q life.Request, model li
 			return store.Bad
 		}
 		in, err = d.snapshot(ctx, t, &s, q)
+		if err == nil && q.Action != "confirm" {
+			s.state.Tasks, err = d.taskAction(ctx, t, s.owner(), q.Action, q.RequestID)
+			if q.Action == "cancel" && len(s.state.Tasks) == 0 {
+				s.state.Message = "已记录取消请求"
+			}
+		}
 		return err
 	})
 	if err != nil {
-		for _, known := range []error{errLifeBusy, errLifeQuota, errLifeOff, errLifeConsent, errLifePreview, errLifeSource} {
+		for _, known := range []error{errTaskCancelled, errLifeBusy, errLifeOff, errLifeConsent, errLifePreview, errLifeSource} {
 			if errors.Is(err, known) && s.state.Sources != nil {
 				s.state.Message = known.Error()
 				return s.state, nil
@@ -138,8 +148,70 @@ func (d *DB) Life(ctx context.Context, uid, key string, q life.Request, model li
 	if q.Action != "confirm" {
 		return s.state, nil
 	}
-	output, callErr := in.generate(ctx, q, model, photo)
-	return d.finishLife(ctx, s, q, in, output, callErr)
+	work, stop := d.runContext(ctx, s.state.RequestID)
+	defer stop()
+	check := func(retry bool) error {
+		return d.tx(work, func(t *sql.Tx) error {
+			if _, err := d.pendingTask(work, t, s.owner(), s.state.RequestID, 0); err != nil {
+				return err
+			}
+			if !retry {
+				return nil
+			}
+			current, err := d.openLife(work, t, uid, key)
+			if err != nil {
+				return err
+			}
+			// Recompute the signed preview to catch changes in consent, sources and mode.
+
+			var selected rule
+			for _, r := range rules {
+				if r.key == q.Feature {
+					selected = r
+					break
+				}
+			}
+			var enabled bool
+			if err = t.QueryRowContext(work, "SELECT enabled FROM life_policy WHERE feature=?", q.Feature).Scan(&enabled); err != nil {
+				return err
+			}
+			if !current.state.Enabled || !enabled {
+				return errLifeOff
+			}
+			index, err := current.index(work, t)
+			if err != nil {
+				return err
+			}
+			fresh, err := current.prepareLife(work, t, selected, q, index)
+			if err != nil {
+				return err
+			}
+			_, err = d.authorizeLife(current, selected, q, fresh)
+			return err
+		})
+	}
+	var output life.Output
+	callErr := check(false)
+	if callErr == nil {
+		output, callErr = in.generate(work, q, model, photo)
+	}
+	if errors.Is(callErr, aitask.ErrRetry) {
+		// Preserve the first failure's original cooldown even if cancelled while waiting.
+		settle, release := context.WithTimeout(context.WithoutCancel(work), 5*time.Second)
+		err := d.tx(settle, func(t *sql.Tx) error {
+			return change(settle, t, "UPDATE life_calls SET status='retrying',created=? WHERE token=? AND status='pending'", d.now().Unix(), q.Token)
+		})
+		release()
+		if err != nil {
+			return life.State{}, err
+		}
+		if callErr = d.waitRetry(work); callErr == nil {
+			if callErr = check(true); callErr == nil {
+				output, callErr = in.generate(work, q, model, photo)
+			}
+		}
+	}
+	return d.finishLife(work, s, q, in, output, callErr)
 }
 
 // generate loads immutable album files outside the SQL transaction.
@@ -171,12 +243,32 @@ func (d *DB) finishLife(parent context.Context, s lifeSession, q life.Request, i
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 	defer cancel()
 	var discarded bool
-	err := d.tx(ctx, func(t *sql.Tx) error {
+	var resultID string
+	err := d.tx(ctx, func(t *sql.Tx) (err error) {
+		task, e := d.pendingTask(ctx, t, s.owner(), s.state.RequestID, 0)
+		if errors.Is(e, context.Canceled) {
+			return exec(ctx, t, "UPDATE life_calls SET status=CASE WHEN status='retrying' THEN 'failed' ELSE 'cancelled' END WHERE token=?", q.Token)
+		}
+		if e != nil {
+			return e
+		}
+		// Publish task status and draft together, or neither.
+		defer func() {
+			if err != nil {
+				return
+			}
+			task.Parts[0].Status = outcome(callErr)
+			if discarded {
+				task.Parts[0].Status = aitask.Cancelled
+			}
+			task.Parts[0].ResultID = resultID
+			err = d.saveTask(ctx, t, task)
+		}()
 		status := "done"
 		if callErr != nil {
 			status = "failed"
 		}
-		if err := change(ctx, t, `UPDATE life_calls SET status=?,input_tokens=?,output_tokens=? WHERE token=? AND status='pending'`, status, out.InputTokens, out.OutputTokens, q.Token); err != nil {
+		if err := change(ctx, t, `UPDATE life_calls SET status=?,input_tokens=?,output_tokens=?,created=? WHERE token=? AND status IN ('pending','retrying')`, status, out.InputTokens, out.OutputTokens, d.now().Unix(), q.Token); err != nil {
 			return err
 		}
 		if callErr != nil {
@@ -202,6 +294,7 @@ func (d *DB) finishLife(parent context.Context, s lifeSession, q life.Request, i
 			out.Items = []life.Item{}
 		}
 		x := life.Draft{ID: id(), Output: out, CreatedAt: current.now.Unix(), Feature: q.Feature, Period: q.Period, Photos: in.photos}
+		resultID = x.ID
 		sealed, e := d.sealLife(s.cid, x)
 		if e != nil {
 			return e
@@ -211,17 +304,20 @@ func (d *DB) finishLife(parent context.Context, s lifeSession, q life.Request, i
 	if err != nil {
 		return life.State{}, err
 	}
-	if parent.Err() != nil {
-		return life.State{}, parent.Err()
-	}
-	state, err := d.Life(parent, s.uid, s.key, life.Request{}, nil, nil)
+
+	state, err := d.Life(ctx, s.uid, s.key, life.Request{Action: "status", RequestID: s.state.RequestID}, nil, nil)
+	state.RequestID = s.state.RequestID
 	switch {
 	case discarded:
 		state.Message = "权限发生变化，结果未保存，请刷新"
+	case errors.Is(callErr, context.Canceled):
+		state.Message = "已取消"
+	case outcome(callErr) == aitask.Unknown:
+		state.Message = "结果暂不确定，请查看历史记录"
 	case errors.Is(callErr, errLifeSource):
 		state.Message = "照片暂不可用，请重新选择"
 	case callErr != nil:
-		state.Message = "生成失败，本次未扣次数，请稍后重新预览"
+		state.Message = "生成失败，请稍后重新预览"
 	}
 	return state, err
 }

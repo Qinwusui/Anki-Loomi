@@ -3,6 +3,7 @@ package com.anki.loomi
 import com.anki.loomi.model.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -15,7 +16,7 @@ class LifeModelTest {
     private val available = LifeState(
         enabled = true,
         features = listOf("review", "chat", "date", "reflect", "memoir").map {
-            LifeQuota(it, enabled = true, limit = 1, remaining = 1)
+            LifeFeature(it, enabled = true)
         },
     )
 
@@ -25,7 +26,7 @@ class LifeModelTest {
         var sent = 0
         val vm = LifeModel { _, request ->
             when (request?.action) {
-                "preview" -> available.copy(preview = "摘要", token = "active")
+                "preview" -> available.copy(preview = "摘要", token = "active", requestId = "images")
                 "confirm" -> { sent++; available }
                 else -> available
             }
@@ -95,8 +96,9 @@ class LifeModelTest {
         val vm = LifeModel { _, request ->
             if (request != null) requests.add(request)
             when (request?.action) {
-                "preview" -> available.copy(preview = "摘要", token = "one-use")
-                "confirm" -> available.copy(drafts = listOf(draft))
+                "preview" -> available.copy(requestId = "id", preview = "摘要", token = "one-use")
+                "confirm" -> available.copy(drafts = listOf(draft), tasks = listOf(
+                    AiTask("id", "date", parts = listOf(AiPart(AiScope.Life, AiStatus.Done, resultId = draft.id)))))
                 else -> available
             }
         }
@@ -213,5 +215,143 @@ class LifeModelTest {
         runCurrent()
         assertTrue(vm.state.value.draft?.favorite == true)
         assertEquals("mine", vm.state.value.remote.drafts.first().id)
+    }
+
+    /** 离线确认只提交一次，重连后按编号查询；相同功能的旧草稿不能误选。 */
+    @Test fun reconnectPollsWithoutReplayingAndAcknowledgesExactDraft(): Unit = runTest(main) {
+        val online = MutableStateFlow(false)
+        val commands = mutableListOf<LifeRequest>()
+        val old = LifeDraft("old", "date", owner = true)
+        val result = old.copy(id = "new")
+        val task = AiTask("q", "date", parts = listOf(AiPart(AiScope.Life, AiStatus.Done, resultId = result.id)))
+        val vm = LifeModel(online) { _, cmd ->
+            if (cmd != null) commands.add(cmd)
+            when (cmd?.action) {
+                null -> available
+                "preview" -> available.copy(requestId = "q", token = "secret", preview = "预览")
+                "confirm" -> throw RequestFailure(504, "响应超时")
+                "status" -> available.copy(tasks = listOf(task), drafts = listOf(old, result))
+                "ack" -> available
+                else -> error("不应调用该操作")
+            }
+        }
+        val observer = vm.watch()
+        vm.accept(LifeIntent.Open("s", "date"))
+        runCurrent()
+        vm.accept(LifeIntent.Preview)
+        runCurrent()
+        vm.accept(LifeIntent.Confirm)
+        runCurrent()
+        assertTrue(vm.state.value.remote.tasks.single().pending)
+        online.value = true
+        runCurrent()
+        assertEquals(result, vm.state.value.draft)
+        assertEquals(listOf("preview", "confirm", "status", "ack"), commands.map { it.action })
+        assertEquals(LifeRequest("status", requestId = "q"), commands[2])
+        assertEquals(LifeRequest("ack", requestId = "q"), commands[3])
+        assertTrue(vm.state.value.remote.tasks.isEmpty())
+        observer.cancel()
+    }
+
+    /** 主动取消与关闭页面分开，取消按钮在确认等待期间也可用。 */
+    @Test fun cancellationWhileConfirmingNeedsServerOutcome(): Unit = runTest(main) {
+        val sent = mutableListOf<LifeRequest>()
+        val task = AiTask("q", "date", parts = listOf(AiPart(AiScope.Life, AiStatus.Cancelled)))
+        val vm = LifeModel { _, cmd ->
+            if (cmd != null) sent.add(cmd)
+            when (cmd?.action) {
+                "preview" -> available.copy(requestId = "q", token = "t", preview = "预览")
+                "confirm" -> awaitCancellation()
+                "cancel" -> available.copy(tasks = listOf(task))
+                else -> available
+            }
+        }
+        vm.accept(LifeIntent.Open("s", "date"))
+        runCurrent()
+        vm.accept(LifeIntent.Preview)
+        runCurrent()
+        vm.accept(LifeIntent.Confirm)
+        runCurrent()
+        assertEquals("q", vm.state.value.confirming)
+        vm.accept(LifeIntent.CancelTask("other"))
+        vm.accept(LifeIntent.CancelTask("q"))
+        runCurrent()
+        assertEquals(LifeRequest("cancel", requestId = "q"), sent.last())
+        assertEquals(task, vm.state.value.remote.tasks.single())
+        vm.accept(LifeIntent.Acknowledge("q"))
+        runCurrent()
+        assertTrue(vm.state.value.remote.tasks.isEmpty())
+        assertEquals(LifeRequest("ack", requestId = "q"), sent.last())
+    }
+
+    /** 新实例从服务端恢复，单个状态回执保留同页的其他失败。关页后停止轮询。 */
+    @Test fun reopeningPollsWithBackoffAndPreservesFailures(): Unit = runTest(main) {
+        val failed = AiTask("f", "date", parts = listOf(AiPart(AiScope.Life, AiStatus.Failed)))
+        val pending = AiTask("p", "chat", parts = listOf(AiPart(AiScope.Life, AiStatus.Pending)))
+        val times = mutableListOf<Long>()
+        val vm = LifeModel { _, cmd ->
+            if (cmd == null) available.copy(tasks = listOf(failed, pending))
+            else {
+                assertEquals(LifeRequest("status", requestId = "p"), cmd)
+                times.add(currentTime)
+                available.copy(tasks = listOf(pending))
+            }
+        }
+        val observer = vm.watch()
+        val first = currentTime
+        vm.accept(LifeIntent.Open("s", ""))
+        runCurrent()
+        advanceTimeBy(7_100)
+        assertEquals(listOf(1_000L, 3_000L, 7_000L), times.map { it - first })
+        assertTrue(failed in vm.state.value.remote.tasks)
+        vm.accept(LifeIntent.Close)
+        advanceTimeBy(60_000)
+        assertEquals(3, times.size)
+        observer.cancel()
+    }
+
+    /** 明确拒绝优先展示原消息，不能继续轮询一个未创建的请求。 */
+    @Test fun confirmRejectionPreservesReason(): Unit = runTest(main) {
+        val vm = LifeModel { _, cmd ->
+            when (cmd?.action) {
+                "preview" -> available.copy(requestId = "q", token = "t", preview = "摘要")
+                "confirm" -> available.copy(message = "素材已发生变化")
+                else -> available
+            }
+        }
+        vm.accept(LifeIntent.Open("s", "date"))
+        runCurrent()
+        vm.accept(LifeIntent.Preview)
+        runCurrent()
+        vm.accept(LifeIntent.Confirm)
+        runCurrent()
+        assertTrue(vm.state.value.error.isEmpty())
+        assertEquals("素材已发生变化", vm.state.value.remote.message)
+        assertTrue(vm.state.value.remote.tasks.isEmpty())
+    }
+
+    /** 多个已完成任务中，仅对当前实际打开的草稿确认已读。 */
+    @Test fun acknowledgesOnlyVisibleRecoveredResults(): Unit = runTest(main) {
+        val acknowledged = mutableListOf<String>()
+        val drafts = listOf("a", "b").map { LifeDraft(it, "date", owner = true) }
+        val tasks = drafts.map { AiTask("q" + it.id, "date",
+            parts = listOf(AiPart(AiScope.Life, AiStatus.Done, resultId = it.id))) }
+        val vm = LifeModel { _, cmd ->
+            if (cmd != null) {
+                assertEquals("ack", cmd.action)
+                acknowledged.add(cmd.requestId)
+            }
+            available.copy(tasks = tasks, drafts = drafts)
+        }
+        val observer = vm.watch()
+        vm.accept(LifeIntent.Open("s", ""))
+        runCurrent()
+        assertEquals("a", vm.state.value.selected)
+        assertEquals(listOf("qa"), acknowledged)
+        assertEquals("qb", vm.state.value.remote.tasks.single().requestId)
+        vm.accept(LifeIntent.View("b"))
+        runCurrent()
+        assertEquals(listOf("qa", "qb"), acknowledged)
+        observer.cancel()
     }
 }

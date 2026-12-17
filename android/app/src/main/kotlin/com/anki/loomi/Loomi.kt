@@ -57,7 +57,7 @@ class LoomiDelegate(
                 single<CoroutineScope> { scope }
                 single { ChatAlerts(application) }
                 // 每个登录和配对组合使用独立的助手状态。
-                viewModel { LifeModel(get<Api>()::lifeAI) }
+                viewModel { LifeModel(get<Api>().online, get<Api>()::lifeAI) }
             })
         }
         // 先订阅提醒，再启动同步，避免漏掉刚连上时补回的新消息。

@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -61,11 +62,16 @@ var migration013 string
 //go:embed 014.sql
 var migration014 string
 
+//go:embed 015.sql
+var migration015 string
+
 type DB struct {
-	db       *sql.DB
-	now      func() time.Time
-	key      []byte
-	defaults config.Settings
+	calls     sync.Map // Active cancellation handles, keyed by request ID.
+	waitRetry func(context.Context) error
+	db        *sql.DB
+	now       func() time.Time
+	key       []byte
+	defaults  config.Settings
 }
 
 // Open applies the initial migration once, including on concurrent startup.
@@ -80,7 +86,7 @@ func Open(ctx context.Context, path string, c config.Config) (*DB, error) {
 		return nil, e
 	}
 	db.SetMaxOpenConns(1)
-	d := &DB{db, time.Now, c.Master, c.Defaults}
+	d := &DB{db: db, now: time.Now, key: c.Master, defaults: c.Defaults, waitRetry: waitRetry}
 	e = d.tx(ctx, func(t *sql.Tx) error {
 		var v int
 		if err := t.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
@@ -170,7 +176,13 @@ func Open(ctx context.Context, path string, c config.Config) (*DB, error) {
 			}
 			v = 14
 		}
-		if v != 14 {
+		if v == 14 {
+			if err := exec(ctx, t, migration015); err != nil {
+				return err
+			}
+			v = 15
+		}
+		if v != 15 {
 			return errors.New("unsupported database version")
 		}
 		return nil
@@ -180,7 +192,10 @@ func Open(ctx context.Context, path string, c config.Config) (*DB, error) {
 	}
 	return d, nil
 }
-func (d *DB) Close() error                   { return d.db.Close() }
+func (d *DB) Close() error {
+	d.calls.Range(func(_, v any) bool { v.(context.CancelFunc)(); return true })
+	return d.db.Close()
+}
 func (d *DB) Ping(ctx context.Context) error { return d.db.PingContext(ctx) }
 
 // Backup takes a consistent snapshot including committed WAL frames.
@@ -301,6 +316,14 @@ func (d *DB) Save(ctx context.Context, s config.Settings) error {
 	if e != nil {
 		return e
 	}
-	_, e = d.db.ExecContext(ctx, "INSERT OR REPLACE INTO app_settings VALUES('providers',?,?)", data, d.now().Unix())
-	return e
+	return d.tx(ctx, func(t *sql.Tx) error {
+		if err := exec(ctx, t, "INSERT OR REPLACE INTO app_settings VALUES('providers',?,?)", data, d.now().Unix()); err != nil {
+			return err
+		}
+		// Invalidate the old approval atomically, including calls waiting for their retry.
+		if s.DecisionKey != "" {
+			return exec(ctx, t, "UPDATE finance_ai_config SET enabled=0,key_hash='' WHERE id=1 AND key_hash<>?", store.FinanceAIKeyHash(s.DecisionKey))
+		}
+		return nil
+	})
 }

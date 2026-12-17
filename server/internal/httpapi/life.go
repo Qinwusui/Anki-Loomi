@@ -78,12 +78,11 @@ func (a *API) lifeAdmin(c *gin.Context) (any, error) {
 		var in struct {
 			Feature life.Feature `json:"feature"`
 			Enabled *bool        `json:"enabled"`
-			Limit   int          `json:"limit"`
 		}
-		if err := decode(c, &in); err != nil || in.Feature == "" || in.Enabled == nil || in.Limit < 1 || in.Limit > 100 {
+		if err := decode(c, &in); err != nil || in.Feature == "" || in.Enabled == nil {
 			return nil, store.Bad
 		}
-		policy = &life.Policy{Feature: in.Feature, Enabled: *in.Enabled, Limit: in.Limit}
+		policy = &life.Policy{Feature: in.Feature, Enabled: *in.Enabled}
 	}
 	ctx := c.Request.Context()
 	settings, err := a.Settings.Load(ctx)

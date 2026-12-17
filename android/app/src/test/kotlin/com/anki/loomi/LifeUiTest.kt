@@ -8,15 +8,12 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import com.anki.loomi.designsystem.Action
 import com.anki.loomi.designsystem.FluentGlassTheme
 import com.anki.loomi.designsystem.LocalLifeAI
-import com.anki.loomi.model.LifeDraft
+import com.anki.loomi.model.*
 import org.koin.compose.KoinIsolatedContext
 import org.koin.core.module.dsl.viewModel
 import org.koin.dsl.module
 import org.koin.dsl.koinApplication
 import androidx.compose.runtime.DisposableEffect
-import com.anki.loomi.model.LifeQuota
-import com.anki.loomi.model.LifeRequest
-import com.anki.loomi.model.LifeState
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.Base64
@@ -35,11 +32,11 @@ import org.robolectric.annotation.GraphicsMode
 class LifeUiTest {
     @get:Rule val ui = createComposeRule()
 
-    /** 功能页仅能请求预览，不可直接提交付费生成。 */
+    /** 功能页仅能请求预览，必须确认后才能生成。 */
     @Test fun inputCannotSkipPreview(): Unit {
         val events = mutableListOf<LifeIntent>()
         val state = LifePanel(session = "s", remote = LifeState(enabled = true,
-            features = listOf(LifeQuota("date", enabled = true, remaining = 1))),
+            features = listOf(LifeFeature("date", enabled = true))),
             form = LifeRequest("preview", "date"))
         ui.setContent {
             FluentGlassTheme {
@@ -69,15 +66,17 @@ class LifeUiTest {
     /** 总入口经过预览进入私有草稿。点击分享后仍可以取消，不会触发网络回写。 */
     @Test fun menuPreviewAndPrivateDraft(): Unit {
         val calls = mutableListOf<String>()
-        val state = LifeState(enabled = true, features = listOf(LifeQuota("date", enabled = true, remaining = 1)))
+        val state = LifeState(enabled = true, features = listOf(LifeFeature("date", enabled = true)))
         val bindings = module {
             viewModel {
                 LifeModel { _, request ->
                     calls.add(request?.action ?: "load")
                     when (request?.action) {
                         null -> state
-                        "preview" -> state.copy(token = "once", preview = "周末公园约会")
-                        "confirm" -> state.copy(drafts = listOf(LifeDraft("new", "date", title = "野餐", owner = true)))
+                        "preview" -> state.copy(requestId = "id", token = "once", preview = "周末公园约会")
+                        "confirm" -> state.copy(drafts = listOf(LifeDraft("new", "date", title = "野餐", owner = true)),
+                            tasks = listOf(AiTask("id", "date", parts = listOf(AiPart(AiScope.Life, AiStatus.Done, resultId = "new")))))
+                        "ack" -> state
                         else -> error("禁止自动分享")
                     }
                 }
@@ -108,6 +107,6 @@ class LifeUiTest {
         tap("life.cancel")
         tap("life.result.back")
         ui.onNodeWithTag("life.history.new").assertExists()
-        ui.runOnIdle { assertEquals(listOf("load", "preview", "confirm"), calls) }
+        ui.runOnIdle { assertEquals(listOf("load", "preview", "confirm", "ack"), calls) }
     }
 }

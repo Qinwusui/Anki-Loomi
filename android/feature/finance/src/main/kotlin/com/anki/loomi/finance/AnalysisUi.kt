@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.*
@@ -21,7 +22,7 @@ import java.time.Instant
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 
-/** 打开时才获取分析数据。关闭弹层同时销毁授权和私有问答。 */
+/** 打开时才获取分析数据。关闭弹层同时销毁预览和私有问答。 */
 @Composable
 internal fun AnalysisRoute(ledger: State, member: Membership, onDismiss: () -> Unit,
     onTransaction: (String) -> Unit): Unit {
@@ -31,6 +32,10 @@ internal fun AnalysisRoute(ledger: State, member: Membership, onDismiss: () -> U
     DisposableEffect(vm, member.key, ids) {
         vm.accept(AnalysisIntent.Open(member, ledger))
         onDispose { vm.accept(AnalysisIntent.Close) }
+    }
+    LifecycleStartEffect(vm, member.key, ids) {
+        val observer = vm.watch()
+        onStopOrDispose { observer.cancel() }
     }
     Notices(vm.effects)
     val current = state ?: return
@@ -57,6 +62,32 @@ internal fun AnalysisPanel(s: AnalysisState, live: List<LiveBill>?, onClose: () 
     }
     key(s.reportId, s.deletion, s.pending != null) {
         FluentSheet(title, onClose, Modifier.testTag("bill.sheet")) {
+            s.data.tasks.forEach { task ->
+                val target = task.parts.firstOrNull { part -> s.data.reports.any { it.id == part.resultId } }?.resultId
+                if (task.succeeded && target != null) {
+                    if (s.reportId != target && s.pending == null && s.deletion == null) {
+                        Action("${task.month} ${task.summary} · 查看结果", "bill.result.${task.requestId}", !s.busy) {
+                            send(AnalysisIntent.Read(target))
+                        }
+                    }
+                } else {
+                    Muted("${task.month} ${task.summary}".trim(), Modifier.testTag("bill.task.${task.requestId}"))
+                    if (task.pending) {
+                        Action("取消处理", "bill.stop.${task.requestId}", !s.busy || s.confirming == task.requestId) {
+                            send(AnalysisIntent.CancelTask(task.requestId))
+                        }
+                    } else if (!s.busy && s.pending == null && s.deletion == null) {
+                        Actions {
+                            if (s.canRetry(task) && s.retryId != task.requestId) {
+                                Action("选择未完成的账户", "bill.retry.${task.requestId}") {
+                                    send(AnalysisIntent.Retry(task.requestId))
+                                }
+                            }
+                            Action("知道了", "bill.ack.${task.requestId}") { send(AnalysisIntent.Acknowledge(task.requestId)) }
+                        }
+                    }
+                }
+            }
             if (s.notice.isNotBlank()) Text(s.notice, Modifier.testTag("bill.notice"))
             when {
                 s.busy -> Muted("正在处理，请稍候…", Modifier.testTag("bill.busy"))
@@ -68,10 +99,10 @@ internal fun AnalysisPanel(s: AnalysisState, live: List<LiveBill>?, onClose: () 
                     if (picked.isNotBlank()) Muted("选择的账户（名称仅在本机展示） $picked")
                     Muted("本次将发给 Gemini 的数据")
                     Text(s.data.preview, Modifier.testTag("bill.payload"))
-                    Muted("AI 回答仅供参考。确认仅授权本次请求。")
+                    Muted("AI 回答仅供参考。")
                     Actions {
                         Action("返回修改", "bill.cancel") { send(AnalysisIntent.Cancel) }
-                        FluentButton(if (s.pending.details) "授权本次明细并发送" else "确认发送",
+                        FluentButton(if (s.pending.details) "含明细，确认发送" else "确认发送",
                             ButtonStyle.Primary, Modifier.testTag("bill.confirm")) { send(AnalysisIntent.Confirm) }
                     }
                 }
@@ -92,18 +123,10 @@ internal fun AnalysisPanel(s: AnalysisState, live: List<LiveBill>?, onClose: () 
     }
 }
 
-/** 配额和报告可见性在点击预览前即可查看。 */
+/** 报告可见性在点击预览前即可查看。 */
 @Composable
 private fun AnalysisPicker(s: AnalysisState, send: (AnalysisIntent) -> Unit) {
     val data = s.data
-    if (data.testing) Muted("测试分析与追问不限次数，不占正式额度。")
-    else {
-        val mine = if (data.mineAvailable) "1" else "0"
-        val shared = if (data.sharedAvailable) "1" else "0"
-        Heading("本周剩余  ·  个人 $mine/1  ·  共同 $shared/1")
-        Muted("个人每人一次，共同双方共用一次。北京时间周一 00:00 恢复。")
-        if (data.resetAt > 0) Muted("下次恢复 · ${billTime.format(Instant.ofEpochSecond(data.resetAt))}")
-    }
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         IconPill(Icons.Rounded.ChevronLeft, "上月", "bill.previous") {
             send(AnalysisIntent.Month(s.month.minusMonths(1)))
@@ -119,9 +142,9 @@ private fun AnalysisPicker(s: AnalysisState, send: (AnalysisIntent) -> Unit) {
         send(AnalysisIntent.Scope(BillScope.entries[it]))
     }
     if (!data.testing) Muted(when (s.scope) {
-        BillScope.Mine -> "使用个人 1 次，报告与问答仅自己可见。"
-        BillScope.Shared -> "使用共同 1 次，双方均可查看和追问。"
-        BillScope.Combined -> "请各选至少一个账户。两类各用 1 次，个人和合计仅自己可见，共同部分双方可见。"
+        BillScope.Mine -> "报告与问答仅自己可见。"
+        BillScope.Shared -> "双方均可查看和追问。"
+        BillScope.Combined -> "请各选至少一个账户。个人和合计仅自己可见，共同部分双方可见。"
     })
     val candidates = remember(s.accounts, s.scope) { s.accounts.filter(s.scope::includes) }
     if (candidates.isEmpty()) Muted("此范围暂无可选账户")
@@ -141,7 +164,6 @@ private fun AnalysisPicker(s: AnalysisState, send: (AnalysisIntent) -> Unit) {
     data.reports.forEach { item ->
         val status = when {
             item.pendingDelete -> " · 待确认删除"
-            item.remaining == 0 -> " · 只读"
             else -> ""
         }
         val kind = if (item.shared) "共同" else "个人"
@@ -154,7 +176,7 @@ private fun AnalysisPicker(s: AnalysisState, send: (AnalysisIntent) -> Unit) {
     }
 }
 
-/** 每个问题或报告都先预览，明细授权不从历史请求中继承。 */
+/** 每个问题或报告都先预览，明细开关不从历史请求中继承。 */
 @Composable
 private fun ConsentPicker(s: AnalysisState, send: (AnalysisIntent) -> Unit) {
     val selection = when {
@@ -166,7 +188,7 @@ private fun ConsentPicker(s: AnalysisState, send: (AnalysisIntent) -> Unit) {
     Muted(if (s.details) "每部分最多 200 笔，含日期、类型、分类、币种和金额。"
         else "点上方可附所选月份明细。汇总与明细均排除账户名、备注和凭证。")
     val valid = remember(s) { s.preview() != null }
-    FluentButton("预览发送内容与用量", ButtonStyle.Primary,
+    FluentButton("预览发送内容", ButtonStyle.Primary,
         Modifier.fillMaxWidth().testTag("bill.preview"), enabled = valid) {
         send(AnalysisIntent.Preview)
     }
@@ -237,10 +259,7 @@ private fun ReportPanel(s: AnalysisState, report: BillReport, live: List<LiveBil
             send(AnalysisIntent.Delete(item.id))
         }
     }
-    if (report.remaining == 0) Muted("历史报告或追问已用完，仅可查看。")
-    else if (s.data.enabled) {
-        if (report.remaining < 0) Muted("本周测试追问不限次数")
-        else Muted("同次生成共 2 次追问，剩余 ${report.remaining} 次。共同部分由双方共用。")
+    if (s.data.enabled && s.writable) {
         if (report.shared && !s.data.testing) {
             PillBadge("问题和回答均对伴侣可见", Tone.Warning)
             Muted("个人问题请切换到个人报告再提问。")
@@ -287,15 +306,15 @@ private fun SummaryPanel(total: BillTotal, shared: Boolean, current: Boolean) {
     }
 }
 
-/** 明确区分发起申请和不可逆的最终删除，不暗示返还额度。 */
+/** 明确区分发起申请和不可逆的最终删除。 */
 @Composable
 private fun DeletePanel(s: AnalysisState, send: (AnalysisIntent) -> Unit) {
     val report = s.report ?: return
     Text(when {
-        s.deletion?.action == BillAction.DeleteQuestion -> "删除自己提出的问题和对应回答？追问次数不会返还。"
+        s.deletion?.action == BillAction.DeleteQuestion -> "删除自己提出的问题和对应回答？"
         report.pendingDelete -> "伴侣已申请删除。确认后双方将无法再查看此报告和问答。"
         report.shared && !s.data.testing -> "申请删除共同报告和问答？待伴侣确认后才会删除。"
-        else -> "删除本报告及其问答？删除后不会返还额度。"
+        else -> "删除本报告及其问答？"
     })
     Actions {
         Action("取消", "bill.cancel") { send(AnalysisIntent.Cancel) }

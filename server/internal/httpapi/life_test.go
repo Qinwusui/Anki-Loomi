@@ -38,7 +38,7 @@ func TestLifeAdmin(t *testing.T) {
 	}
 	s.request("PUT", "/admin/settings", admin, obj{"decision_key": crypto.Opaque()}, 200)
 	s.request("PUT", "/admin/finance-ai", admin, obj{"enabled": true, "paid_confirmed": true}, 200)
-	res := s.request("PUT", settings, admin, obj{"feature": "receipt", "enabled": true, "limit": 3}, 200)
+	res := s.request("PUT", settings, admin, obj{"feature": "receipt", "enabled": true}, 200)
 	if res["enabled"] != true {
 		t.Fatal("paid project not applied")
 	}
@@ -46,7 +46,7 @@ func TestLifeAdmin(t *testing.T) {
 	for _, f := range res["features"].([]any) {
 		rule := f.(map[string]any)
 		if rule["feature"] == "receipt" {
-			receipt = rule["limit"] == float64(3) && rule["enabled"] == true && rule["used"] == float64(0)
+			receipt = rule["limit"] == nil && rule["enabled"] == true && rule["used"] == float64(0)
 		}
 	}
 	if !receipt {

@@ -17,7 +17,7 @@ func TestAnalysisPreview(t *testing.T) {
 	a, b := token(s.login("a")), token(s.login("b"))
 	s.pair(a, b)
 	s.request("GET", path, "", nil, 401)
-	if got := s.request("GET", path, a, nil, 200); got["enabled"] != false || got["mine_available"] != true {
+	if got := s.request("GET", path, a, nil, 200); got["enabled"] != false || got["mine_available"] != nil || got["shared_available"] != nil || got["reset_at"] != nil {
 		t.Fatal("default state")
 	}
 	s.request("PUT", "/admin/settings", admin, obj{"decision_key": crypto.Opaque()}, 200)
@@ -27,7 +27,7 @@ func TestAnalysisPreview(t *testing.T) {
 	q := obj{"action": "preview", "accounts": []any{account["id"]}, "month": time.Now().In(analysis.Beijing).Format("2006-01"), "details": true}
 	s.request("POST", path, b, q, 403)
 	view := s.request("POST", path, a, q, 200)
-	if text, ok := view["preview"].(string); !ok || strings.Contains(text, "private-") || !strings.Contains(text, "1.32") || view["token"] == nil {
+	if text, ok := view["preview"].(string); !ok || strings.Contains(text, "private-") || !strings.Contains(text, "1.32") || view["token"] == nil || view["request_id"] == nil || strings.Contains(text, "额度") {
 		t.Fatal("preview fields")
 	}
 	q["testing"] = true

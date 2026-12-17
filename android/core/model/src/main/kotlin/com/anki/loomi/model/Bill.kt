@@ -4,10 +4,13 @@ import androidx.compose.runtime.Immutable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-/** 预览无扣次。确认必须带回原请求和一次性令牌。 */
+/** 确认必须带回原请求和一次性令牌。 */
 @Serializable
 enum class BillAction {
     @SerialName("preview") Preview,
+    @SerialName("status") Status,
+    @SerialName("cancel") Cancel,
+    @SerialName("ack") Ack,
     @SerialName("confirm") Confirm,
     @SerialName("delete") Delete,
     @SerialName("delete_question") DeleteQuestion,
@@ -25,16 +28,17 @@ data class BillRequest(
     val question: String = "",
     @SerialName("question_id") val questionId: String = "",
     val combined: Boolean = false,
+    @SerialName("request_id") val requestId: String = "",
+    @SerialName("retry_id") val retryId: String = "",
 )
 
-/** 服务端授权的报告列表和本周额度。重置时间以 Unix 秒计。 */
+/** 当前可见的报告列表与请求进度。 */
 @Serializable @Immutable
 data class BillSnapshot(
     val enabled: Boolean = false,
     val testing: Boolean = false,
-    @SerialName("mine_available") val mineAvailable: Boolean = false,
-    @SerialName("shared_available") val sharedAvailable: Boolean = false,
-    @SerialName("reset_at") val resetAt: Long = 0,
+    @SerialName("request_id") val requestId: String = "",
+    val tasks: List<AiTask> = emptyList(),
     val message: String = "",
     val token: String = "",
     val preview: String = "",
@@ -53,8 +57,6 @@ data class BillReport(
     val accounts: List<String> = emptyList(),
     val answer: String = "",
     val totals: List<BillTotal> = emptyList(),
-    /** 追问余额，零表示只读，负数仅适用于测试。 */
-    val remaining: Int = 0,
     @SerialName("pending_delete") val pendingDelete: Boolean = false,
     @SerialName("requested_by_me") val requestedByMe: Boolean = false,
     val questions: List<BillQuestion> = emptyList(),

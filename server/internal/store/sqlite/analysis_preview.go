@@ -22,10 +22,10 @@ import (
 
 // A work item sends exactly one independent model request. Combined follow-ups stay private.
 type reviewJob struct {
-	question                string
-	report                  review
-	data                    []insights.Summary
-	prompt, slot, signature string
+	question     string
+	report       review
+	data         []insights.Summary
+	prompt, slot string
 }
 
 // accountSets checks every ID, including accounts without any transactions.
@@ -97,6 +97,9 @@ func summary(ctx context.Context, t *sql.Tx, s reviewSession, r review, at time.
 // prepareJobs separates personal and shared data before computing any model input.
 func (d *DB) prepareJobs(ctx context.Context, t *sql.Tx, s reviewSession, q analysis.Request, at time.Time) ([]reviewJob, error) {
 	if q.ReportID != "" {
+		if q.RetryID != "" {
+			return nil, errChanged
+		}
 		return d.followup(ctx, t, s, q)
 	}
 	if q.Question != "" || q.Combined {
@@ -111,9 +114,6 @@ func (d *DB) prepareJobs(ctx context.Context, t *sql.Tx, s reviewSession, q anal
 		if len(accounts) == 0 {
 			continue
 		}
-		if i == 0 && !s.state.MineAvailable || i == 1 && !s.state.SharedAvailable {
-			return nil, errExhausted
-		}
 		r := review{owner: s.uid, created: at.Unix(), shared: i == 1, data: storedReview{Month: q.Month, Accounts: accounts}}
 		data, e := summary(ctx, t, s, r, at, q.Details)
 		if e != nil {
@@ -122,8 +122,17 @@ func (d *DB) prepareJobs(ctx context.Context, t *sql.Tx, s reviewSession, q anal
 		r.data.Summary = data
 		r.data.Summary.Details = nil
 		r.data.FromDetails = q.Details
-		digest := sha256.Sum256([]byte(q.Month + "|" + strings.Join(accounts, ",")))
-		jobs = append(jobs, reviewJob{report: r, slot: s.scopeKey(r.shared), data: []insights.Summary{data}, signature: hex.EncodeToString(digest[:])})
+		jobs = append(jobs, reviewJob{report: r, slot: s.scopeKey(r.shared), data: []insights.Summary{data}})
+	}
+	if q.RetryID != "" {
+		if len(jobs) != 1 {
+			return nil, errChanged
+		}
+		group, e := d.retryGroup(ctx, t, s, q.RetryID, jobs[0].report)
+		if e != nil {
+			return nil, e
+		}
+		jobs[0].report.group = group
 	}
 	return jobs, nil
 }
@@ -142,9 +151,6 @@ func (d *DB) followup(ctx context.Context, t *sql.Tx, s reviewSession, q analysi
 		return nil, store.Forbidden
 	}
 	r := rows[index]
-	if r.view(s).Remaining == 0 {
-		return nil, errExhausted
-	}
 	scopes := []review{r}
 	if q.Combined {
 		if r.shared {
@@ -195,7 +201,7 @@ func (d *DB) followup(ctx context.Context, t *sql.Tx, s reviewSession, q analysi
 func previewText(s reviewSession, jobs []reviewJob) string {
 	var text strings.Builder
 	if s.state.Testing {
-		text.WriteString("测试模式 · 仅自己可见，不占正式额度\n")
+		text.WriteString("测试模式 · 仅自己可见\n")
 	}
 	for _, job := range jobs {
 		scope := "我的账户 · 仅自己可见"
@@ -209,13 +215,6 @@ func previewText(s reviewSession, jobs []reviewJob) string {
 			scope = "合并追问 · 仅自己可见"
 		}
 		text.WriteString(scope + "\n")
-		if !s.state.Testing {
-			if job.prompt != "" {
-				text.WriteString("消耗本报告 1 次追问\n")
-			} else {
-				text.WriteString("使用此类账户本周唯一一次分析额度\n")
-			}
-		}
 		for _, item := range job.data {
 			text.WriteString(item.Preview() + "\n")
 		}

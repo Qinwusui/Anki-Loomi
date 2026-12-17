@@ -33,7 +33,7 @@ func openReviews(ctx context.Context, t *sql.Tx, uid, keyHash string, now time.T
 		return s, store.Forbidden
 	}
 	s.cid = pair.ID
-	s.state.ResetAt = s.week + 7*86400
+
 	err = t.QueryRowContext(ctx, `SELECT enabled AND key_hash<>'' AND key_hash=?,
  EXISTS(SELECT 1 FROM finance_ai_test WHERE user_id=?)
  FROM finance_ai_config WHERE id=1`, keyHash, uid).Scan(&s.state.Enabled, &s.state.Testing)
@@ -49,7 +49,7 @@ func (s reviewSession) scopeKey(shared bool) string {
 	if s.state.Testing {
 		key = "test:" + s.uid + ":" + key
 	}
-	return fmt.Sprintf("%d:%s", s.week, key)
+	return key
 }
 
 // storedReview stays encrypted; details are only materialized for a single provider request.
@@ -66,15 +66,15 @@ type storedQuestion struct{ ID, Author, Question, Answer string }
 // review joins clear access metadata to one authorized, decrypted scope.
 type review struct {
 	id, group, owner, pending string
-	week, created             int64
-	asked                     int
-	shared                    bool
-	data                      storedReview
+	created                   int64
+
+	shared bool
+	data   storedReview
 }
 
 // reviews applies visibility filters in SQL before decrypting any payload.
 func (d *DB) reviews(ctx context.Context, t *sql.Tx, s reviewSession, only string) (out []review, err error) {
-	rows, err := t.QueryContext(ctx, `SELECT r.id,g.id,g.owner,r.pending,g.week,r.created,g.asked,r.shared,r.payload
+	rows, err := t.QueryContext(ctx, `SELECT r.id,g.id,g.owner,r.pending,r.created,r.shared,r.payload
  FROM finance_ai_groups g JOIN finance_ai_reports r ON g.id=r.group_id
  WHERE g.couple=? AND g.testing=? AND (g.owner=? OR (g.testing=0 AND r.shared=1)) AND (?='' OR r.id=?)
  ORDER BY r.created DESC,r.rowid DESC`, s.cid, s.state.Testing, s.uid, only, only)
@@ -85,7 +85,7 @@ func (d *DB) reviews(ctx context.Context, t *sql.Tx, s reviewSession, only strin
 	for rows.Next() {
 		var r review
 		var cipher []byte
-		if err = rows.Scan(&r.id, &r.group, &r.owner, &r.pending, &r.week, &r.created, &r.asked, &r.shared, &cipher); err != nil {
+		if err = rows.Scan(&r.id, &r.group, &r.owner, &r.pending, &r.created, &r.shared, &cipher); err != nil {
 			return nil, err
 		}
 		data, e := crypto.Open(d.key, "finance:"+s.cid+":"+r.id, cipher)
@@ -119,18 +119,11 @@ func (d *DB) saveReview(ctx context.Context, t *sql.Tx, s reviewSession, r revie
 	return change(ctx, t, "UPDATE finance_ai_reports SET payload=? WHERE id=?", cipher, r.id)
 }
 
-// view projects deletion rights and remaining questions without disclosing private text.
+// view projects deletion rights without disclosing private text.
 func (r review) view(s reviewSession) analysis.Report {
-	n := 2 - r.asked
-	if s.state.Testing {
-		n = -1
-	}
-	if s.week != r.week {
-		n = 0
-	}
 	result := analysis.Report{ID: r.id, GroupID: r.group, Shared: r.shared, Owner: r.owner == s.uid,
 		Month: r.data.Month, CreatedAt: r.created, Accounts: r.data.Accounts, Answer: r.data.Answer, Totals: r.data.Summary.Totals,
-		Remaining: n, PendingDelete: r.pending != "", RequestedByMe: r.pending == s.uid, Questions: []analysis.Question{}}
+		PendingDelete: r.pending != "", RequestedByMe: r.pending == s.uid, Questions: []analysis.Question{}}
 	for _, q := range r.data.Questions {
 		result.Questions = append(result.Questions, analysis.Question{ID: q.ID, Mine: q.Author == s.uid, Question: q.Question, Answer: q.Answer})
 	}
@@ -164,15 +157,10 @@ func (d *DB) deleteReview(ctx context.Context, t *sql.Tx, s reviewSession, q ana
 	return store.Forbidden
 }
 
-// overview reads completed allowances separately from ephemeral generation locks.
+// overview projects all visible reports, including those from previous weeks.
 func (d *DB) overview(ctx context.Context, t *sql.Tx, s *reviewSession) error {
 	state := &s.state
 	state.Reports = []analysis.Report{}
-	err := t.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM finance_ai_slots WHERE slot=? AND holder='used'),
- NOT EXISTS(SELECT 1 FROM finance_ai_slots WHERE slot=? AND holder='used')`, s.scopeKey(false), s.scopeKey(true)).Scan(&state.MineAvailable, &state.SharedAvailable)
-	if err != nil {
-		return err
-	}
 	rows, err := d.reviews(ctx, t, *s, "")
 	if err != nil {
 		return err

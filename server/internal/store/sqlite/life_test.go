@@ -69,16 +69,16 @@ func TestLifeApprovalAndLimits(t *testing.T) {
 		t.Fatal("review input or output")
 	}
 	q.Action = "preview"
-	if run("b", q).Token != "" || len(run("b", life.Request{}).Drafts) != 0 {
-		t.Fatal("pair budget or draft visibility")
+	if run("b", q).Token == "" || len(run("b", life.Request{}).Drafts) != 0 {
+		t.Fatal("repeat preview or draft visibility")
 	}
 	run("a", life.Request{Action: "share", ID: s.Drafts[0].ID})
 	if len(run("b", life.Request{}).Drafts) != 1 {
 		t.Fatal("not shared")
 	}
 	run("a", life.Request{Action: "delete", ID: s.Drafts[0].ID})
-	if run("a", q).Token != "" {
-		t.Fatal("deleting restored budget")
+	if run("a", q).Token == "" {
+		t.Fatal("deleting blocked preview")
 	}
 	settings, e := d.LifeSettings(t.Context(), "paid", nil)
 	must(t, e)
@@ -195,27 +195,27 @@ func TestLifeReservationAndPolicy(t *testing.T) {
 	}
 	q.Action = "preview"
 	q.Token = ""
-	_, e := d.LifeSettings(ctx, "paid", &life.Policy{Feature: life.Date, Limit: 1, Enabled: true})
+	_, e := d.LifeSettings(ctx, "paid", &life.Policy{Feature: life.Date, Enabled: true})
 	must(t, e)
-	if run("b", q).Token != "" {
-		t.Fatal("quota changed")
+	if run("b", q).Token == "" {
+		t.Fatal("repeat blocked")
 	}
 	_, e = d.db.ExecContext(ctx, "INSERT INTO finance_ai_test VALUES('b')")
 	must(t, e)
 	q.Action = "generate"
 	for range 3 {
 		x := run("b", q)
-		if !x.Testing || x.Features[2].Remaining != -1 {
+		if !x.Testing || !x.Features[2].Enabled {
 			t.Fatal("testing restriction")
 		}
 	}
 	_, e = d.db.ExecContext(ctx, "DELETE FROM finance_ai_test")
 	must(t, e)
 	q.Action = "preview"
-	if s := run("b", q); s.Token != "" || len(s.Drafts) != 0 {
+	if s := run("b", q); s.Token == "" || len(s.Drafts) != 0 {
 		t.Fatal("testing leaked")
 	}
-	_, e = d.LifeSettings(ctx, "paid", &life.Policy{Feature: life.Date, Limit: 4, Enabled: false})
+	_, e = d.LifeSettings(ctx, "paid", &life.Policy{Feature: life.Date, Enabled: false})
 	must(t, e)
 	if run("a", q).Token != "" {
 		t.Fatal("disabled feature")
@@ -241,8 +241,8 @@ func TestLifeExpiryFailureAndRevocation(t *testing.T) {
 		t.Fatal("expired authorization")
 	}
 	q.Action = "generate"
-	if s := run("a", q); len(s.Drafts) != 0 || s.Features[8].Remaining != 2 || s.Message == "" {
-		t.Fatal("failed call cost quota")
+	if s := run("a", q); len(s.Drafts) != 0 || s.Message == "" {
+		t.Fatal("failed call saved a draft")
 	}
 	m.fail = false
 	next = next.Add(time.Minute)

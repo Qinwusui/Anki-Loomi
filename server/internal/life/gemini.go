@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"com.anki.loomi/server/internal/aitask"
 )
 
 // ErrProvider deliberately excludes transport errors, model messages and private previews.
@@ -124,7 +126,7 @@ func (g Gemini) Generate(ctx context.Context, feature Feature, preview string, i
 		if ctx.Err() != nil {
 			return Output{}, ctx.Err()
 		}
-		return Output{}, ErrProvider
+		return Output{}, errors.Join(ErrProvider, aitask.ErrUnknown)
 	}
 	out, err := readGeneration(resp, feature)
 	if ctx.Err() != nil {
@@ -137,16 +139,16 @@ func (g Gemini) Generate(ctx context.Context, feature Feature, preview string, i
 func readGeneration(resp *http.Response, feature Feature) (out Output, err error) {
 	defer func() {
 		if resp.Body.Close() != nil {
-			out, err = Output{}, ErrProvider
+			out, err = Output{}, errors.Join(ErrProvider, aitask.ErrUnknown)
 		}
 	}()
 	if resp.StatusCode != http.StatusOK {
-		return Output{}, ErrProvider
+		return Output{}, aitask.ResponseError(resp.StatusCode, ErrProvider)
 	}
 	const maxBytes = 128 << 10
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil || len(raw) > maxBytes || !utf8.Valid(raw) {
-		return Output{}, ErrProvider
+	if err != nil || len(raw) > maxBytes {
+		return Output{}, errors.Join(ErrProvider, aitask.ErrUnknown)
 	}
 	var reply struct {
 		PromptFeedback struct{ BlockReason string }
@@ -161,7 +163,14 @@ func readGeneration(resp *http.Response, feature Feature) (out Output, err error
 		}
 		UsageMetadata struct{ PromptTokenCount, CandidatesTokenCount, ThoughtsTokenCount int }
 	}
-	if json.Unmarshal(raw, &reply) != nil || reply.PromptFeedback.BlockReason != "" || len(reply.Candidates) != 1 || reply.Candidates[0].FinishReason != "STOP" {
+	if json.Unmarshal(raw, &reply) != nil || !utf8.Valid(raw) {
+		return Output{}, errors.Join(ErrProvider, aitask.ErrUnknown)
+	}
+	// A complete but empty envelope is distinct from a blocked or truncated answer.
+	if reply.PromptFeedback.BlockReason == "" && len(reply.Candidates) == 0 {
+		return Output{}, errors.Join(ErrProvider, aitask.ErrRetry)
+	}
+	if reply.PromptFeedback.BlockReason != "" || len(reply.Candidates) != 1 || reply.Candidates[0].FinishReason != "STOP" {
 		return Output{}, ErrProvider
 	}
 	var result strings.Builder
@@ -173,7 +182,7 @@ func readGeneration(resp *http.Response, feature Feature) (out Output, err error
 	out, err = parseDraft(feature, result.String())
 	usage := reply.UsageMetadata
 	if err != nil || usage.PromptTokenCount < 0 || usage.CandidatesTokenCount < 0 || usage.ThoughtsTokenCount < 0 || usage.CandidatesTokenCount > 8192 || usage.ThoughtsTokenCount > 8192 || usage.PromptTokenCount > 1<<20 {
-		return Output{}, ErrProvider
+		return Output{}, errors.Join(ErrProvider, aitask.ErrRetry)
 	}
 	out.InputTokens = usage.PromptTokenCount
 	out.OutputTokens = usage.CandidatesTokenCount + usage.ThoughtsTokenCount

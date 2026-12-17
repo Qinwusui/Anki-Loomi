@@ -10,7 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// analysisStore handles membership, consent, weekly quotas and authorized history together.
+// analysisStore handles membership, consent, task recovery and authorized history together.
 type analysisStore interface {
 	Analysis(context.Context, string, string, analysis.Request, analysis.Generator) (analysis.State, error)
 }

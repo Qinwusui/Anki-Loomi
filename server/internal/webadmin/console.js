@@ -44,7 +44,7 @@ async function api(path,method='GET',data,signal){
   throw Error(({400:invalid,403:'仅管理员可操作',404:'版本不存在，请刷新',409:'版本号重复或状态已变化，请刷新后检查',
    413:'文件超出上传限制',429:'尝试频繁，请稍后重试',503:'更新服务不可用，请检查渠道签名证书和存储配置'})[r.status]||'版本服务暂不可用');
  }
- if(!r.ok&&path==='/admin/life-ai'&&r.status===400)throw Error('请检查功能和次数上限（1 至 100）');
+ if(!r.ok&&path==='/admin/life-ai'&&r.status===400)throw Error('请检查功能开关');
  if(!r.ok&&path.startsWith('/admin/finance-ai')&&r.status===404)throw Error('账号不存在，请刷新后重试');
  if(!r.ok)throw Error(({400:'请检查填写内容及端口',403:'无权执行此操作',404:'设备已离线，请刷新',429:'尝试频繁，请稍后重试'})[r.status]||'服务暂不可用');
  return r.json();
@@ -128,7 +128,7 @@ async function refreshFinance(){
  const life=await api('/admin/life-ai','GET',undefined,signal);
  if(!signal.aborted)renderLife(life,signal);
 }
-/** @typedef {{feature:string,label:string,window:string,enabled:boolean,limit:number,used:number,input_tokens:number,output_tokens:number}} LifePolicy */
+/** @typedef {{feature:string,label:string,enabled:boolean,used:number,input_tokens:number,output_tokens:number}} LifePolicy */
 /** Render server policy and usage without inserting labels as HTML.
  * @param {{enabled:boolean,features:LifePolicy[]}} data Full admin snapshot.
  * @param {AbortSignal} signal Scoped to the current key and login.
@@ -141,7 +141,6 @@ function renderLife(data,signal){
   const form=$('lifeFeature').content.querySelector('form').cloneNode(true);
   form.id='life-'+item.feature;
   form.querySelector('legend').textContent=item.label;
-  form.querySelector('.lifeWindow').textContent=item.window+'上限（次）';
   form.querySelector('button').setAttribute('aria-label','保存'+item.label);
   updateLife(form,item);
   form.onsubmit=event=>{
@@ -158,7 +157,6 @@ function renderLife(data,signal){
  */
 function updateLife(form,item){
  form.elements.enabled.checked=item.enabled;
- form.elements.limit.value=item.limit;
  form.querySelector('.lifeUsed').textContent=item.used.toLocaleString('zh-CN')+' 次';
  form.querySelector('.lifeInput').textContent=item.input_tokens.toLocaleString('zh-CN');
  form.querySelector('.lifeOutput').textContent=item.output_tokens.toLocaleString('zh-CN');
@@ -171,7 +169,7 @@ function updateLife(form,item){
 async function saveLife(form,item,signal){
  const fields=form.querySelector('fieldset');
  if(fields.disabled||signal.aborted)return;
- const data={feature:item.feature,enabled:form.elements.enabled.checked,limit:form.elements.limit.valueAsNumber};
+ const data={feature:item.feature,enabled:form.elements.enabled.checked};
  fields.disabled=true;
  notice();
  try{
@@ -209,9 +207,9 @@ bind('financeToggle',async()=>{
 bind('financeTestToggle',async()=>{
  const user=financeState.accounts.find(item=>item.user_id===$('financeAccount').value);
  const test_mode=!user.test_mode;
- if(test_mode&&!confirm('为 '+user.email+' 开启不限次数的账单与生活 AI 测试？模型调用仍会产生费用。'))return;
+ if(test_mode&&!confirm('为 '+user.email+' 开启独立的账单与生活 AI 测试？模型调用仍会产生费用。'))return;
  await editFinance('/admin/finance-ai/accounts/'+encodeURIComponent(user.user_id),{test_mode});
- notice(test_mode?'已开启测试模式':'已关闭测试模式，继续使用原有正式额度');
+ notice(test_mode?'已开启测试模式':'已关闭测试模式，恢复正式数据');
 },renderFinance);
 bind('signin',async()=>{
  const data=Object.fromEntries(new FormData($('signin')));

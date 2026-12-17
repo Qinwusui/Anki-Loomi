@@ -85,12 +85,12 @@ func TestAnalysisSharingLimitsAndHistory(t *testing.T) {
 	}
 	q := analysis.Request{Month: "2026-12", Accounts: []string{"a", "both"}}
 	s := execute(t, d, m, "a", q)
-	if len(s.Reports) != 2 || s.MineAvailable || s.SharedAvailable || m.calls != 2 {
+	if len(s.Reports) != 2 || m.calls != 2 {
 		t.Fatalf("combined report %s", s.Message)
 	}
 	b := run("b", analysis.Request{})
-	if len(b.Reports) != 1 || !b.MineAvailable || b.SharedAvailable || !b.Reports[0].Shared || strings.Contains(b.Reports[0].Answer, "123.41") {
-		t.Fatal("private data or quota leaked")
+	if len(b.Reports) != 1 || !b.Reports[0].Shared || strings.Contains(b.Reports[0].Answer, "123.41") {
+		t.Fatal("private data leaked")
 	}
 	shared := b.Reports[0].ID
 	private := s.Reports[0].ID
@@ -100,25 +100,26 @@ func TestAnalysisSharingLimitsAndHistory(t *testing.T) {
 	ask := analysis.Request{ReportID: private, Question: "个人支出变化", Combined: true}
 	execute(t, d, m, "a", ask)
 	b = execute(t, d, m, "b", analysis.Request{ReportID: shared, Question: "共同消费趋势"})
-	if b.Reports[0].Remaining != 0 || len(b.Reports[0].Questions) != 1 || strings.Contains(b.Reports[0].Questions[0].Answer, "个人支出变化") {
-		t.Fatal("question isolation or group quota")
+	if len(b.Reports[0].Questions) != 1 || strings.Contains(b.Reports[0].Questions[0].Answer, "个人支出变化") {
+		t.Fatal("question isolation")
 	}
 	run("b", analysis.Request{Action: "delete_question", QuestionID: b.Reports[0].Questions[0].ID})
 	ask.Action = "preview"
-	if run("a", ask).Token != "" {
-		t.Fatal("question deletion refunded quota")
+	if run("a", ask).Token == "" {
+		t.Fatal("third question blocked")
 	}
 	del := analysis.Request{Action: "delete", ReportID: shared}
 	if !run("a", del).Reports[0].PendingDelete && !run("a", del).Reports[1].PendingDelete {
 		t.Fatal("no confirmation")
 	}
-	if r := run("b", del); len(r.Reports) != 0 || r.SharedAvailable {
-		t.Fatal("shared delete refunded quota")
+	if r := run("b", del); len(r.Reports) != 0 {
+		t.Fatal("shared delete failed")
 	}
 	d.now = func() time.Time { return time.Date(2026, 12, 20, 16, 0, 0, 0, time.UTC) }
-	a := run("a", analysis.Request{})
-	if !a.MineAvailable || !a.SharedAvailable || a.Reports[0].Remaining != 0 {
-		t.Fatal("Monday Beijing reset")
+	ask.Combined = false
+	a := execute(t, d, m, "a", ask)
+	if len(a.Reports[0].Questions) != 2 {
+		t.Fatal("cross-week question blocked")
 	}
 	_, e := d.db.ExecContext(ctx, "UPDATE couples SET status='archived'")
 	must(t, e)
@@ -165,7 +166,7 @@ func TestAnalysisConsentPartialFailureAndTestMode(t *testing.T) {
 	}
 	m.fail = 2
 	state := run(q)
-	if len(state.Reports) != 1 || state.MineAvailable || !state.SharedAvailable || m.calls != 2 {
+	if len(state.Reports) != 1 || m.calls != 2 {
 		t.Fatalf("partial result %s", state.Message)
 	}
 	run(q)
@@ -175,43 +176,54 @@ func TestAnalysisConsentPartialFailureAndTestMode(t *testing.T) {
 	now := d.now().Add(2 * time.Minute)
 	d.now = func() time.Time { return now.Add(-90 * time.Second) }
 	q.Accounts = []string{"both"}
+	q.RetryID = p.RequestID
 	s := execute(t, d, m, "a", q)
 	if len(s.Reports) != 2 || s.Reports[0].GroupID != s.Reports[1].GroupID || m.calls != 3 {
 		t.Fatal("failed scope did not rejoin group")
 	}
 	_, e := d.db.ExecContext(ctx, "INSERT INTO finance_ai_test VALUES('a')")
 	must(t, e)
+	q.RetryID = ""
 	for range 2 {
 		execute(t, d, m, "a", q)
 	}
-	if s := run(analysis.Request{}); !s.Testing || len(s.Reports) != 2 || s.Reports[0].Remaining != -1 {
+	if s := run(analysis.Request{}); !s.Testing || len(s.Reports) != 2 {
 		t.Fatal("test mode not isolated")
 	}
 	b, e := d.Analysis(ctx, "b", "paid", analysis.Request{}, m)
 	must(t, e)
-	if len(b.Reports) != 1 || b.SharedAvailable {
+	if len(b.Reports) != 1 {
 		t.Fatal("test mode changed normal shared state")
 	}
 	_, e = d.db.ExecContext(ctx, "DELETE FROM finance_ai_test")
 	must(t, e)
-	if s := run(analysis.Request{}); s.Testing || s.SharedAvailable || s.MineAvailable || len(s.Reports) != 2 {
+	if s := run(analysis.Request{}); s.Testing || len(s.Reports) != 2 {
 		t.Fatal("official history not restored")
 	}
 }
 
 // countedModel is safe to call from both participants in the same test.
-type countedModel struct{ calls atomic.Int32 }
+type countedModel struct {
+	calls   atomic.Int32
+	release chan struct{}
+}
 
 func (m *countedModel) Generate(ctx context.Context, _ []insights.Summary, _ string) (string, error) {
 	m.calls.Add(1)
+	select {
+	case <-m.release:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
 	return "本月共同账单", ctx.Err()
 }
 
-// TestAnalysisConcurrentPartners submits two independent, valid consents for the same allowance.
+// TestAnalysisConcurrentPartners submits two independent, valid consents for the same in-flight scope.
 func TestAnalysisConcurrentPartners(t *testing.T) {
 	d, _ := book(t)
 	ctx := t.Context()
-	var m countedModel
+	m := countedModel{release: make(chan struct{})}
+	var first sync.Once
 	var wg sync.WaitGroup
 	start := make(chan struct{})
 	for _, uid := range []string{"a", "b"} {
@@ -224,6 +236,7 @@ func TestAnalysisConcurrentPartners(t *testing.T) {
 		q.Token = p.Token
 		q.Action = "confirm"
 		wg.Go(func() {
+			defer first.Do(func() { close(m.release) })
 			defer func() {
 				if e := recover(); e != nil {
 					t.Errorf("concurrent analysis panicked: %v", e)
@@ -247,8 +260,8 @@ func TestAnalysisConcurrentPartners(t *testing.T) {
 	for _, uid := range []string{"a", "b"} {
 		s, e := d.Analysis(ctx, uid, "paid", analysis.Request{}, &m)
 		must(t, e)
-		if s.SharedAvailable || !s.MineAvailable || len(s.Reports) != 1 {
-			t.Fatal("inconsistent shared allowance")
+		if len(s.Reports) != 1 {
+			t.Fatal("inconsistent shared report")
 		}
 	}
 }

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"com.anki.loomi/server/internal/aitask"
 )
 
 // ErrProvider deliberately omits upstream responses, request bodies and credentials.
@@ -100,7 +102,7 @@ func (g Gemini) Generate(ctx context.Context, data []Summary, question string) (
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		return "", ErrProvider
+		return "", errors.Join(ErrProvider, aitask.ErrUnknown)
 	}
 	answer, err := readAnswer(resp)
 	if ctx.Err() != nil {
@@ -113,24 +115,32 @@ func (g Gemini) Generate(ctx context.Context, data []Summary, question string) (
 func readAnswer(resp *http.Response) (answer string, err error) {
 	defer func() {
 		if resp.Body.Close() != nil {
-			answer, err = "", ErrProvider
+			answer, err = "", errors.Join(ErrProvider, aitask.ErrUnknown)
 		}
 	}()
 	if resp.StatusCode != http.StatusOK {
-		return "", ErrProvider
+		return "", aitask.ResponseError(resp.StatusCode, ErrProvider)
 	}
 	const limit = 128 << 10
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil || len(raw) > limit {
-		return "", ErrProvider
+		return "", errors.Join(ErrProvider, aitask.ErrUnknown)
 	}
 	var reply struct {
-		Candidates []struct {
+		PromptFeedback struct{ BlockReason string }
+		Candidates     []struct {
 			FinishReason string  `json:"finishReason"`
 			Content      content `json:"content"`
 		} `json:"candidates"`
 	}
-	if json.Unmarshal(raw, &reply) != nil || len(reply.Candidates) != 1 || reply.Candidates[0].FinishReason != "STOP" {
+	if json.Unmarshal(raw, &reply) != nil || !utf8.Valid(raw) {
+		return "", errors.Join(ErrProvider, aitask.ErrUnknown)
+	}
+	// A complete but empty envelope is distinct from a blocked or truncated answer.
+	if reply.PromptFeedback.BlockReason == "" && len(reply.Candidates) == 0 {
+		return "", errors.Join(ErrProvider, aitask.ErrRetry)
+	}
+	if reply.PromptFeedback.BlockReason != "" || len(reply.Candidates) != 1 || reply.Candidates[0].FinishReason != "STOP" {
 		return "", ErrProvider
 	}
 	var result strings.Builder
@@ -141,7 +151,7 @@ func readAnswer(resp *http.Response) (answer string, err error) {
 	}
 	answer = strings.TrimSpace(result.String())
 	if answer == "" || utf8.RuneCountInString(answer) > 4000 {
-		return "", ErrProvider
+		return "", errors.Join(ErrProvider, aitask.ErrRetry)
 	}
 	return answer, nil
 }

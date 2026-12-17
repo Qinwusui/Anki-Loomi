@@ -2,11 +2,12 @@ package com.anki.loomi.finance
 
 import androidx.compose.runtime.Immutable
 import com.anki.loomi.model.*
+import java.time.DateTimeException
 import java.time.Instant
 import java.time.YearMonth
 import java.time.ZoneOffset
 
-/** 月份、周额度与服务端统一采用北京时间。 */
+/** 月份与服务端统一采用北京时间。 */
 internal val billZone: ZoneOffset = ZoneOffset.ofHours(8)
 
 /** 合并必须包含两类账户，且不改变共同报告的可见性。 */
@@ -21,7 +22,7 @@ internal enum class BillScope(val title: String) {
     }
 }
 
-/** 仅驻留内存。待确认参数与服务端预览同时失效，不跨请求复用授权。 */
+/** 仅驻留内存。待确认参数与服务端预览同时失效，不跨请求复用令牌。 */
 @Immutable
 internal data class AnalysisState(
     val accounts: List<Account>,
@@ -39,6 +40,9 @@ internal data class AnalysisState(
     val deletion: BillRequest? = null,
     val busy: Boolean = false,
     val ready: Boolean = false,
+    val retryId: String = "",
+    val confirming: String = "",
+    val reload: Boolean = false,
     val notice: String = "",
 ) {
     companion object {
@@ -61,24 +65,24 @@ internal data class AnalysisState(
         }
     }
 
-    /** 放弃未发出的授权。 */
+    /** 放弃未发送的预览。 */
     fun reset(): AnalysisState = copy(details = false, pending = null, deletion = null,
-        data = data.copy(token = "", preview = ""), notice = "")
+        data = data.copy(token = "", preview = "", requestId = ""), notice = "", confirming = "", busy = false)
 
     /** 切换分析范围时重新选择，并丢弃问答草稿。 */
-    fun choose(value: BillScope): AnalysisState = read("").copy(scope = value,
+    fun choose(value: BillScope): AnalysisState = read("").copy(scope = value, retryId = "",
         selected = accounts.filter(value::includes).map { it.id }.toSet())
 
     /** 切换问答目标必须重新填写并预览。 */
     fun read(id: String): AnalysisState = reset().copy(reportId = id, question = "", combined = false)
 
-    /** 生成与追问分开构造。可见性、次数与范围由服务端再次核对。 */
+    /** 生成与追问分开构造。可见性与范围由服务端再次核对。 */
     fun preview(): BillRequest? {
         if (!writable || !ready || busy || !data.enabled) return null
         if (reportId.isNotEmpty()) {
             val target = report ?: return null
             val text = question.trim()
-            if (target.remaining == 0 || text.isBlank() || text.codePointCount(0, text.length) > 300) return null
+            if (text.isBlank() || text.codePointCount(0, text.length) > 300) return null
             if (combined && (target.shared || !target.owner || sibling == null)) return null
             return BillRequest(BillAction.Preview, reportId = target.id, combined = combined,
                 question = text, details = details)
@@ -86,18 +90,16 @@ internal data class AnalysisState(
         if (month > latest || month.year < 1 || selected.isEmpty()) return null
         val chosen = accounts.filter { it.id in selected && scope.includes(it) }
         if (chosen.size != selected.size) return null
-        if (scope != BillScope.Shared && (chosen.none(BillScope.Mine::includes) ||
-                !data.mineAvailable && !data.testing)) return null
-        if (scope != BillScope.Mine && (chosen.none(BillScope.Shared::includes) ||
-                !data.sharedAvailable && !data.testing)) return null
+        if (scope != BillScope.Shared && chosen.none(BillScope.Mine::includes)) return null
+        if (scope != BillScope.Mine && chosen.none(BillScope.Shared::includes)) return null
         return BillRequest(BillAction.Preview, month = month.toString(), accounts = chosen.map { it.id },
-            details = details)
+            details = details, retryId = retryId)
     }
 
     /** 只允许逐字段匹配原预览的确认，阻止更换范围或提问后沿用令牌。 */
     fun confirm(): BillRequest? {
         val original = pending ?: return null
-        if (data.token.isBlank() || data.preview.isBlank() || preview() != original) return null
+        if (data.requestId.isBlank() || data.token.isBlank() || data.preview.isBlank() || preview() != original) return null
         return original.copy(action = BillAction.Confirm, token = data.token)
     }
 
@@ -113,37 +115,78 @@ internal data class AnalysisState(
         return BillRequest(BillAction.Delete, reportId = target.id)
     }
 
-    /** 合并生成部分成功时，用新报告扣除成功账户，剩余部分须重新预览。 */
+    /** 在确认请求挂起时即允许按预览编号取消。这里只暂存范围，不保存原文。 */
+    fun sending(command: BillRequest?): AnalysisState {
+        if (command?.action != BillAction.Confirm) return copy(busy = true, notice = "", confirming = "")
+        val ask = command.reportId.isNotEmpty()
+        val parts = if (ask) listOf(AiPart(AiScope.Ask, AiStatus.Pending)) else
+            accounts.filter { it.id in command.accounts }
+                .groupBy { if (it.poolType == "shared") AiScope.Shared else AiScope.Mine }
+                .map { (scope, group) -> AiPart(scope, AiStatus.Pending, group.map { it.id }) }
+        val task = AiTask(data.requestId, if (ask) "ask" else "bill", command.month, parts)
+        return reset().copy(busy = true, confirming = task.requestId, retryId = "",
+            data = data.copy(tasks = data.tasks.mergeTasks(listOf(task), false), preview = "", token = ""))
+    }
+
+    /** 成功报告或原任务已失效时，只允许发起新的独立预览。 */
+    fun canRetry(task: AiTask): Boolean = task in data.tasks && task.failedGroup != null &&
+        task.parts.any { part -> part.status == AiStatus.Done && data.reports.any { it.id == part.resultId } }
+
+    /** 明确一组成功另一组失败时，完整恢复原月与该组所有账号；不可见账号不做静默删减。 */
+    fun retry(task: AiTask): AnalysisState {
+        if (!canRetry(task)) return copy(retryId = "")
+        val part = task.failedGroup ?: return this
+        val value = if (part.scope == AiScope.Shared) BillScope.Shared else BillScope.Mine
+        val period = try {
+            YearMonth.parse(task.month)
+        } catch (_: DateTimeException) {
+            return copy(notice = "原月份不可用，请重新选择。")
+        }
+        val chosen = part.accounts.toSet()
+        if (chosen.isEmpty() || chosen.any { id -> accounts.none { it.id == id && value.includes(it) } }) {
+            return copy(notice = "原账户已变化，请重新选择。")
+        }
+        return choose(value).copy(selected = chosen, month = period, retryId = task.requestId,
+            notice = "已选中${value.title}账户，请核对后重新预览。")
+    }
+
+    /** 只按任务编号和结果编号定位。查询单项不能覆盖其他任务或把未知状态当成失败。 */
     fun receive(result: BillSnapshot, sent: BillRequest?): AnalysisState {
-        val next = copy(data = result, busy = false, ready = true, pending = null,
-            deletion = null, notice = result.message)
-        if (sent?.action == BillAction.Preview && result.token.isNotBlank() && result.preview.isNotBlank()) {
-            return next.copy(pending = sent)
+        val switched = data.testing != result.testing
+        val action = sent?.action
+        val requested = if (action == BillAction.Confirm) confirming.ifEmpty { data.requestId } else sent?.requestId.orEmpty()
+        val incoming = when (action) {
+            BillAction.Status, BillAction.Cancel, BillAction.Confirm -> result.tasks.filter { it.requestId == requested }
+            BillAction.Ack -> emptyList()
+            BillAction.Delete, BillAction.DeleteQuestion, BillAction.Preview, null -> result.tasks
         }
+        val full = action == null || action == BillAction.Delete || action == BillAction.DeleteQuestion
+        val merged = data.tasks.mergeTasks(incoming, switched || full, requested)
+        // 补单成功后，原请求的成功报告和新报告具有同一个组号。只移除精确匹配的旧提示。
+        val tasks = merged.filterNot { it.repairedBy(result.reports) }
+        val snapshot = result.copy(tasks = tasks)
+        val current = copy(data = snapshot)
+        val rejected = action == BillAction.Preview && result.token.isBlank()
+        val validRetry = !switched && !rejected && tasks.any { it.requestId == retryId && current.canRetry(it) }
+        val active = current.copy(retryId = if (validRetry) retryId else "")
+        if (action == BillAction.Status && !switched && incoming.singleOrNull()?.pending == true) return active
+        val next = active.copy(ready = true, reload = false, busy = false, confirming = "",
+            pending = null, deletion = null, notice = result.message)
+        if (action == BillAction.Preview && result.requestId.isNotBlank() &&
+            result.token.isNotBlank() && result.preview.isNotBlank()) return next.copy(pending = sent)
         val updated = next.reset().copy(notice = result.message)
-        // 确认结果在断网时可能已经入库。刷新只切换到仍有额度的一侧，不自动重发。
-        if (sent == null && ready && reportId.isEmpty() && scope == BillScope.Combined &&
-            !result.testing && result.mineAvailable != result.sharedAvailable) {
-            val retry = if (result.mineAvailable) BillScope.Mine else BillScope.Shared
-            val kept = accounts.filter { it.id in selected && retry.includes(it) }.map { it.id }.toSet()
-            return updated.copy(selected = kept, scope = retry, notice = "当前仅${retry.title}额度可用，请核对报告后再预览。")
+        if (result.message.isBlank() && requested.isNotEmpty() && incoming.isEmpty() && action != BillAction.Ack) {
+            return updated.copy(notice = "暂时无法确认结果，请刷新查看已有报告。")
         }
-        if (sent?.action != BillAction.Confirm || sent.reportId.isNotBlank()) {
-            if (reportId.isNotEmpty() && next.report == null) return updated.read("").copy(notice = result.message)
-            val answered = next.report?.questions != report?.questions
-            return if (answered) updated.copy(question = "", combined = false) else updated
+        val relevant = if (sent == null || requested.isNotEmpty()) incoming else emptyList()
+        val task = relevant.firstOrNull { updated.canRetry(it) } ?: relevant.firstOrNull { it.succeeded }
+        if (task?.failedGroup != null) return updated.retry(task)
+        if (task != null) {
+            val resultId = (task.parts.find { it.scope == AiScope.Mine } ?: task.parts.first()).resultId
+            if (result.reports.any { it.id == resultId }) return updated.read(resultId).copy(notice = result.message)
         }
-        val fresh = result.reports.filter { item ->
-            item.owner && item.month == sent.month && item.accounts.any { it in sent.accounts } &&
-                data.reports.none { it.id == item.id }
-        }
-        if (fresh.isEmpty()) return updated
-        val failed = sent.accounts.toSet() - fresh.flatMap { it.accounts }.toSet()
-        if (failed.isEmpty()) return updated.read(fresh.firstOrNull { !it.shared }?.id ?: fresh.first().id)
-            .copy(notice = result.message)
-        val retry = if (accounts.any { it.id in failed && it.poolType == "shared" }) BillScope.Shared else BillScope.Mine
-        return updated.copy(selected = failed, scope = retry,
-            notice = result.message + " 已保留成功报告，仅重试未完成的账户。")
+        if (reportId.isNotEmpty() && next.report == null) return updated.read("").copy(notice = result.message)
+        return updated
     }
 
     /** 服务端金额均以分计。同币种合计，分摊按查看者视角显示。 */
@@ -162,6 +205,20 @@ internal data class AnalysisState(
                 settlement = values.sumOf { it.settlement })
         }
     }
+}
+
+/** 只允许已确认有同组成功报告的另一侧补单。 */
+internal val AiTask.failedGroup: AiPart? get() {
+    if (feature != "bill" || parts.size != 2 || parts.none { it.status == AiStatus.Done }) return null
+    return parts.singleOrNull { it.status == AiStatus.Failed && it.scope in setOf(AiScope.Mine, AiScope.Shared) }
+}
+
+/** 只根据同一报告组的两份结果解除补单提示，不能按月份或账户相似性推断。 */
+private fun AiTask.repairedBy(reports: List<BillReport>): Boolean {
+    if (failedGroup == null) return false
+    val id = parts.single { it.status == AiStatus.Done }.resultId
+    val saved = reports.find { it.id == id && it.groupId.isNotBlank() } ?: return false
+    return reports.any { it.groupId == saved.groupId && it.shared != saved.shared }
 }
 
 /** 仅展示本机最新流水。原始流水不进入请求。 */

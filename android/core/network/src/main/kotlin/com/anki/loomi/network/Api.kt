@@ -266,7 +266,7 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun replyGuestbook(id: String, value: GuestbookReplyInput): List<GuestbookEntry> =
         call("plaza/guestbook/$id/reply", codec.encodeToString(value), HttpMethod.Put)
     suspend fun deleteGuestbook(id: String): Accepted = call("plaza/guestbook/$id", verb = HttpMethod.Delete)
-    /** 绑定发起操作时的会话。空请求只获取额度和可见历史。 */
+    /** 绑定发起操作时的会话。空请求获取未读任务和可见历史。 */
     suspend fun billAnalysis(session: String, command: BillRequest? = null): BillSnapshot =
         call("finance/analysis", command?.let { codec.encodeToString(it) }, expectedSessionId = session)
 

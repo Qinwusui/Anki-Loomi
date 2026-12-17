@@ -101,7 +101,7 @@
 <button id="financeToggle" disabled>启用云分析</button></fieldset>
 <fieldset><legend>账号测试模式</legend>
 <label>选择账号<select id="financeAccount"></select></label>
-<span>测试账号不限次数，仍会产生模型费用。关闭测试模式后继续使用原有正式额度。测试账号也须启用云分析。</span>
+<span>测试数据单独保存，模型调用仍会产生费用。关闭测试模式后恢复正式数据。测试账号也须启用云分析。</span>
 <button id="financeTestToggle" disabled>开启测试模式</button></fieldset>
 </div></section>
 <section id="lifeAI" hidden>
@@ -114,7 +114,6 @@
 <fieldset>
 <legend></legend>
 <label class="lifeToggle"><input name="enabled" type="checkbox">启用此功能</label>
-<label><span class="lifeWindow"></span><input name="limit" type="number" required min="1" max="100" step="1"></label>
 <dl>
 <div><dt>本周调用</dt><dd class="lifeUsed"></dd></div>
 <div><dt>输入 Token</dt><dd class="lifeInput"></dd></div>

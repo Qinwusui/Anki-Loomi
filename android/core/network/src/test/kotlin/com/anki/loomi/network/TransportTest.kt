@@ -34,6 +34,30 @@ class TransportTest {
         }
     }
 
+    /** 两个接口的查询、取消、已读只发送操作和请求编号，不带原文或令牌。 */
+    @Test fun taskOperationsContainOnlyRequestIdAndAction(): Unit = runTest {
+        val actions = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            val body = codec.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+            assertEquals(setOf("action", "request_id"), body.keys)
+            assertEquals("q", body.getValue("request_id").jsonPrimitive.content)
+            actions.add(body.getValue("action").jsonPrimitive.content)
+            respondOk("""{"tasks":[{"request_id":"q","feature":"ask","parts":[{"scope":"ask","status":"done","result_id":"r"}]}]}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            for (action in listOf("status", "cancel", "ack")) {
+                val data = api.lifeAI("s", LifeRequest(action, requestId = "q"))
+                assertEquals("q", data.tasks.single().requestId)
+            }
+            for (action in listOf(BillAction.Status, BillAction.Cancel, BillAction.Ack)) {
+                val data = api.billAnalysis("s", BillRequest(action, requestId = "q"))
+                assertEquals("r", data.tasks.single().parts.single().resultId)
+            }
+        }
+        assertEquals(listOf("status", "cancel", "ack", "status", "cancel", "ack"), actions)
+    }
+
     /** 月存计划使用整数分，收藏状态在历史刷新时保留。 */
     @Test fun lifeMonthlyPlanAndFavorite(): Unit = runTest {
         val engine = MockEngine { request ->
@@ -108,13 +132,13 @@ class TransportTest {
             assertEquals("r", json.getValue("report_id").jsonPrimitive.content)
             assertEquals("once", json.getValue("token").jsonPrimitive.content)
             assertTrue(json.getValue("details").jsonPrimitive.boolean)
-            respondOk("""{"mine_available":true,"reports":[{"id":"r","group_id":"g","pending_delete":true}]}""")
+            respondOk("""{"enabled":true,"reports":[{"id":"r","group_id":"g","pending_delete":true}]}""")
         }
         HttpClient(engine).use { client ->
             val api = Api(storage, StandardTestDispatcher(testScheduler), client)
             val command = BillRequest(BillAction.Confirm, reportId = "r", details = true, token = "once")
             val result = api.billAnalysis("s", command)
-            assertTrue(result.mineAvailable)
+            assertTrue(result.enabled)
             assertTrue(result.reports.single().pendingDelete)
             assertEquals("g", result.reports.single().groupId)
             assertTrue(result.reports.single().questions.isEmpty())

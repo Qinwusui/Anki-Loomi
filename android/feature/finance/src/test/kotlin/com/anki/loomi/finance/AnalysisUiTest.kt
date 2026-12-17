@@ -27,7 +27,7 @@ import java.time.YearMonth
 class AnalysisUiTest {
     @get:Rule val ui = createComposeRule()
     private val month = YearMonth.of(2026, 12)
-    private val ready = BillSnapshot(enabled = true, mineAvailable = true, sharedAvailable = true)
+    private val ready = BillSnapshot(enabled = true)
     private val ledger = State(accounts = listOf(
         Account("a", "p", "me", "personal", name = "工资"),
         Account("b", "p", "partner", "personal", name = "对方"),
@@ -46,30 +46,41 @@ class AnalysisUiTest {
         ui.onNodeWithTag("bill.preview").performScrollTo().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
         ui.runOnIdle {
             assertEquals(AnalysisIntent.Preview, actions.single())
-            state = initial.receive(ready.copy(token = "once", preview = "摘要示例"), initial.preview())
+            state = initial.receive(ready.copy(requestId = "q", token = "once", preview = "摘要示例"), initial.preview())
         }
         ui.onNodeWithTag("bill.preview").assertDoesNotExist()
         ui.onNodeWithTag("bill.confirm").performScrollTo().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
         ui.runOnIdle { assertEquals(AnalysisIntent.Confirm, actions.last()) }
     }
 
-    @Test fun partnersQuestionsCannotBeRemovedAndHistoryIsReadOnly(): Unit {
+    @Test fun partnersQuestionsCannotBeRemovedAndHistoryAllowsQuestions(): Unit {
         val report = BillReport(id = "j", shared = true, questions = listOf(
             BillQuestion("theirs", false), BillQuestion("mine", true)))
         val state = initial.receive(ready.copy(reports = listOf(report)), null).read("j")
         ui.setContent { FluentGlassTheme { AnalysisPanel(state, emptyList(), {}, {}, {}) } }
         ui.onNodeWithTag("bill.question.delete.theirs").assertDoesNotExist()
         ui.onNodeWithTag("bill.question.delete.mine").assertExists()
-        ui.onNodeWithTag("bill.question").assertDoesNotExist()
+        ui.onNodeWithTag("bill.question").assertExists()
     }
 
     @Test fun switchToPersonalBeforeAsking(): Unit {
-        val shared = BillReport("j", "g", shared = true, remaining = 2)
-        val mine = BillReport("p", "g", owner = true, remaining = 2)
+        val shared = BillReport("j", "g", shared = true)
+        val mine = BillReport("p", "g", owner = true)
         val state = initial.receive(ready.copy(reports = listOf(shared, mine)), null).read("j")
         val events = mutableListOf<AnalysisIntent>()
         ui.setContent { FluentGlassTheme { AnalysisPanel(state, emptyList(), {}, {}, { events.add(it) }) } }
         ui.onNodeWithTag("bill.ask.private").performScrollTo().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
         ui.runOnIdle { assertEquals(AnalysisIntent.Read("p"), events.single()) }
+    }
+
+    /** 生成请求仍在等待响应时，可以直接取消当前编号。 */
+    @Test fun activeRequestCanBeCancelledBeforeConfirmReturns(): Unit {
+        val command = requireNotNull(initial.preview())
+        val preview = initial.receive(ready.copy(requestId = "q", token = "one", preview = "摘要"), command)
+        val state = preview.sending(preview.confirm())
+        val events = mutableListOf<AnalysisIntent>()
+        ui.setContent { FluentGlassTheme { AnalysisPanel(state, null, {}, {}, { events.add(it) }) } }
+        ui.onNodeWithTag("bill.stop.q").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        ui.runOnIdle { assertEquals(AnalysisIntent.CancelTask("q"), events.single()) }
     }
 }

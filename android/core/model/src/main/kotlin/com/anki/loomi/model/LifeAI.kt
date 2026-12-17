@@ -21,6 +21,7 @@ data class LifeRequest(
     @SerialName("saved_cents") val savedCents: Long = 0,
     @SerialName("monthly_cents") val monthlyCents: Long = 0,
     val note: String = "",
+    @SerialName("request_id") val requestId: String = "",
 )
 
 /** 票据入账以草稿 [id] 去重，所有明细一并提交。 */
@@ -34,7 +35,9 @@ data class LifeState(
     val testing: Boolean = false,
     val consent: Boolean = false,
     @SerialName("partner_consent") val partnerConsent: Boolean = false,
-    val features: List<LifeQuota> = emptyList(),
+    val features: List<LifeFeature> = emptyList(),
+    @SerialName("request_id") val requestId: String = "",
+    val tasks: List<AiTask> = emptyList(),
     val preview: String = "",
     val token: String = "",
     val message: String = "",
@@ -42,11 +45,10 @@ data class LifeState(
     val sources: List<LifeSource> = emptyList(),
 )
 
-/** 单功能开关、限额和本周期剩余次数均以服务端为准。 */
+/** 单功能开关以服务端为准。 */
 @Immutable @Serializable
-data class LifeQuota(
+data class LifeFeature(
     val feature: String, val label: String = "", val enabled: Boolean = false,
-    val limit: Int = 0, val window: String = "", val remaining: Int = 0,
 )
 
 /** 仅返回用户可选的来源索引，聊天正文由服务端在授权后预览。 */

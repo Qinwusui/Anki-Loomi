@@ -6,19 +6,17 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
-	"time"
 
+	"com.anki.loomi/server/internal/aitask"
 	"com.anki.loomi/server/internal/analysis"
 	"com.anki.loomi/server/internal/insights"
 	"com.anki.loomi/server/internal/store"
 )
 
 var (
-	errChanged   = errors.New("预览已过期或数据已变化，请重新预览")
-	errExhausted = errors.New("本周额度已用完，请查看已有报告或更改范围")
-	errBusy      = errors.New("正在生成或刚刚失败，请稍后刷新报告")
-	errDisabled  = errors.New("请管理员先确认 Gemini 付费项目并启用账单分析")
+	errChanged  = errors.New("预览已过期或数据已变化，请重新预览")
+	errBusy     = errors.New("正在生成或刚刚失败，请稍后刷新报告")
+	errDisabled = errors.New("账单分析暂未启用")
 )
 
 // Analysis implements preview/confirm, history and deletion. No SQL connection spans a model call.
@@ -37,7 +35,7 @@ func (d *DB) Analysis(ctx context.Context, uid, keyHash string, q analysis.Reque
 			if e = d.deleteReview(ctx, t, s, q); e != nil {
 				return e
 			}
-		case "", "preview", "confirm":
+		case "", "preview", "confirm", "status", "ack", "cancel":
 		default:
 			return store.Bad
 		}
@@ -45,7 +43,11 @@ func (d *DB) Analysis(ctx context.Context, uid, keyHash string, q analysis.Reque
 			return e
 		}
 		if q.Action != "preview" && q.Action != "confirm" {
-			return nil
+			s.state.Tasks, e = d.taskAction(ctx, t, s.owner(), q.Action, q.RequestID)
+			if q.Action == "cancel" && len(s.state.Tasks) == 0 {
+				s.state.Message = "已记录取消请求"
+			}
+			return e
 		}
 		if !s.state.Enabled || model == nil {
 			return errDisabled
@@ -65,12 +67,31 @@ func (d *DB) Analysis(ctx context.Context, uid, keyHash string, q analysis.Reque
 		}
 		if q.Action == "preview" {
 			s.state.Token = token
+			s.state.RequestID = requestID(token)
 			return nil
 		}
 		if !hmac.Equal([]byte(q.Token), []byte(token)) {
 			return errChanged
 		}
-		return reserveReviews(ctx, t, s, jobs, q.Token, now.Unix())
+		s.state.RequestID = requestID(token)
+		if e = reserveReviews(ctx, t, s, jobs, q.Token, now.Unix()); e != nil {
+			return e
+		}
+		x := aitask.Task{ID: s.state.RequestID, Feature: "bill", Month: q.Month}
+		for _, j := range jobs {
+			p := aitask.Part{Scope: "mine", Accounts: j.report.data.Accounts, Status: aitask.Pending}
+			if j.report.shared {
+				p.Scope = "shared"
+			}
+			if j.prompt != "" {
+				x.Feature = "ask"
+				p.Scope = "ask"
+				p.Accounts = nil
+				x.Month = j.report.data.Month
+			}
+			x.Parts = append(x.Parts, p)
+		}
+		return d.createTask(ctx, t, s.owner(), x)
 	})
 	if err != nil {
 		s.state.Preview = ""
@@ -83,8 +104,8 @@ func (d *DB) Analysis(ctx context.Context, uid, keyHash string, q analysis.Reque
 			s.state.Message = "请检查所选月份、币种和金额"
 		case errors.Is(err, errChanged):
 			s.state.Message = errChanged.Error()
-		case errors.Is(err, errExhausted):
-			s.state.Message = errExhausted.Error()
+		case errors.Is(err, errTaskCancelled):
+			s.state.Message = errTaskCancelled.Error()
 		case errors.Is(err, errBusy):
 			s.state.Message = errBusy.Error()
 		case errors.Is(err, errDisabled):
@@ -98,53 +119,7 @@ func (d *DB) Analysis(ctx context.Context, uid, keyHash string, q analysis.Reque
 		return s.state, nil
 	}
 
-	var failures []string
-	for i, job := range jobs {
-		if ctx.Err() != nil {
-			return analysis.State{}, ctx.Err()
-		}
-		if i > 0 {
-			// A second scope never starts after revocation or a test-mode switch.
-			if err = d.tx(ctx, func(t *sql.Tx) error { return d.checkSession(ctx, t, s) }); err != nil {
-				return analysis.State{}, err
-			}
-		}
-		call, cancel := context.WithTimeout(ctx, 25*time.Second)
-		answer, providerErr := model.Generate(call, job.data, job.prompt)
-		cancel()
-		if ctx.Err() != nil {
-			return analysis.State{}, ctx.Err()
-		}
-		failed := providerErr != nil || strings.TrimSpace(answer) == ""
-		if failed {
-			name := "个人分析"
-			if job.report.shared {
-				name = "共同分析"
-			}
-			if job.prompt != "" {
-				name = "追问"
-			}
-			failures = append(failures, name)
-		}
-		retry := ""
-		if len(jobs) == 2 {
-			retry = jobs[1-i].signature
-		}
-		err = d.tx(ctx, func(t *sql.Tx) error {
-			if e := d.checkSession(ctx, t, s); e != nil {
-				return e
-			}
-			return d.finishReview(ctx, t, s, job, q.Token, answer, retry, failed)
-		})
-		if err != nil {
-			return analysis.State{}, err
-		}
-	}
-	out, err := d.Analysis(ctx, uid, keyHash, analysis.Request{}, nil)
-	if len(failures) > 0 {
-		out.Message = strings.Join(failures, "、") + "未生成，未扣对应额度。请稍后仅重试失败部分"
-	}
-	return out, err
+	return d.runReviews(ctx, s, q, jobs, model)
 }
 
 // checkSession prevents an in-flight write into a new pair or a different test mode.
@@ -179,13 +154,8 @@ func reserveReviews(ctx context.Context, t *sql.Tx, s reviewSession, jobs []revi
 		return errChanged
 	}
 	group := id()
-	if len(jobs) == 1 && jobs[0].prompt == "" {
-		// A retry for the exact failed account selection inherits the original two-question budget.
-		err = t.QueryRowContext(ctx, `SELECT id FROM finance_ai_groups WHERE couple=? AND owner=? AND week=?
-     AND testing=? AND retry=? ORDER BY rowid DESC LIMIT 1`, s.cid, s.uid, s.week, s.state.Testing, jobs[0].signature).Scan(&group)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
+	if jobs[0].report.group != "" {
+		group = jobs[0].report.group
 	}
 	for i, j := range jobs {
 		if j.prompt == "" {
@@ -194,7 +164,7 @@ func reserveReviews(ctx context.Context, t *sql.Tx, s reviewSession, jobs []revi
 		}
 		res, err = t.ExecContext(ctx, `INSERT INTO finance_ai_slots(slot,until_at,holder) VALUES(?,?,?)
     ON CONFLICT(slot) DO UPDATE SET until_at=excluded.until_at,holder=excluded.holder
-    WHERE finance_ai_slots.until_at<=?`, j.slot, now+75, token, now)
+    WHERE finance_ai_slots.until_at<=?`, j.slot, now+taskLease, token, now)
 		if err != nil {
 			return err
 		}
@@ -209,17 +179,13 @@ func reserveReviews(ctx context.Context, t *sql.Tx, s reviewSession, jobs []revi
 	return nil
 }
 
-// finishReview charges only a valid result. Repeated failures back off for up to one hour.
-func (d *DB) finishReview(ctx context.Context, t *sql.Tx, s reviewSession, j reviewJob, token, answer, retry string, failed bool) error {
+// finishReview releases the lock after success. Repeated failures back off for up to one hour.
+func (d *DB) finishReview(ctx context.Context, t *sql.Tx, s reviewSession, j reviewJob, token, answer string, failed bool) error {
 	if failed {
-		return change(ctx, t, `UPDATE finance_ai_slots SET failures=failures+1,until_at=?+
+		return change(ctx, t, `UPDATE finance_ai_slots SET failures=failures+1,failed_at=?1,until_at=?1+
     CASE WHEN failures>=2 THEN 3600 ELSE 30 END,holder='cooling' WHERE slot=? AND holder=?`, d.now().Unix(), j.slot, token)
 	}
-	if s.state.Testing || j.prompt != "" {
-		if err := change(ctx, t, "DELETE FROM finance_ai_slots WHERE slot=? AND holder=?", j.slot, token); err != nil {
-			return err
-		}
-	} else if err := change(ctx, t, "UPDATE finance_ai_slots SET until_at=?,holder='used' WHERE slot=? AND holder=?", s.state.ResetAt, j.slot, token); err != nil {
+	if err := change(ctx, t, "DELETE FROM finance_ai_slots WHERE slot=? AND holder=?", j.slot, token); err != nil {
 		return err
 	}
 	r := j.report
@@ -233,14 +199,11 @@ func (d *DB) finishReview(ctx context.Context, t *sql.Tx, s reviewSession, j rev
 			return store.Conflict
 		}
 		r = rows[0]
-		if err = change(ctx, t, "UPDATE finance_ai_groups SET asked=asked+1 WHERE id=? AND (testing OR asked<2)", r.group); err != nil {
-			return err
-		}
 		r.data.Questions = append(r.data.Questions, storedQuestion{ID: id(), Author: s.uid, Question: j.question, Answer: answer})
 		return d.saveReview(ctx, t, s, r, false)
 	}
-	err := exec(ctx, t, `INSERT INTO finance_ai_groups(id,couple,owner,testing,week,retry) VALUES(?,?,?,?,?,?)
-  ON CONFLICT(id) DO UPDATE SET retry=''`, r.group, s.cid, s.uid, s.state.Testing, s.week, retry)
+	err := exec(ctx, t, `INSERT INTO finance_ai_groups(id,couple,owner,testing,week) VALUES(?,?,?,?,?)
+  ON CONFLICT(id) DO NOTHING`, r.group, s.cid, s.uid, s.state.Testing, s.week)
 	if err != nil {
 		return fmt.Errorf("record review group: %w", err)
 	}

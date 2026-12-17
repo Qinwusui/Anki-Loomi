@@ -15,11 +15,17 @@ type scope struct {
 	write    bool
 }
 
-// Expire removes old coordinates on the maintenance tick. Reads independently enforce the TTL.
+// Expire removes expired AI recovery records and old coordinates on the maintenance tick. Reads independently enforce the TTL.
 func (d *DB) Expire(ctx context.Context) error {
 	return d.tx(ctx, func(t *sql.Tx) error {
 		now := d.now().Unix()
 		if err := exec(ctx, t, expireSQL, now); err != nil {
+			return err
+		}
+		if err := exec(ctx, t, "DELETE FROM ai_cancellations WHERE expires<=?", now); err != nil {
+			return err
+		}
+		if err := exec(ctx, t, "DELETE FROM ai_requests WHERE expires<=?", now); err != nil {
 			return err
 		}
 		return exec(ctx, t, "UPDATE partner_presence SET "+clearLocation+" WHERE sampled_at>0 AND sampled_at<=?", now-locationTTL)

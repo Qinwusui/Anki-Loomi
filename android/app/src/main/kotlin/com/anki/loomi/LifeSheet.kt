@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.anki.loomi.chat.LocalLifeChatDraft
 import com.anki.loomi.designsystem.*
@@ -53,6 +54,10 @@ internal fun LifeHost(session: String?, onChatDraft: (String) -> Unit, content: 
         send(start)
         onDispose { send(LifeIntent.Close) }
     }
+    LifecycleStartEffect(vm, start) {
+        val observer = vm.watch()
+        onStopOrDispose { observer.cancel() }
+    }
     Notices(vm.effects)
     if (panel.session == start.session) CompositionLocalProvider(LocalLifeChatDraft provides onChatDraft) {
         LifeSheet(panel, send) { opening = null }
@@ -74,6 +79,28 @@ internal fun LifeSheet(s: LifePanel, send: (LifeIntent) -> Unit, close: () -> Un
         key(tool, draft?.id, preview) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
                 if (s.busy) PillBadge("正在处理，请稍候…", Tone.Primary, Modifier.testTag("life.busy"))
+                s.remote.tasks.forEach { task ->
+                    val label = LifeTool.entries.find { it.key == task.feature }?.label ?: "生活助手"
+                    val target = task.parts.firstOrNull { part -> s.remote.drafts.any { it.id == part.resultId } }?.resultId
+                    if (task.succeeded && target != null) {
+                        if (!preview && s.selected != target) {
+                            Action("$label · 查看结果", "life.result.${task.requestId}", !s.busy) {
+                                send(LifeIntent.View(target))
+                            }
+                        }
+                    } else {
+                        Muted("$label · ${task.summary}", Modifier.testTag("life.task.${task.requestId}"))
+                        if (task.pending) {
+                            Action("取消处理", "life.stop.${task.requestId}", !s.busy || s.confirming == task.requestId) {
+                                send(LifeIntent.CancelTask(task.requestId))
+                            }
+                        } else if (!preview) {
+                            Action("知道了", "life.ack.${task.requestId}", !s.busy) {
+                                send(LifeIntent.Acknowledge(task.requestId))
+                            }
+                        }
+                    }
+                }
                 if (s.error.isNotEmpty() || s.remote.message.isNotEmpty()) {
                     Muted(s.error.ifEmpty { s.remote.message })
                     Action("刷新", "life.refresh", !s.busy) { send(LifeIntent.Refresh) }
@@ -99,7 +126,7 @@ private fun LifeMenu(s: LifePanel, send: (LifeIntent) -> Unit): Unit {
         Heading("一起记录，也一起计划")
         Muted("先预览，再决定是否发送给 AI。结果保存在私人草稿，分享前会再次确认。")
     }
-    if (!s.remote.enabled && !s.busy) Muted("服务暂未开放，仍可查看已有草稿或撤销授权。")
+    if (!s.remote.enabled && !s.busy) Muted("服务暂未开放，仍可查看已有草稿或撤回同意。")
     val palette = LocalFluentPalette.current
     val rows = remember { LifeTool.entries.chunked(2) }
     rows.forEach { tools ->
@@ -116,7 +143,7 @@ private fun LifeMenu(s: LifePanel, send: (LifeIntent) -> Unit): Unit {
                             .size(19.dp), tint = shade)
                         Column {
                             Heading(tool.label)
-                            Muted(quotaText(s.remote, rule))
+                            if (!s.remote.enabled || rule?.enabled != true) Muted("暂未开放")
                         }
                     }
                 }
@@ -126,13 +153,6 @@ private fun LifeMenu(s: LifePanel, send: (LifeIntent) -> Unit): Unit {
     }
     LifeConsent(s, send)
     LifeHistory(s.remote.drafts, send)
-}
-
-/** 服务端按人或配对分配周期额度，测试模式不展示负数。 */
-private fun quotaText(state: LifeState, quota: LifeQuota?): String = when {
-    !state.enabled || quota?.enabled != true -> "暂未开放"
-    state.testing -> "测试 · 不限次"
-    else -> "${quota.window} 余 ${quota.remaining}/${quota.limit}"
 }
 
 /** 工具图标遵循全局主题。 */
@@ -152,13 +172,13 @@ private val LifeTool.icon: ImageVector get() = when (this) {
 @Composable
 private fun LifeConsent(s: LifePanel, send: (LifeIntent) -> Unit): Unit {
     val mine = s.remote.consent
-    GlassCard("聊天授权", "life.authorization") {
-        Muted("双方同意后，可选聊天消息作为 AI 素材。每次只发送勾选并确认的内容，可随时撤销授权。")
+    GlassCard("聊天素材", "life.authorization") {
+        Muted("双方同意后，可选聊天消息作为 AI 素材。只发送勾选并确认的内容，可随时撤回同意。")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PillBadge(if (mine) "我已同意" else "我未授权", if (mine) Tone.Success else Tone.Warning)
-            PillBadge(if (s.remote.partnerConsent) "对方已同意" else "对方未授权", Tone.Primary)
+            PillBadge(if (mine) "我已同意" else "我未同意", if (mine) Tone.Success else Tone.Warning)
+            PillBadge(if (s.remote.partnerConsent) "对方已同意" else "对方未同意", Tone.Primary)
         }
-        Action(if (mine) "撤销我的授权" else "同意选用聊天消息", "life.consent", !s.busy && (mine || s.remote.enabled)) {
+        Action(if (mine) "撤回同意" else "同意选用聊天消息", "life.consent", !s.busy && (mine || s.remote.enabled)) {
             send(LifeIntent.Consent(!mine))
         }
     }
@@ -170,7 +190,8 @@ private fun LifeInput(tool: LifeTool, s: LifePanel, send: (LifeIntent) -> Unit):
     val input = s.form
     Actions {
         Action("全部工具", "life.menu", !s.busy) { send(LifeIntent.Select("")) }
-        PillBadge(quotaText(s.remote, s.quota), Tone.Primary)
+        if (!s.remote.enabled || s.option?.enabled != true) PillBadge("暂未开放", Tone.Warning)
+        else if (s.remote.testing) PillBadge("隔离测试", Tone.Warning)
     }
     HeroGlassCard("life.editor") {
         when (tool) {
@@ -220,7 +241,7 @@ private fun LifeSources(tool: LifeTool, s: LifePanel, send: (LifeIntent) -> Unit
         s.remote.sources.filter { it.kind in tool.sources && (it.kind != "message" || s.bothAgree) }.groupBy { it.kind }
     }
     s.form.ids.filterNot(s::allowed).forEach { id ->
-        Muted("素材未授权或已不可用。聊天仅支持最近 100 条有效文字消息，请授权并刷新，或移除此项。")
+        Muted("素材已不可用。聊天仅支持双方同意后的最近 100 条有效文字消息，请刷新或移除此项。")
         Action("移除不可用项", "life.invalid.$id") { send(LifeIntent.Source(id)) }
     }
     if (tool == LifeTool.Reflect && groups.isEmpty()) Muted("还没有双方都已回答的问题")
@@ -252,7 +273,7 @@ private fun LifeSources(tool: LifeTool, s: LifePanel, send: (LifeIntent) -> Unit
     }
 }
 
-/** 仅显示预览摘要与已选图片，确认后才允许付费生成。 */
+/** 仅显示预览摘要与已选图片，确认后才允许生成。 */
 @Composable
 private fun LifePreview(s: LifePanel, send: (LifeIntent) -> Unit): Unit {
     PillBadge("预览 · 尚未生成", Tone.Primary)
@@ -324,7 +345,7 @@ private fun LifeResult(draft: LifeDraft, s: LifePanel, send: (LifeIntent) -> Uni
     if (draft.feature == "memoir") draft.items.forEachIndexed { index, item ->
         GlassCard(item.title, "life.chapter.$index") { Text(item.body, fontSize = 14.sp, lineHeight = 23.sp) }
     }
-    if (s.remote.testing) Muted("测试免次数，确认入账、发布等操作仍会生效。")
+    if (s.remote.testing) Muted("隔离测试中，确认入账、发布等操作仍会生效。")
     LifeDraftActions(draft, s.session, close, s.busy, { writing = it }) { send(LifeIntent.Refresh) }
     if (draft.feature == "review" || draft.feature == "memoir") LifeExports(draft)
     if (!draft.owner) return
@@ -359,7 +380,7 @@ private fun LifeMenuPreview(): Unit {
     FluentGlassTheme {
         Column(Modifier.padding(16.dp), Arrangement.spacedBy(10.dp)) {
             LifeMenu(LifePanel(remote = LifeState(enabled = true, features = LifeTool.entries.map {
-                LifeQuota(it.key, enabled = true, limit = 3, remaining = 2)
+                LifeFeature(it.key, enabled = true)
             }))) {}
         }
     }

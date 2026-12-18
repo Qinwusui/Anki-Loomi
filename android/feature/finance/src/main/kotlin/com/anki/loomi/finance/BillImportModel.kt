@@ -13,6 +13,7 @@ import com.anki.loomi.model.messageKey
 import com.anki.loomi.model.now
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.BillRefresh
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -28,6 +29,13 @@ import kotlinx.coroutines.withContext
 /** 预览仅在内存，确认后按账号与配对写入 SQLCipher。 */
 internal fun BillLine.snapshot(key: String): Snapshot =
     Snapshot(key, "bill-import/$batch/$index", codec.encodeToString(this))
+
+/** 判断只依据完整的在线流水。写入时还需核对旧行，防止迟到结果覆盖新回执。 */
+internal fun BillLine.refreshChange(key: String, live: Set<String>): BillRefresh? {
+    val refreshed = afterOnlineRefresh(live)
+    if (refreshed === this) return null
+    return BillRefresh(snapshot(key), refreshed.snapshot(key), chatTarget.takeIf { refreshed.stage == Stage.Removed })
+}
 
 /** 单向操作，异步动作都由同一屏幕模型串行接收。 */
 internal sealed interface ImportAction {
@@ -369,26 +377,24 @@ internal class BillImportModel(
     private suspend fun online(): BillState {
         val owner = state.value.owner
         require(valid(owner))
-        val accounts = api.accounts().filter { it.canImport(owner) }
-        require(valid(owner))
-        val history = api.transactions().filter { it.coupleId == owner.pair.id }
         val saved = load(owner.key)
+        val accounts = api.accounts()
+        require(valid(owner) && accounts.all { it.coupleId == owner.pair.id })
+        val editable = accounts.filter { it.canImport(owner) }
+        val history = api.transactions()
+        require(history.all { it.coupleId == owner.pair.id })
         val linked = if (state.value.reconciling) refundIds(owner.key) else emptySet()
         require(valid(owner))
         val live = history.mapTo(mutableSetOf()) { it.id }
         // 仅信任完整在线查询，不根据离线快照判断已删除。
-        val removed = saved.mapNotNull { line ->
-            val refreshed = line.afterOnlineRefresh(live)
-            if (refreshed === line) null else refreshed
-        }
-        if (removed.isNotEmpty()) sync.removeBillLinks(owner.key, removed.map { it.snapshot(owner.key) },
-            removed.filter { it.stage == Stage.Removed }.mapTo(hashSetOf()) { it.chatTarget })
-        val journal = if (removed.isEmpty()) saved else load(owner.key)
+        val changes = saved.mapNotNull { it.refreshChange(owner.key, live) }
+        if (changes.isNotEmpty()) sync.reconcileImports(owner.key, session, changes)
+        val journal = load(owner.key)
         require(valid(owner))
         reduce {
-            val selected = account.takeIf { old -> accounts.any { it.id == old } }
-                ?: if (rows.isEmpty()) accounts.firstOrNull()?.id.orEmpty() else ""
-            copy(accounts = accounts, history = history, journal = journal, account = selected, refundIds = linked)
+            val selected = account.takeIf { old -> editable.any { it.id == old } }
+                ?: if (rows.isEmpty()) editable.firstOrNull()?.id.orEmpty() else ""
+            copy(accounts = editable, history = history, journal = journal, account = selected, refundIds = linked)
         }
         return state.value
     }

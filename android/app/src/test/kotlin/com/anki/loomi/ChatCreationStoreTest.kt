@@ -1,6 +1,19 @@
 package com.anki.loomi
 
 import android.app.Application
+import androidx.lifecycle.ViewModelStore
+import com.anki.loomi.finance.FinanceViewModel
+import com.anki.loomi.finance.Intent as Ledger
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
+import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.setMain
 import androidx.room.Room
 import com.anki.loomi.database.*
 import com.anki.loomi.finance.ChatBillAdapter
@@ -23,6 +36,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
 
 /** 使用真实 SQLCipher 表结构和四类领域存储，网络仅模拟授权及撤回响应。 */
+@OptIn(ExperimentalCoroutinesApi::class)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
@@ -38,9 +52,12 @@ class ChatCreationStoreTest {
     private lateinit var member: Membership
     private lateinit var dao: ArchiveDao
 
-    private fun database(checks: suspend () -> Unit): Unit = runTest {
+    private fun database(checks: suspend TestScope.() -> Unit): Unit = runTest {
+        val main = StandardTestDispatcher(testScheduler)
         val app: Application = RuntimeEnvironment.getApplication()
-        val db = Room.inMemoryDatabaseBuilder(app, LoomiDatabase::class.java).build()
+        val db = Room.inMemoryDatabaseBuilder(app, LoomiDatabase::class.java)
+            .allowMainThreadQueries().setQueryCoroutineContext(main).build()
+        Dispatchers.setMain(main)
         try {
             val storage = mock(Storage::class.java)
             `when`(storage.open()).thenReturn(db)
@@ -55,7 +72,7 @@ class ChatCreationStoreTest {
             `when`(api.scheduledHistory("sid", 0)).thenReturn(listOf(row))
             `when`(api.scheduledHistory("sid", 1)).thenReturn(listOf(another))
             checks()
-        } finally { db.close() }
+        } finally { db.close(); Dispatchers.resetMain() }
     }
 
     private suspend fun edit(change: CreationChange = CreationChange.Load, ref: ChatSource = source): CreationBook =
@@ -241,5 +258,79 @@ class ChatCreationStoreTest {
         val replacement = edit(CreationChange.Add(draft.copy(amount = 600))).linked(CreationKind.Bill)
         assertEquals(600L, (replacement as CreationTarget.Bill).amount)
         assertNotEquals(batch, replacement.batch)
+    }
+
+    private val posted = Transaction("live", "pair", "bank", operatorId = "me", txType = "expense",
+        amountCents = 500, category = "吃饭", note = "午餐", occurredAt = 1800000000)
+    private val lunch = CreationDraft.Bill("午餐", mine, 500, "expense", "吃饭", 1800000000)
+
+    /** 模拟导入单笔已由服务端确认，后续刷新和清理均经过实际账本模型及 Room。 */
+    private suspend fun confirmLunch(): String {
+        val batch = (edit(CreationChange.Add(lunch)).linked(CreationKind.Bill) as CreationTarget.Bill).id
+        val section = "bill-import/$batch/0"
+        val raw = codec.parseToJsonElement(dao.read(member.key, section)!!).jsonObject
+        val saved = JsonObject(raw + mapOf("stage" to JsonPrimitive("Saved"),
+            "transaction" to codec.encodeToJsonElement(posted)))
+        dao.put(Snapshot(member.key, section, saved.toString()))
+        return batch
+    }
+
+    /** 删除后直接回聊天，无需再次进入导入页，原编号失效且允许重建。 */
+    @Test fun ledgerDeletionRemovesChatReceiptAndAllowsRecreation(): Unit = database {
+        val batch = confirmLunch()
+        val host = ViewModelStore()
+        try {
+            `when`(api.events).thenReturn(MutableSharedFlow())
+            `when`(api.accounts()).thenReturn(listOf(mine))
+            `when`(api.transactions()).thenReturn(listOf(posted), emptyList())
+            `when`(api.deleteTransaction(posted.id)).thenReturn(Accepted(true))
+            val vm = FinanceViewModel(api, sync, RuntimeEnvironment.getApplication(), StandardTestDispatcher(testScheduler))
+            host.put("finance", vm)
+            runCurrent()
+            assertEquals(listOf(posted), vm.state.value.transactions)
+            assertEquals(batch, edit().linked(CreationKind.Bill)?.id)
+            vm.accept(Ledger.DeleteTx(posted.id))
+            runCurrent()
+            assertTrue(vm.state.value.loaded && vm.state.value.transactions.isEmpty())
+            assertNull(edit().linked(CreationKind.Bill))
+            assertNull(dao.read(member.key, "chat-create/m"))
+            assertTrue(edit(CreationChange.LoadBills).duplicates(lunch).isEmpty())
+            assertNotEquals(batch, edit(CreationChange.Add(lunch)).linked(CreationKind.Bill)?.id)
+        } finally { host.clear() }
+    }
+
+    /** 流水请求先开始，空响应晚于新回执到达。旧结果不能清理本次请求尚未见过的确认。 */
+    @Test fun lateEmptyLedgerKeepsNewerChatReceipt(): Unit = database {
+        val host = ViewModelStore()
+        try {
+            `when`(api.events).thenReturn(MutableSharedFlow())
+            `when`(api.accounts()).thenReturn(listOf(mine))
+            lateinit var inflight: Continuation<List<Transaction>>
+            `when`(api.transactions()).thenAnswer { call ->
+                @Suppress("UNCHECKED_CAST")
+                inflight = call.rawArguments.last() as Continuation<List<Transaction>>
+                COROUTINE_SUSPENDED
+            }
+            val vm = FinanceViewModel(api, sync, RuntimeEnvironment.getApplication(), StandardTestDispatcher(testScheduler))
+            host.put("finance", vm)
+            runCurrent()
+            val batch = confirmLunch()
+            inflight.resume(emptyList())
+            runCurrent()
+            assertTrue(vm.state.value.loaded)
+            assertEquals(batch, edit().linked(CreationKind.Bill)?.id)
+        } finally { host.clear() }
+    }
+
+    /** 已提交的完整刷新不能被旧页面的流水结果覆盖，登录过期同样拒绝。 */
+    @Test fun olderPageAndOldSessionCannotRestoreDeletedLedger(): Unit = database {
+        val old = sync.beginLedgerRead(member.key)
+        val current = sync.beginLedgerRead(member.key)
+        sync.saveFinanceLedger(current, listOf(mine), emptyList(), emptyList())
+        rejected { sync.saveFinanceLedger(old, listOf(mine), listOf(posted), emptyList()) }
+        val previousSession = sync.beginLedgerRead(member.key)
+        auth.value = auth.value!!.copy(sessionId = "new")
+        rejected { sync.saveFinanceLedger(previousSession, listOf(mine), listOf(posted), emptyList()) }
+        assertTrue(dao.transactions(member.key)!!.isEmpty())
     }
 }

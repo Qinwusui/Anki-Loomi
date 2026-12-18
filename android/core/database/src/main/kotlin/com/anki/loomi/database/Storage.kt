@@ -255,6 +255,9 @@ interface TimelineDao {
     }
 }
 
+/** 账本请求发出前仅记录批次行和已入账流水的稳定编号。 */
+data class SavedReceipt(val section: String, val transactionId: String)
+
 @Dao
 interface ArchiveDao {
     @Upsert suspend fun put(row: Snapshot)
@@ -315,6 +318,13 @@ interface ArchiveDao {
     /** 一条记录仅占一个结果行，避免大文件超出 CursorWindow 单行限制。 */
     @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section GLOB 'bill-import/*' ORDER BY rowid DESC")
     suspend fun billImports(key: String): List<String>
+
+    /** 排除未决行。避免每次刷新将整个历史账单和商户信息加载到内存。 */
+    @Query("""SELECT section, json_extract(payload,'$.transaction.id') AS transactionId
+        FROM Snapshot WHERE owner=:key AND section GLOB 'bill-import/*'
+        AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.stage')='Saved'
+            AND length(json_extract(payload,'$.transaction.id'))>0 ELSE 0 END""")
+    suspend fun savedReceipts(key: String): List<SavedReceipt>
 
     /** 同一导入批次内的对账补差，账本刷新无需反序列化所有文件与通知记录。 */
     @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section GLOB 'bill-import/reconcile-*/*'")

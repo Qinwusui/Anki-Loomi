@@ -125,9 +125,23 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
             val cachedRows = archive.transactions(key).orEmpty()
             if (sync.member.value.key != key) return@perform
             render(cachedAccounts, cachedRows, state.value.month, key, complete = false)
+            val read = sync.beginLedgerRead(key)
+            val receipts = archive.savedReceipts(key)
             val accounts = api.accounts()
             val rows = api.transactions()
-            sync.saveFinanceLedger(key, accounts, rows)
+            val changes = withContext(io) {
+                val live = rows.mapTo(hashSetOf()) { it.id }
+                // 只重读本次消失的流水，批次期间若已被更正或撤销就跳过。
+                receipts.mapNotNull { receipt ->
+                    if (receipt.transactionId in live) return@mapNotNull null
+                    val raw = archive.read(key, receipt.section) ?: return@mapNotNull null
+                    val line = codec.decodeFromString<BillLine>(raw)
+                    if (line.stage != Stage.Saved || line.transaction?.id != receipt.transactionId ||
+                        line.snapshot(key).section != receipt.section) return@mapNotNull null
+                    line.refreshChange(key, live)
+                }
+            }
+            sync.saveFinanceLedger(read, accounts, rows, changes)
             if (sync.member.value.key != key) return@perform
             render(accounts, rows, state.value.month, key, complete = true)
         }

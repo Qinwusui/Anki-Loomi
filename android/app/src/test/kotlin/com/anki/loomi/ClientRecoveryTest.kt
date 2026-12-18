@@ -14,6 +14,7 @@ import com.anki.loomi.plaza.Intent as Plaza
 import com.anki.loomi.plaza.PlazaTab
 import com.anki.loomi.plaza.PlazaViewModel
 import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.LedgerRead
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,6 +50,8 @@ class ClientRecoveryTest {
     @Test fun previousPickerCannotAttachToNextRecord(): Unit = runTest(main) {
         val archive = mock(ArchiveDao::class.java)
         `when`(sync.archive()).thenReturn(archive)
+        `when`(sync.beginLedgerRead("a/pair")).thenReturn(mock(LedgerRead::class.java))
+        `when`(archive.savedReceipts("a/pair")).thenReturn(emptyList())
         `when`(api.accounts()).thenReturn(emptyList())
         `when`(api.transactions()).thenReturn(emptyList())
         val vm = FinanceViewModel(api, sync, app, main)

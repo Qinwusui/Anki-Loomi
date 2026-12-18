@@ -49,6 +49,12 @@ internal fun Membership.financeRetention(confirmedAbsent: Boolean = false): Stri
 internal fun Membership.acceptsFinance(expected: String): Boolean =
     paired && pair.id.isNotBlank() && uid.isNotBlank() && key == expected
 
+/** 只允许同一登录和配对最近发起的一次完整账本查询回写。 */
+class LedgerRead internal constructor(internal val key: String, internal val session: String)
+
+/** 预览时的批次快照与完整在线对账后的替换内容。仅删除时携带待清理的聊天关联编号。 */
+data class BillRefresh(val before: Snapshot, val after: Snapshot, val removed: String?)
+
 /** 界面和后台工作共享配对状态，账号切换会取消旧连接。 */
 class Sync(private val api: Api, private val storage: Storage, private val context: Context,
     private val io: CoroutineDispatcher) {
@@ -467,9 +473,27 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         }
     }
 
-    /** 仅允许相同关系回写完整账本，与归档清理共用配对锁。 */
-    suspend fun saveFinanceLedger(key: String, accounts: List<Account>, rows: List<Transaction>): Unit = gate.withLock {
+    private var ledgerRead: LedgerRead? = null
+
+    /** 在请求之前绑定原登录。新的刷新先开始时，旧请求不能覆盖较新的删除结果。 */
+    suspend fun beginLedgerRead(key: String): LedgerRead = gate.withLock {
+        val login = requireNotNull(api.sessions.first())
+        require(current.value.acceptsFinance(key) && login.user.id == current.value.uid)
+        LedgerRead(key, login.sessionId).also { ledgerRead = it }
+    }
+
+    /** 不含对账证据的缓存写入不清理已确认批次。 */
+    suspend fun saveFinanceLedger(key: String, accounts: List<Account>, rows: List<Transaction>): Unit =
+        commitLedger(key, accounts, rows, null, emptyList())
+
+    /** 完整刷新只移除请求前已存在且当前版本未变化的回执。 */
+    suspend fun saveFinanceLedger(read: LedgerRead, accounts: List<Account>, rows: List<Transaction>,
+        changes: List<BillRefresh>): Unit = commitLedger(read.key, accounts, rows, read, changes)
+
+    private suspend fun commitLedger(key: String, accounts: List<Account>, rows: List<Transaction>,
+        read: LedgerRead?, changes: List<BillRefresh>): Unit = gate.withLock {
         val active = current.value
+        if (read != null) require(ledgerRead === read && api.sessions.first()?.sessionId == read.session)
         require(active.acceptsFinance(key) && accounts.all { it.coupleId == active.pair.id } &&
             rows.all { it.coupleId == active.pair.id })
         val dao = archive()
@@ -487,9 +511,38 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         val db = storage.open()
         db.withTransaction {
             dao.saveBillImports(snapshots)
+            val removed = dao.applyBillRefresh(key, changes)
             db.timeline().pruneCreations(key) { kind, id ->
-                kind == CreationKind.Bill && id.startsWith("tx/") && id !in liveIds
+                kind == CreationKind.Bill && (id in removed || id.startsWith("tx/") && id !in liveIds)
             }
+            if (read != null) require(api.sessions.first()?.sessionId == read.session)
+        }
+        ledgerRead = null
+    }
+
+    /** 缓存和聊天引用共用事务。跳过请求期间刚变更的批次，尤其是新成功的回执。 */
+    private suspend fun ArchiveDao.applyBillRefresh(key: String, changes: List<BillRefresh>): Set<String> {
+        val removed = hashSetOf<String>()
+        for ((before, after, target) in changes) {
+            require(before.owner == key && after.owner == key && before.section == after.section &&
+                before.section.startsWith("bill-import/"))
+            if (read(key, before.section) != before.payload) continue
+            put(after)
+            if (target != null) removed.add(target)
+        }
+        return removed
+    }
+
+    /** 导入页的完整在线核对也只能清理原请求发出时已存在的回执。 */
+    suspend fun reconcileImports(key: String, session: String, changes: List<BillRefresh>): Unit = gate.withLock {
+        checkFavoriteOwner(key, session)
+        val db = storage.open()
+        db.withTransaction {
+            val removed = db.archive().applyBillRefresh(key, changes)
+            if (removed.isNotEmpty()) db.timeline().pruneCreations(key) { kind, id ->
+                kind == CreationKind.Bill && id in removed
+            }
+            checkFavoriteOwner(key, session)
         }
     }
 

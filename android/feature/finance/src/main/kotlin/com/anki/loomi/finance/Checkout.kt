@@ -25,7 +25,7 @@ internal data class CheckoutForm(
         if (notice != null && (!notice.normal || notice.kind != "expense" || notice.amount != remaining)) return null
         // 已有流水仅建立关联，使用真实分类和时间，不改写该笔流水。
         if (link != null) {
-            if (!link.matches(owner, account, remaining, seconds)) return null
+            if (!link.canLinkPurchase(owner, account, remaining, seconds)) return null
             return listOf(Bill("购物关联", "购物", link.occurredAt.ledgerTime(zone), link.occurredAt,
                 "支出", remaining, link.category, "", notice?.digest.orEmpty(), selected = true,
                 eventDigest = notice?.eventDigest.orEmpty()))
@@ -65,7 +65,13 @@ internal fun CheckoutRequest.receipt(book: TodoBook, owner: Membership, live: Li
     }
 }
 
-/** 本人同账户同时段支出才可关联，退回或消失的流水必须重新选择。 */
+/** 同配对同账户的同额支出均应提醒，共同账户可能已由伴侣记账。 */
 internal fun Transaction.matches(owner: Membership, account: String, total: Long, seconds: Long): Boolean =
-    id.isNotBlank() && owner.writable && operatorId == owner.uid && coupleId == owner.pair.id &&
+    id.isNotBlank() && owner.writable && coupleId == owner.pair.id &&
+        (operatorId == owner.uid || (operatorId.isNotBlank() && operatorId == owner.pair.partnerId)) &&
         accountId == account && txType == "expense" && amountCents == total && occurredAt in (seconds - 3600)..(seconds + 3600)
+
+
+/** 只有本人支出才能作为购物关联和恢复的凭证。 */
+internal fun Transaction.canLinkPurchase(owner: Membership, account: String, total: Long, seconds: Long): Boolean =
+    operatorId == owner.uid && matches(owner, account, total, seconds)

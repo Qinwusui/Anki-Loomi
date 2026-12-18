@@ -95,15 +95,16 @@ class BillPanelTest {
 
     /** 关联本人现有支出可以预览后解除，未决订单只能发出核对请求。 */
     @Test fun purchaseLinksAndRecoveryUseExplicitActions(): Unit {
-        val owner = Membership("me", Couple("pair", status = "active"))
-        val account = Account("mine", "pair", "me", "personal", "钱包", 0, "CNY")
+        val owner = Membership("me", Couple("pair", status = "active", partnerId = "partner"))
+        val account = Account("mine", "pair", null, "shared", "钱包", 0, "CNY")
         val row = TodoItem("a", "me", 1, Todo("米", shopping = Product("日常","1","袋")), assignee = "me")
         val form = CheckoutForm("3.00", "2026-12-01 20:00:00", account.id)
         val bill = form.plan(listOf(row), owner, listOf(account), zone)!!.single()
         val tx = Transaction("t", "pair", account.id, operatorId = "me", txType = "expense",
             amountCents = 300, occurredAt = bill.seconds, category = "日用")
         val held = HeldCheckout.create(owner,listOf(row),listOf(BillLine("o",1,0,bill,account.id)),null,null)
-        var s by mutableStateOf(CheckoutState(form, listOf(account), zone = zone, duplicates = listOf(tx)))
+        val partner = tx.copy(id = "other", operatorId = "partner")
+        var s by mutableStateOf(CheckoutState(form, listOf(account), zone = zone, duplicates = listOf(tx, partner)))
         val events = mutableListOf<CheckoutIntent>()
         ui.setContent {
             FluentGlassTheme { Column {
@@ -113,6 +114,11 @@ class BillPanelTest {
             } }
         }
         fun click(tag: String) { ui.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.OnClick) }
+        ui.onNodeWithTag("pay.match.other").assertExists()
+        ui.onNodeWithTag("pay.existing.other").assertDoesNotExist()
+        ui.runOnIdle { s = s.copy(form = form.copy(link = partner)) }
+        ui.onNodeWithTag("pay.confirm").assertIsNotEnabled()
+        ui.runOnIdle { s = s.copy(form = form) }
         click("pay.existing.t")
         ui.runOnIdle { assertEquals(tx, s.form.link) }
         click("pay.unlink.tx")

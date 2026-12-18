@@ -151,7 +151,9 @@ internal fun CheckoutPanel(state: CheckoutState, member: Membership, rows: List<
         Heading("附近时间有同额支出，请先核对")
         state.duplicates.forEach { tx ->
             Action("查看 ${tx.category} · ${tx.occurredAt.ledgerTime()}", "pay.match.${tx.id}") { open(tx.id) }
-            Action("预览关联 ¥${money(tx.amountCents)}", "pay.existing.${tx.id}", !state.busy) { edit(form.copy(link = tx)) }
+            if (tx.operatorId == member.uid && member.writable && tx.coupleId == member.pair.id) {
+                Action("预览关联 ¥${money(tx.amountCents)}", "pay.existing.${tx.id}", !state.busy) { edit(form.copy(link = tx)) }
+            } else Muted("伴侣已记这笔支出，请核对后再决定是否另记。")
         }
     }
     Muted("双方可见账户、实付、分类、时间和备注「购物」。本机清单和通知内容不分享。")

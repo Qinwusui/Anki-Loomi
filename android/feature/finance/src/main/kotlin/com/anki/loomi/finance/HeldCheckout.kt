@@ -47,7 +47,7 @@ internal fun PaymentInbox.finish(book: TodoBook, owner: Membership): Pair<Paymen
         val id = book.receipt[index]
         if (id.isEmpty()) return@mapIndexed line.removed()
         val tx = requireNotNull(live[id])
-        require(tx.matches(owner, line.account, line.bill.amount, line.bill.seconds) &&
+        require(tx.canLinkPurchase(owner, line.account, line.bill.amount, line.bill.seconds) &&
             tx.occurredAt == line.bill.seconds && tx.category == line.bill.category &&
             if (cart.link.isEmpty()) tx.note == "购物" else tx.id == cart.link)
         line.copy(stage = Stage.Saved, transaction = tx, existing = cart.link.isNotEmpty())

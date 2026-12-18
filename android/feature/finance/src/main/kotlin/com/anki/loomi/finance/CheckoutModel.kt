@@ -159,7 +159,7 @@ internal class CheckoutModel(private val api: Api, private val sync: Sync, priva
         val time = form.time.ledgerSeconds(s.zone, form.notice?.seconds) ?: seconds
         val matches = api.transactions().filter { tx -> tx.matches(owner, account.id, total, time) }
         checkSession(token)
-        if (form.link != null && form.link !in matches) {
+        if (form.link != null && (!form.link.canLinkPurchase(owner, account.id, total, time) || form.link !in matches)) {
             reduce { copy(form = form.copy(link = null), duplicates = matches, problem = "原流水已变化，请重新核对") }
             return
         }

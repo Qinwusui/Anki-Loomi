@@ -51,6 +51,9 @@ class CheckoutTest {
         val txs = lines.map { line -> Transaction("t"+line.index, "pair","id", operatorId = "me", txType = "expense",
             amountCents = line.bill.amount, category = line.bill.category, occurredAt = line.bill.seconds, note = "购物") }
         val yes = no.copy(committed = true, receipt = listOf("t0","t1"), posted = txs)
+        listOf(txs[0].copy(operatorId = "partner"), txs[0].copy(category = "变更"), txs[0].copy(note = "变更")).forEach {
+            assertThrows(IllegalArgumentException::class.java) { box.finish(yes.copy(posted = listOf(it,txs[1])),owner) }
+        }
         val result = box.finish(yes,owner)
         assertNull(result.first.held)
         assertTrue(result.first.pending.isEmpty())
@@ -58,6 +61,21 @@ class CheckoutTest {
         val removed = box.finish(yes.copy(receipt = listOf("", "t1"), posted = txs.drop(1)),owner)
         assertEquals(listOf(Stage.Removed,Stage.Saved), removed.second.map { it.stage })
         assertThrows(IllegalArgumentException::class.java) { box.finish(yes,owner.copy(uid = "other")) }
+    }
+
+    /** 共同账户双方的同额支出都要提示，但伴侣流水不能作为本人购物回执。 */
+    @Test fun sharedPartnerExpenseTriggersWarningButNeverGrantsLink(): Unit {
+        val member = owner.copy(pair = owner.pair.copy(partnerId = "partner"))
+        val shared = account.copy(poolType = "shared", ownerUserId = null)
+        val time = plan(form)!!.single().seconds
+        val tx = Transaction("partner-tx","pair","id",operatorId = "partner",txType = "expense",amountCents = 301,
+            category = "日用",note = "购物",occurredAt = time)
+        assertTrue(tx.matches(member, shared.id, 301, time))
+        assertFalse(tx.copy(coupleId = "old").matches(member, shared.id, 301, time))
+        assertFalse(tx.copy(occurredAt = time - 3601).matches(member, shared.id, 301, time))
+        assertNull(form.copy(link = tx).plan(listOf(item), member, listOf(shared), ZoneOffset.UTC))
+        val self = tx.copy(operatorId = owner.uid)
+        assertNotNull(form.copy(link = self).plan(listOf(item), member, listOf(shared), ZoneOffset.UTC))
     }
 
     @Test fun priorExpenseLinkIsRecheckedAndNotOwnedByImportUndo(): Unit {

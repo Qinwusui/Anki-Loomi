@@ -30,7 +30,7 @@ func (a *API) shared(v *gin.RouterGroup) {
 	v.POST("/chat/media/cancel", route(a.cancelAttachments))
 	v.GET("/media/sign/:id", route(a.sign))
 	v.GET("/media/download/:id", route(a.download))
-	for _, path := range []string{"chat/messages", "plaza/posts", "plaza/posts/:id/reactions", "plaza/albums", "plaza/albums/:id/photos", "plaza/guestbook", "finance/accounts", "finance/assets", "finance/jars", "finance/places", "finance/transactions", "anniversaries", "ldr/daily", "ldr/capsules", "ldr/footprints", "ldr/wishes", "ldr/cowatch"} {
+	for _, path := range []string{"chat/messages", "plaza/posts", "plaza/posts/:id/reactions", "plaza/albums", "plaza/albums/:id/photos", "plaza/guestbook", "finance/accounts", "finance/assets", "finance/jars", "finance/places", "finance/transactions", "calendar", "anniversaries", "ldr/daily", "ldr/capsules", "ldr/footprints", "ldr/wishes", "ldr/cowatch"} {
 		v.GET("/"+path, route(a.data))
 		v.POST("/"+path, route(a.data))
 	}
@@ -347,6 +347,17 @@ func (a *API) data(c *gin.Context) (any, error) {
 			return result, err
 		}
 		event = "finance.event"
+	case "calendar":
+		input, e := body[store.CalendarChange](c, write)
+		if e != nil {
+			return nil, e
+		}
+		op = func(ctx context.Context, g store.Group) (any, error) {
+			result, changed, err := g.Calendar.Calendar(ctx, input)
+			fresh = changed
+			return result, err
+		}
+		event = "calendar.changed"
 	case "finance/assets":
 		var input *store.AssetChange
 		if write {
@@ -459,7 +470,7 @@ func (a *API) data(c *gin.Context) (any, error) {
 	if write && event != "" && fresh {
 		// Only invalidate the ledger. Investment details belong on the authorized read path.
 		payload := result
-		if path == "finance/assets" || path == "finance/jars" || path == "finance/places" {
+		if path == "calendar" || path == "finance/assets" || path == "finance/jars" || path == "finance/places" {
 			payload = nil
 		}
 		a.Hub.Publish(pair, uid, event, payload)

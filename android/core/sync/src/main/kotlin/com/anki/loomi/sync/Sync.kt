@@ -22,6 +22,7 @@ import kotlinx.serialization.encodeToString
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import java.util.concurrent.TimeUnit
+import java.time.Instant
 
 /** 新消息与已读、撤回事件共用一个有序流，避免先撤销再补发通知。 */
 sealed interface ChatNotice {
@@ -362,6 +363,49 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         archive().saveBillImports(rows)
     }
 
+    /** 与解绑、冷静期、提醒投递共用配对锁。只持久化本人日程，邀请和授权日期均不落盘。 */
+    suspend fun editCalendar(key: String, session: String,
+        edit: (List<PersonalPlan>) -> List<PersonalPlan>): List<PersonalPlan> = gate.withLock {
+        val identity = current.value
+        require(identity.writable && identity.acceptsFinance(key) && api.sessions.first()?.sessionId == session)
+        val dao = archive()
+        val previous = dao.read(key, "calendar")?.let { codec.decodeFromString<List<PersonalPlan>>(it) }.orEmpty()
+        val next = withContext(io) { edit(previous) }
+        require(next.distinctBy { it.item.id }.size == next.size && next.all {
+            it.item.owner == identity.uid && it.minutes in 0..10080 && it.item.plan.valid()
+        })
+        require(current.value.key == key && api.sessions.first()?.sessionId == session)
+        if (next != previous) {
+            val data = codec.encodeToString(next)
+            require(data.toByteArray().size <= 1_500_000)
+            dao.put(Snapshot(key, "calendar", data))
+        }
+        next
+    }
+
+    /** 保存成功后立即检查新提醒。WorkManager 定期补偿系统延迟。 */
+    suspend fun armCalendar(sessionId: String): Unit {
+        val session = api.sessions.first()?.takeIf { it.sessionId == sessionId } ?: return
+        checkPlanReminders(session)
+    }
+
+    /** 以最新档案重算，旧任务不持有日程内容，也不能在退出后补发。 */
+    suspend fun checkPlanReminders(session: Session): Unit {
+        val active = member.value
+        if (!active.writable || active.uid != session.user.id) return
+        val now = Instant.now()
+        val next = editCalendar(active.key, session.sessionId) { rows ->
+            if (current.value.key != active.key) return@editCalendar rows
+            val due = rows.map { it.due(now) }
+            if (due.none { it != null } || !notifyCalendar(context, due.count { it != null })) rows
+            else rows.mapIndexed { index, row ->
+                val day = due[index] ?: return@mapIndexed row
+                row.copy(delivered = (row.delivered + day.toString()).takeLast(40))
+            }
+        }
+        withContext(io) { queuePlanReminder(context, next, now) }
+    }
+
     /** 生活偏好只写入当前可写配对的加密档案，与解绑共用同一把锁。 */
     suspend fun saveLifeHome(key: String, payload: String): Unit = gate.withLock {
         val active = current.value
@@ -506,6 +550,8 @@ fun schedule(context: Context) {
     val manager = WorkManager.getInstance(context)
     manager.enqueueUniquePeriodicWork("loomi.report", ExistingPeriodicWorkPolicy.KEEP,
         PeriodicWorkRequestBuilder<PresenceWorker>(15, TimeUnit.MINUTES).setConstraints(connected).build())
+    manager.enqueueUniquePeriodicWork("loomi.calendar.check", ExistingPeriodicWorkPolicy.KEEP,
+        PeriodicWorkRequestBuilder<CalendarWorker>(15, TimeUnit.MINUTES).build())
     manager.enqueueUniquePeriodicWork("loomi.dates", ExistingPeriodicWorkPolicy.KEEP,
         PeriodicWorkRequestBuilder<ReminderWorker>(6, TimeUnit.HOURS).build())
 }

@@ -28,6 +28,9 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import com.anki.loomi.anniversary.AnniversaryScreen
 import com.anki.loomi.anniversary.LifeHomeScreen
 import com.anki.loomi.anniversary.LifeHomeState
+import com.anki.loomi.anniversary.CalendarState
+import com.anki.loomi.anniversary.CalendarIntent
+import java.time.LocalDate
 import com.anki.loomi.anniversary.LifeAction
 import com.anki.loomi.anniversary.LifePreferences
 import com.anki.loomi.sync.DATE_TARGET
@@ -185,6 +188,38 @@ class FluentHostTest {
         node("life.today").assertIsDisplayed()
         ui.runOnIdle { assertNull(target); target = member.key }
         node("dates.return").assertIsDisplayed()
+    }
+
+    /** 日历模式、私有新增、受邀者预览与明确接受。 */
+    @Test fun calendarModesAndConsent(): Unit {
+        val sent = mutableListOf<LifeAction>()
+        val today = LocalDate.of(2026, 12, 18)
+        val item = CalendarItem("one", "other", 1, PlanStatus.Pending,
+            Plan("夜班", today.toString(), "22:00", "07:00", "UTC"))
+        val state = LifeHomeState(today = today, preferences = LifePreferences(),
+            calendar = CalendarState(ready = true, online = true, inbox = listOf(item)))
+        paired { LifeHomeScreen(state, { sent.add(it) }, {}, {}, {}) }
+        node("life.quick.Calendar").performClick()
+        node("cal.Week").performClick()
+        node("cal.List").performClick()
+        node("cal.add").performScrollTo().performClick()
+        node("cal.title").performTextInput("排班")
+        node("cal.Shift").performScrollTo().performClick()
+        node("cal.more").performScrollTo().performClick()
+        node("cal.Rotation").performScrollTo().performClick()
+        node("cal.rotation.3on1off").performScrollTo().performClick()
+        node("cal.rotation.day.2").performScrollTo().performClick()
+        node("cal.save").performScrollTo().performClick()
+        ui.runOnIdle {
+            val save = sent.filterIsInstance<LifeAction.Calendar>().map { it.intent }
+                .filterIsInstance<CalendarIntent.Save>().single()
+            assertEquals("1010", save.plan.rotation)
+            assertEquals(PlanKind.Shift, save.plan.kind)
+        }
+        node("sheet.close").performClick()
+        node("life.pending").performClick()
+        node("cal.accept.one").performScrollTo().performClick()
+        ui.runOnIdle { assertTrue(sent.contains(LifeAction.Calendar(CalendarIntent.Remote(item, PlanAction.Accept)))) }
     }
 
     /** 调整排序、跳过示例、进入日历与待处理走相同真实回调。 */

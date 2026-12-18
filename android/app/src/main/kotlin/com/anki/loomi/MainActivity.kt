@@ -345,7 +345,12 @@ class MainActivity : ComponentActivity() {
                                                 references?.quoteOrLegacy("transaction", tx.id, legacy) ?: legacy()
                                             },
                                         )
-                                        Tab.Life -> LifeHomeRoute(links.openAnniversary, links.openChat, links.openFinance)
+                                        Tab.Life -> if (call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle) {
+                                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                Muted("正在共享屏幕，结束共享后可查看生活日历")
+                                            }
+                                        } else LifeHomeRoute(links.openAnniversary, links.openChat, links.openFinance,
+                                            active.sessionId, active.user.gender == "female")
                                         Tab.Anniversary -> AnniversaryRoute(back)
                                         Tab.Me -> {
                                             // 一起看可以最小化，投屏发起方不能把私人日历和编辑弹窗投给对方。

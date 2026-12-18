@@ -89,6 +89,7 @@ type Couples interface {
 	Ping(context.Context) error
 }
 type Group struct {
+	Calendar    Calendar
 	Attachments Attachments
 	Pair        Pair
 	Chat        Chat

@@ -27,6 +27,7 @@ enum class LifeShortcut(val label: String, val available: Boolean = true) {
 
 /** 生活首页的宿主事件、刷新及偏好操作。 */
 sealed interface LifeAction {
+    data class Calendar(val intent: CalendarIntent) : LifeAction
     data object Start : LifeAction
     data object Stop : LifeAction
     data object Refresh : LifeAction
@@ -55,7 +56,7 @@ data class LifePreferences(
         LifeAction.Skip -> copy(seen = true)
         is LifeAction.Pin -> move(action.item, 0)
         is LifeAction.Move -> move(action.item, sorted.indexOf(action.item) + action.delta)
-        LifeAction.Refresh, LifeAction.Start, LifeAction.Stop -> this
+        LifeAction.Refresh, LifeAction.Start, LifeAction.Stop, is LifeAction.Calendar -> this
     }
 
     private fun move(item: LifeShortcut, position: Int): LifePreferences {
@@ -95,6 +96,7 @@ data class LifeHomeState(
     val datesFailed: Boolean = false,
     val localFailed: Boolean = false,
     val saving: Boolean = false,
+    val calendar: CalendarState = CalendarState(),
 )
 
 /** 页面只读取当前配对数据。离开时取消请求和订阅，回来后重读纪念页修改。 */
@@ -109,15 +111,21 @@ internal class LifeHomeModel(
     private var refresh: Job? = null
     private var rows = emptyList<Entry>()
 
+    private val calendar = CalendarController(api, sync, io, day, { rows }, { state.value.calendar },
+        { change -> reduce { copy(calendar = calendar.change()) } }, ::emit, ::perform)
+
     override fun accept(intent: LifeAction): Unit {
         when (intent) {
+            is LifeAction.Calendar -> calendar.dispatch(intent.intent)
             LifeAction.Stop -> {
+                calendar.stop()
                 active?.cancel()
                 refresh?.cancel()
             }
             LifeAction.Start, LifeAction.Refresh -> {
                 if (sync.member.value.key != owner) return
                 if (active?.isActive != true) observe()
+                if (intent == LifeAction.Refresh) calendar.dispatch(CalendarIntent.Refresh)
                 load()
             }
             LifeAction.Skip, is LifeAction.Pin, is LifeAction.Move -> save(intent)
@@ -198,7 +206,10 @@ internal class LifeHomeModel(
         val today = day()
         val entries = rows
         val list = withContext(io) { agenda(today, pair, entries) }
-        if (entries === rows && sync.member.value.key == owner) reduce { copy(today = today, dates = list) }
+        if (entries === rows && sync.member.value.key == owner) {
+            reduce { copy(today = today, dates = list) }
+            calendar.render()
+        }
     }
 
     /** 保持排序与落盘一致，失败时原位置仍可重试。 */

@@ -1,8 +1,6 @@
 package com.anki.loomi.anniversary
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material3.Text
@@ -23,11 +21,14 @@ import org.koin.compose.viewmodel.koinViewModel
 
 /** 路由持有模型，导航由宿主完成，避免直接依赖聊天和账本模块。 */
 @Composable
-fun LifeHomeRoute(anniversary: () -> Unit, chat: () -> Unit, finance: () -> Unit): Unit {
+fun LifeHomeRoute(anniversary: () -> Unit, chat: () -> Unit, finance: () -> Unit,
+    session: String = "", female: Boolean = false): Unit {
     val vm = koinViewModel<LifeHomeModel>()
     val state by vm.state.collectAsStateWithLifecycle()
-    LifecycleResumeEffect(vm) {
+    val member = LocalMember.current
+    LifecycleResumeEffect(vm, session, member.writable) {
         vm.accept(LifeAction.Start)
+        if (member.writable && session.isNotBlank()) vm.accept(LifeAction.Calendar(CalendarIntent.Start(session, female)))
         onPauseOrDispose { vm.accept(LifeAction.Stop) }
     }
     Notices(vm.effects)
@@ -52,7 +53,9 @@ fun LifeHomeScreen(
     val decision = decisions?.openDecision
     val next = decisions?.pendingAction
     val quick = remember(prefs, decision != null) { prefs?.quick(decision != null).orEmpty() }
-    val pending = state.failedMessages + (if (next != null) 1 else 0) +
+    val calendar = state.calendar
+    val dates = remember(state.dates, calendar.soon) { (state.dates + calendar.soon).sortedBy { it.date } }
+    val pending = calendar.inbox.size + (if (calendar.failed) 1 else 0) + state.failedMessages + (if (next != null) 1 else 0) +
         (if (state.datesFailed || state.localFailed) 1 else 0)
     var panel by rememberSaveable(member.key) { mutableStateOf<Panel?>(null) }
     fun close() { panel = null }
@@ -76,8 +79,8 @@ fun LifeHomeScreen(
         item {
             HeroGlassCard("life.today") {
                 val today = state.today
-                val current = remember(state.dates, today) { state.dates.takeWhile { it.date == today } }
-                val soon = remember(state.dates, today) { state.dates.drop(current.size) }
+                val current = remember(dates, today) { dates.takeWhile { it.date == today } }
+                val soon = remember(dates, today) { dates.drop(current.size) }
                 Heading("今天")
                 if (current.isEmpty()) Muted(if (today == null) "正在读取安排…" else "暂无安排")
                 current.take(2).forEach { Text(it.title) }
@@ -122,14 +125,10 @@ fun LifeHomeScreen(
     })
     when (panel) {
         Panel.Calendar -> FluentSheet("日历", ::close, Modifier.testTag("life.calendar"), sheetGesturesEnabled = false) {
-            Muted("纪念日与下次见面")
-            if (state.dates.isEmpty()) Muted("暂无安排")
-            if (state.datesFailed) Muted("仅显示本机记录，可在待处理中重试")
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(state.dates) { DateLine(it) }
-            }
+            CalendarPanel(calendar, state.today ?: LocalDate.now()) { send(LifeAction.Calendar(it)) }
         }
         Panel.Pending -> FluentSheet("待处理", ::close, Modifier.testTag("life.inbox")) {
+            CalendarInbox(calendar) { send(LifeAction.Calendar(it)) }
             if (pending == 0) Muted("暂时没有需要你处理的事项")
             if (next != null && decision != null) {
                 LifeButton("一起决定 · $next", "life.invite") { close(); decision() }
@@ -180,7 +179,7 @@ fun LifeHomeScreen(
 
 /** 统一最小触控高度，重复排序操作带上对应功能的读屏名称。 */
 @Composable
-private fun LifeButton(label: String, tag: String, modifier: Modifier = Modifier, enabled: Boolean = true,
+internal fun LifeButton(label: String, tag: String, modifier: Modifier = Modifier, enabled: Boolean = true,
     subject: String? = null, click: () -> Unit): Unit {
     FluentButton(label, ButtonStyle.Tonal, modifier.heightIn(min = 48.dp).testTag(tag).semantics {
         if (subject != null) contentDescription = "$label$subject"

@@ -212,6 +212,13 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         }
     }
 
+    /** 会话绑定读取，旧服务 404 由生活页降级为本机日程。 */
+    suspend fun calendar(sessionId: String): CalendarBook = call("calendar", expectedSessionId = sessionId)
+
+    /** 只有明确确认才发送预览的版本，个人提醒留在本机。 */
+    suspend fun changeCalendar(change: CalendarChange, sessionId: String): CalendarBook =
+        call("calendar", codec.encodeToString(change), expectedSessionId = sessionId)
+
     /** 本人记录与伴侣日期使用不同响应类型，避免将私密字段带入只读日历。 */
     suspend fun cycle(sessionId: String): CycleBook = call("cycle", expectedSessionId = sessionId)
     suspend fun saveCycle(value: CycleUpdate, sessionId: String): CycleBook =

@@ -47,6 +47,10 @@ class ReadingDatabaseTest {
             val owner = sync.refresh().key
             val dao = db.archive()
             dao.put(Snapshot("other/pair", "life-home", "other"))
+            val plan = Plan("私有", "2026-01-01", "09:00", "10:00", "UTC")
+            val local = PersonalPlan(CalendarItem("one", "me", 0, PlanStatus.Private, plan))
+            assertEquals(listOf(local), sync.editCalendar(owner, "sid") { listOf(local) })
+            try { sync.editCalendar(owner, "stale") { emptyList() }; fail() } catch (_: IllegalArgumentException) { }
             sync.saveLifeHome(owner, "mine")
             sync.saveDates(owner, listOf(Entry("date")))
             db.timeline().enqueue(Outbox("1", owner, "", failed = true))
@@ -55,10 +59,13 @@ class ReadingDatabaseTest {
             assertEquals(1, db.timeline().failedCount(owner).first())
             sync.refresh()
             try { sync.saveLifeHome(owner, "denied"); fail() } catch (_: IllegalArgumentException) { }
+            try { sync.editCalendar(owner, "sid") { emptyList() }; fail() } catch (_: IllegalArgumentException) { }
+            assertTrue(dao.read(owner, "calendar")!!.contains("私有"))
             assertEquals("mine", dao.read(owner, "life-home"))
             sync.refresh()
             try { sync.saveLifeHome(owner, "late"); fail() } catch (_: IllegalArgumentException) { }
             try { sync.saveDates(owner, emptyList()); fail() } catch (_: IllegalArgumentException) { }
+            assertNull(dao.read(owner, "calendar"))
             assertNull(dao.read(owner, "life-home"))
             assertNull(dao.anniversaries(owner))
             assertEquals("other", dao.read("other/pair", "life-home"))

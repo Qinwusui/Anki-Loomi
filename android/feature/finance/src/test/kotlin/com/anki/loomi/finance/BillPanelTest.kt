@@ -4,6 +4,9 @@ import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.ComponentName
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.provider.Telephony
 import org.robolectric.Shadows.shadowOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -181,6 +184,24 @@ class BillPanelTest {
         ui.runOnIdle { assertEquals(setOf(PaymentSource.Cmb), accepted?.enabled) }
         manager.setNotificationListenerAccessGranted(service, false)
         assertFalse(context.paymentGranted())
+    }
+
+    @Test fun customBankRejectsNonDefaultSmsClientEvenWithDisabledReceiver() {
+        val context = RuntimeEnvironment.getApplication()
+        val pm = context.packageManager
+        val receiver = ComponentName("org.example.unlisted", "org.example.unlisted.Inbox")
+        val shadow = shadowOf(pm)
+        shadow.addReceiverIfNotPresent(receiver)
+        shadow.addIntentFilterForReceiver(receiver, IntentFilter(Telephony.Sms.Intents.SMS_DELIVER_ACTION))
+        val custom = PaymentSource.Custom
+        val rules = PaymentRules(setOf(custom), mapOf(custom to "{方向}{金额}元"), receiver.packageName)
+        assertNotEquals(receiver.packageName, Telephony.Sms.getDefaultSmsPackage(context))
+        assertFalse(context.bankAllowed(rules))
+        pm.setComponentEnabledSetting(receiver, PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.DONT_KILL_APP)
+        assertFalse(context.bankAllowed(rules))
+        // 另一包声明的接收器不会让选中的普通银行一同被拒绝。
+        assertTrue(context.bankAllowed(rules.copy(customPackage = "org.example.another")))
     }
 
     @Test fun rejectNotificationsWithSensitiveExpandedOrSummaryContent() {

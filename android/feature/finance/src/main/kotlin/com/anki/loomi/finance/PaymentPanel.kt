@@ -85,7 +85,7 @@ internal fun PaymentSettings(state: BillState, send: (ImportAction) -> Unit): Un
             }
             if (source == editing) key(source) {
                 if (source == PaymentSource.Custom) {
-                    Muted("仅选择本人的银行应用，匹配「交易提醒」「交易通知」「动账提醒」「动账通知」。请核对包名，不要选择短信或聊天应用。")
+                    Muted("请本人核对已安装银行应用的完整包名。恋屿无法认证银行身份，请勿选择短信或聊天应用。仅匹配「交易提醒」「交易通知」「动账提醒」「动账通知」。")
                     Action("从系统选择银行应用", "payments.chooseBank") {
                         try {
                             val apps = SystemIntent(SystemIntent.ACTION_MAIN).addCategory(SystemIntent.CATEGORY_LAUNCHER)
@@ -108,7 +108,7 @@ internal fun PaymentSettings(state: BillState, send: (ImportAction) -> Unit): Un
             }
         }
         val bankAllowed = remember(rules, granted) { context.bankAllowed(rules) }
-        if (!bankAllowed) Muted("请核对自选银行包名，不能使用短信或聊天应用。")
+        if (!bankAllowed) Muted("请核对自选银行包名。短信应用、已知聊天应用或无法完成安全检查时不能开启。")
         else if (!rules.valid) Muted("请勾选来源，检查每个已选银行及自定义规则。")
         if (!granted) Muted("尚未授权。系统授权后仍需本人保存开启。")
         FluentButton("保存并开启", ButtonStyle.Primary,

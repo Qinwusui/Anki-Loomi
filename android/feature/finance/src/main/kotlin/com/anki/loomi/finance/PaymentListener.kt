@@ -4,6 +4,8 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent as SystemIntent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
@@ -13,6 +15,7 @@ import android.service.notification.StatusBarNotification
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.Sync
 import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -41,12 +44,21 @@ internal fun Context.paymentGranted(): Boolean {
     }
 }
 
-/** 设置时和每次自选银行通知到达时重新确认，防止更换默认短信应用绕过排除。 */
+/** 只查询选中的包。默认处理器会变化，已停用的短信接收器也不能成为绕过入口。 */
 internal fun Context.bankAllowed(rules: PaymentRules): Boolean {
     if (PaymentSource.Custom !in rules.enabled) return true
+    val pkg = rules.customPackage
+    if (rules.sourceFor(pkg) != PaymentSource.Custom) return false
     return try {
-        rules.sourceFor(rules.customPackage, Telephony.Sms.getDefaultSmsPackage(this)) == PaymentSource.Custom
-    } catch (_: SecurityException) {
+        if (pkg == Telephony.Sms.getDefaultSmsPackage(this)) return false
+        val delivery = SystemIntent(Telephony.Sms.Intents.SMS_DELIVER_ACTION).setPackage(pkg)
+        val flags = PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS or
+            PackageManager.MATCH_DIRECT_BOOT_AWARE or PackageManager.MATCH_DIRECT_BOOT_UNAWARE
+        packageManager.queryBroadcastReceivers(delivery, flags).isEmpty()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: RuntimeException) {
+        // 系统拒绝查询或包管理服务异常时，不允许将此包作为银行处理。
         false
     }
 }

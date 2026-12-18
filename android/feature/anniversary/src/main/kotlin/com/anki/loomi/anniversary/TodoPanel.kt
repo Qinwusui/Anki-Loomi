@@ -106,7 +106,15 @@ internal fun TodoPanel(s: TodoState, exchange: () -> Unit, send: (TodoIntent) ->
                 Muted(s.unresolved)
                 LifeButton("重新编辑", "todo.recheck") {
                     detail = other.id
+                    // 只恢复本人相对已授权新版本的修改，未变字段仍跟随当前版本。
+                    val mine = conflict.task
+                    val latest = other.task
                     editor = TodoEditor(other.id, other.revision, conflict.changes?.title, conflict.changes?.steps,
+                        due = mine.date.isNotEmpty().takeIf { it != latest.date.isNotEmpty() },
+                        date = mine.date.takeUnless { it == latest.date },
+                        time = mine.time.takeUnless { it == latest.time },
+                        zone = mine.zone.takeUnless { it == latest.zone },
+                        repeat = mine.repeat.takeUnless { it == latest.repeat },
                         minutes = conflict.minutes.toString())
                     send(TodoIntent.Dismiss)
                 }

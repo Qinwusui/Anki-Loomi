@@ -231,6 +231,34 @@ class FluentHostTest {
         }
     }
 
+    /** 重编冲突标题须保留已改过的截止、时间、时区、重复、提醒。 */
+    @Test fun todoConflictRecheckPreservesDeadlineAndRhythm(): Unit {
+        val remote = Todo("新标题", date = "2027-02-01", time = "10:00", zone = "UTC", repeat = Rhythm.Monthly)
+        val mine = remote.copy(date = "2027-02-11", time = "18:15", zone = "Asia/Shanghai", repeat = Rhythm.Weekly)
+        val row = TodoItem("a", "other", 2, remote)
+        var tasks by mutableStateOf(TodoState(ready = true, online = true, rows = listOf(row),
+            unresolved = "标题修改需重新核对", conflict = TodoIntent.Save(row, mine, 30)))
+        val sent = mutableListOf<LifeAction>()
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(listOf("Todo")), todos = tasks),
+            {
+                if (it == LifeAction.Tasks(TodoIntent.Dismiss)) tasks = tasks.copy(conflict = null, unresolved = "")
+                else sent.add(it)
+            }, {}, {}, {}) }
+        node("life.quick.Todo").performClick()
+        node("todo.recheck").performScrollTo().performClick()
+        node("todo.title").performTextReplacement("重新核对")
+        node("todo.date").assertTextContains(mine.date)
+        node("todo.time").assertTextContains(mine.time)
+        node("todo.zone").assertTextContains(mine.zone)
+        node("todo.Weekly").assertIsNotEnabled()
+        node("todo.save").performScrollTo().performClick()
+        ui.runOnIdle {
+            val save = (sent.single() as LifeAction.Tasks).intent as TodoIntent.Save
+            assertEquals(mine.copy(title = "重新核对"), save.task)
+            assertEquals(30, save.minutes)
+        }
+    }
+
     /** 对方插入新项后，只有在最新版本上重新点选的子任务才能提交。 */
     @Test fun todoConflictRequiresExplicitStepChoice(): Unit {
         val task = Todo("行李", listOf(TodoStep("新增"), TodoStep("旧项")))

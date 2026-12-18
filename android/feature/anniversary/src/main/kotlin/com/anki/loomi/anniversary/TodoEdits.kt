@@ -85,6 +85,7 @@ internal class TodoRetry(save: TodoIntent.Save) {
     private val title: TextEdit?
     private val steps: TextEdit?
     val reselect: Boolean
+    private val advanceFrom: String?
     private val date: String?
     private val time: String?
     private val zone: String?
@@ -97,8 +98,12 @@ internal class TodoRetry(save: TodoIntent.Save) {
         val mine = save.task
         title = save.changes?.title
         steps = save.changes?.steps
-        // 无稳定行标识，遇到并发变化必须由本人逐项重新确认。
-        reselect = steps == null && mine.steps != base.steps
+        // 完成重复项会整体清空子任务。日期已变化时不再清空另一方的新一期。
+        advanceFrom = base.date.takeIf {
+            save.changes == null && mine.date != base.date && base.repeat != Rhythm.Once && mine == base.complete()
+        }
+        // 手动勾选无稳定行标识，遇到并发变化必须由本人逐项重新确认。
+        reselect = advanceFrom == null && steps == null && mine.steps != base.steps
         date = mine.date.takeUnless { it == base.date }
         time = mine.time.takeUnless { it == base.time }
         zone = mine.zone.takeUnless { it == base.zone }
@@ -116,6 +121,10 @@ internal class TodoRetry(save: TodoIntent.Save) {
     /** 将改动叠加在获授权的新行上，用户仍需确认后才能写入。 */
     fun preview(current: TodoItem): TodoIntent.Save {
         val base = current.task
+        if (advanceFrom != null) {
+            val next = if (base.date == advanceFrom && base.repeat != Rhythm.Once && !base.done) base.complete() else base
+            return TodoIntent.Save(current, next, minutes)
+        }
         val lines = steps?.applyTo(base.lines())?.let { base.editedSteps(it) } ?: base.steps
         val task = base.copy(title = title?.applyTo(base.title) ?: base.title,
             steps = lines,

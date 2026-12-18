@@ -172,5 +172,20 @@ class TodoControllerTest {
         assertEquals(latest.task.steps, TodoRetry(myChange).preview(latest).task.steps)
     }
 
+    /** 完成进入下期是整期重置，不按旧子任务位置套用勾选。 */
+    @Test fun nextOccurrenceDoesNotRequireTogglingAnyStep(): Unit {
+        val initial = Todo("每周", listOf(TodoStep("收拾", true)), "2027-02-01", "08:00", "UTC", Rhythm.Weekly)
+        val before = TodoItem("a", "other", 1, initial)
+        val retry = TodoRetry(TodoIntent.Save(before, initial.complete(), 0))
+        val latest = before.copy(revision = 2, task = initial.copy(steps = listOf(TodoStep("收拾"))))
+        assertFalse(retry.reselect)
+        assertEquals(latest.task.complete(), retry.preview(latest).task)
+        val inserted = latest.copy(task = initial.copy(steps = listOf(TodoStep("新增", true), TodoStep("收拾"))))
+        assertEquals(inserted.task.complete(), retry.preview(inserted).task)
+        val advanced = before.copy(revision = 2, task = initial.complete().copy(steps = listOf(TodoStep("下期", true))))
+        assertEquals(advanced.task, retry.preview(advanced).task)
+        assertTrue(TodoRetry(TodoIntent.Save(before, latest.task, 0)).reselect)
+    }
+
     private fun anyEdit(): (TodoStore) -> TodoStore = any<(TodoStore) -> TodoStore>() ?: { it }
 }

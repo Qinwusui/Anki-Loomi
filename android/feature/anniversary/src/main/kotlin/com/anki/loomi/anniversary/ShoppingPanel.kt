@@ -42,7 +42,8 @@ typealias CheckoutContent = @Composable (List<TodoItem>, () -> Unit) -> Unit
 /** 新建、认领、邀请与勾选共用待办的串行写入及撤销权限。 */
 @Composable
 internal fun ShoppingPanel(s: TodoState, exchange: () -> Unit, checkout: CheckoutContent,
-    open: (String) -> Unit, sources: @Composable (String) -> Unit, send: (TodoIntent) -> Unit): Unit {
+    open: (String) -> Unit, sources: @Composable (String) -> Unit, single: Boolean = false,
+    send: (TodoIntent) -> Unit): Unit {
     val member = LocalMember.current
     val enabled = member.writable && s.ready && !s.busy && !s.checking
     val rows = remember(s.rows) { s.rows.filter { it.task.shopping != null } }
@@ -61,7 +62,7 @@ internal fun ShoppingPanel(s: TodoState, exchange: () -> Unit, checkout: Checkou
         return
     }
     val groups = remember(rows) { rows.groupBy { it.task.shopping?.list.orEmpty() } }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (!single) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         LifeButton("添加商品", "shop.add", enabled = enabled) { form = ProductForm() }
         LifeButton("加密交换", "shop.exchange", enabled = enabled, click = exchange)
         LifeButton("刷新", "shop.refresh", enabled = !s.busy) { send(TodoIntent.Refresh) }
@@ -69,7 +70,7 @@ internal fun ShoppingPanel(s: TodoState, exchange: () -> Unit, checkout: Checkou
     Muted(if (s.online && s.shopping) "新商品仅本机。同步后请先认领，再按同一清单一起结账。"
         else "仅本机。联网且服务支持购物后可同步、认领和指派。")
     // 已成交的购物单可能已被删除，核对未决付款不能依赖再次勾选原商品。
-    LifeButton("核对未决付款", "shop.recover", enabled = enabled) { refs = emptySet(); paying = true }
+    if (!single) LifeButton("核对未决付款", "shop.recover", enabled = enabled) { refs = emptySet(); paying = true }
     if (refs.isNotEmpty() && selected.isEmpty()) {
         Muted("所选商品已变化，请重新勾选")
         LifeButton("清空选择", "shop.clear") { refs = emptySet() }
@@ -82,7 +83,7 @@ internal fun ShoppingPanel(s: TodoState, exchange: () -> Unit, checkout: Checkou
     }
     groups.forEach { (name, items) ->
         Heading(name)
-        LifeButton("再加一项", "shop.more.${items.first().id}", enabled = enabled, subject = name) {
+        if (!single) LifeButton("再加一项", "shop.more.${items.first().id}", enabled = enabled, subject = name) {
             form = ProductForm(list = name)
         }
         items.forEach { row ->

@@ -37,6 +37,7 @@ internal sealed interface ImportAction {
     data class Correct(val item: Comparison) : ImportAction
     data class CompareAccount(val id: String) : ImportAction
     data object DropPending : ImportAction
+    data class DropChat(val line: BillLine) : ImportAction
     data class Files(val uris: List<Uri>) : ImportAction
     data class SkipNotice(val digest: String) : ImportAction
     data class Start(val rules: PaymentRules) : ImportAction
@@ -190,6 +191,14 @@ internal class BillImportModel(
                 val compared = next.compare(next.comparisons.map { it.bill }, zone)
                 reduce { copy(account = intent.id, correction = null, comparisons = compared) }
             }
+            is ImportAction.DropChat -> work {
+                val current = state.value
+                val line = current.lines.single()
+                require(line == intent.line && line.discardable)
+                persist(current.owner, line.removed(), line)
+                reloadJournal(current.owner)
+                reduce { copy(notice = "已放弃本机草稿，可回到原消息重新创建") }
+            }
             ImportAction.DropPending -> work {
                 val current = online()
                 val line = current.lines.single()
@@ -207,7 +216,8 @@ internal class BillImportModel(
                 val changed = reviewed.filterIndexed { i, row -> row.stage != lines[i].stage }
                 if (changed.isNotEmpty()) {
                     require(valid(latest.owner))
-                    sync.saveBillImports(latest.owner.key, changed.map { it.snapshot(latest.owner.key) })
+                    if (changed.singleOrNull()?.chat == true) persist(latest.owner, changed.single(), lines.single())
+                    else sync.saveBillImports(latest.owner.key, changed.map { it.snapshot(latest.owner.key) })
                 }
                 submit(reviewed)
             }
@@ -305,8 +315,15 @@ internal class BillImportModel(
         reduce { copy(journal = journal) }
     }
 
-    private suspend fun persist(owner: Membership, line: BillLine) {
+    private suspend fun persist(owner: Membership, line: BillLine, before: BillLine? = null) {
         require(valid(owner))
+        if (line.chat || before?.chat == true) {
+            val old = before ?: state.value.journal.single { it.batch == line.batch && it.index == line.index }
+            require(old.chat)
+            sync.replaceChatBill(owner.key, session, old.snapshot(owner.key), line.snapshot(owner.key), line.batch,
+                line.stage == Stage.Skipped || line.stage == Stage.Removed)
+            return
+        }
         val rows = listOf(line.snapshot(owner.key))
         if (line.stage == Stage.Skipped || line.stage == Stage.Removed) {
             sync.removeBillLinks(owner.key, rows, setOf(line.chatTarget))
@@ -427,7 +444,8 @@ internal class BillImportModel(
     }
 
     private fun BillState.matchFor(line: BillLine): BillMatch? =
-        reviewBills(listOf(line.bill), history, journal, zone, includeBatch = false).single().match
+        if (line.chat) line.chatMatch(history, zone)
+        else reviewBills(listOf(line.bill), history, journal, zone, includeBatch = false).single().match
 
     /** 保留两笔只授权眼前这一笔；候选变动时再次展示，绝不把授权沿用到下一次重试。 */
     private suspend fun resolve(missing: Boolean) {
@@ -452,8 +470,10 @@ internal class BillImportModel(
     private suspend fun submit(lines: List<BillLine>) {
         val owner = state.value.owner
         try {
+            var previous: BillLine? = null
             submitBills(lines, { valid(owner) }, { line ->
-                persist(owner, line)
+                persist(owner, line, previous)
+                if (line.chat) previous = line
                 if (line.stage != Stage.Uncertain) reduce { copy(progress = progress + 1) }
             }) { line ->
                 val tx = api.importTransaction(session, line.input())

@@ -153,4 +153,17 @@ class BillBatchTest {
         assertEquals(7550L, preview.balanceAfter(account, setOf("tx1")))
         assertEquals(listOf("tx0"), preview.approved(emptySet()).map { it.live.id })
     }
+
+    @Test fun chatRetryUsesAnHourAndSameAccountEvenAfterMerchantRename(): Unit {
+        val line = lines().first()
+        val chat = line.copy(bill = line.bill.copy(source = "聊天"))
+        val tx = completed(chat).copy(note = "另一名称", occurredAt = chat.bill.seconds + 600)
+        for (operator in listOf("me", "other")) {
+            val match = tx.copy(operatorId = operator)
+            assertEquals(Stage.Conflict, reviewRetry(listOf(chat), listOf(match), listOf(chat), zone).single().stage)
+        }
+        assertEquals(Stage.New, reviewRetry(listOf(chat), listOf(tx.copy(accountId = "其他")), listOf(chat), zone).single().stage)
+        assertEquals(Stage.New, reviewRetry(listOf(chat), listOf(tx.copy(occurredAt = chat.bill.seconds + 3601)),
+            listOf(chat), zone).single().stage)
+    }
 }

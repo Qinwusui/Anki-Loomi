@@ -14,6 +14,15 @@ import kotlin.math.abs
 /** 同一句话可分别关联四种事项。 */
 @Serializable enum class CreationKind(val label: String) { Event("日程"), Task("待办"), Bill("账单"), Shop("购物") }
 
+/** 从聊天一次性交给生活页，只携带原账号配对与事项编号。 */
+@Immutable data class ChatLifeTarget(val owner: String, val kind: CreationKind, val id: String)
+
+/** 缓存预览和提交之前的在线查重使用同一时间窗，商户名和分类不作为条件。 */
+data class ChatPayment(val account: String, val type: String, val amount: Long, val seconds: Long) {
+    fun matches(id: String, direction: String, cents: Long, time: Long): Boolean =
+        id == account && type == direction && amount == cents && abs(time - seconds) <= 3600
+}
+
 /** 仅保留定位编号，独立确认的事项不带聊天原文、消息编号或标签。 */
 @Serializable private data class CreationLinks(val seq: Long, val ids: Map<CreationKind, String>)
 
@@ -45,7 +54,7 @@ sealed interface CreationTarget {
     }
     data class Bill(override val id: String, override val title: String, val account: Account,
         val amount: Long, val type: String, val category: String, val seconds: Long, val status: String,
-        val batch: String? = null, val transaction: String? = null) : CreationTarget {
+        val batch: String? = null, val transaction: String? = null, val mine: Boolean = true) : CreationTarget {
         override val kind = CreationKind.Bill
     }
 }
@@ -83,8 +92,9 @@ interface ChatBills {
                 draft.plan.start == target.row.item.plan.start
             is CreationDraft.Task -> target is CreationTarget.Task && !target.row.task.done &&
                 draft.todo.title.equals(target.title, true) && draft.todo.shopping?.list == target.row.task.shopping?.list
-            is CreationDraft.Bill -> target is CreationTarget.Bill && target.account.id == draft.account.id &&
-                target.type == draft.type && target.amount == draft.amount && abs(target.seconds - draft.seconds) <= 3600
+            is CreationDraft.Bill -> target is CreationTarget.Bill &&
+                ChatPayment(draft.account.id, draft.type, draft.amount, draft.seconds)
+                    .matches(target.account.id, target.type, target.amount, target.seconds)
         }
     }
 }
@@ -130,7 +140,11 @@ internal suspend fun ArchiveDao.creation(owner: Membership, timeline: TimelineDa
         }
         if (ledger && accounts.isNotEmpty()) addAll(bills.entries(owner, accounts, transactions(key).orEmpty(), billImports(key)))
     }
-    val links = old?.ids.orEmpty().filter { (kind, id) -> targets.any { it.kind == kind && it.id == id } }
+    // 缓存缺项不代表已删除，保存其他类型时须保留尚未核实的编号。
+    val stored = old?.ids.orEmpty()
+    val links = stored.filter { (kind, id) -> targets.any {
+        it.kind == kind && it.id == id && (it !is CreationTarget.Bill || it.mine)
+    } }
     val title = if (msg.msgType in setOf("text", "markdown", "quote")) {
         msg.contentMd.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim().take(80)
     } else ""
@@ -139,16 +153,16 @@ internal suspend fun ArchiveDao.creation(owner: Membership, timeline: TimelineDa
         CreationChange.Load, CreationChange.LoadBills -> return book
         is CreationChange.Unlink -> {
             require(book.linked(change.row.kind) == change.row)
-            links - change.row.kind
+            stored - change.row.kind
         }
         is CreationChange.Link -> {
             val row = change.row
-            require(row in targets && row.kind !in links)
-            links + (row.kind to row.id)
+            require(row in targets && row.kind !in stored && (row !is CreationTarget.Bill || row.mine))
+            stored + (row.kind to row.id)
         }
         is CreationChange.Add -> {
             val draft = change.draft
-            require(draft.kind !in links && book.duplicates(draft).isEmpty())
+            require(draft.kind !in stored && book.duplicates(draft).isEmpty())
             val id = messageKey()
             val target = when (draft) {
                 is CreationDraft.Event -> {
@@ -168,7 +182,7 @@ internal suspend fun ArchiveDao.creation(owner: Membership, timeline: TimelineDa
             }
             require(target.owner == key && target.payload.encodeToByteArray().size <= 1_500_000)
             put(target)
-            links + (draft.kind to id)
+            stored + (draft.kind to id)
         }
     }
     if (next.isEmpty()) timeline.dropIndex(key, section)

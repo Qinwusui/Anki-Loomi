@@ -2,6 +2,7 @@ package com.anki.loomi.finance
 
 import androidx.compose.runtime.Immutable
 import com.anki.loomi.model.Account
+import com.anki.loomi.sync.ChatPayment
 import com.anki.loomi.model.Membership
 import com.anki.loomi.model.RequestFailure
 import com.anki.loomi.model.Transaction
@@ -121,6 +122,18 @@ internal data class BillLine(
     val repair: BillRepair? = null, val reconciled: Boolean = false, val existing: Boolean = false,
 ) {
     val pending: Boolean get() = stage == Stage.New || stage == Stage.Failed
+    /** 只有尚未发送或明确失败的独立聊天单笔允许放弃。 */
+    val chat: Boolean get() = bill.source == "聊天" && index == 0 && !existing && !reconciled && repair == null
+    val discardable: Boolean get() = chat && pending && transaction == null
+
+    /** 重试与人工核对使用同一组最新流水。另一人录入的共同支出也必须提示。 */
+    fun chatMatch(history: List<Transaction>, zone: ZoneId): BillMatch? {
+        if (!chat) return null
+        val key = ChatPayment(account, bill.kind, bill.amount, bill.seconds)
+        val tx = history.firstOrNull { key.matches(it.accountId, it.txType, it.amountCents, it.occurredAt) } ?: return null
+        return BillMatch(false, "账本", tx.note, tx.occurredAt.ledgerTime(zone), tx.amountCents,
+            bill.direction, tx.category, tx.accountId, tx.id)
+    }
 
     /** 远端已删除或已撤销，批次只留状态与位置，不保留账单内容。 */
     fun removed(): BillLine = copy(stage = Stage.Removed, transaction = null, repair = null,
@@ -169,7 +182,8 @@ internal fun reviewRetry(
 ): List<BillLine> {
     val reviewed = reviewBills(lines.map { it.bill }, live, journal, zone, includeBatch = false)
     return lines.mapIndexed { index, line ->
-        if (line.pending && reviewed[index].match != null) line.copy(stage = Stage.Conflict) else line
+        val match = if (line.chat) line.chatMatch(live, zone) else reviewed[index].match
+        if (line.pending && match != null) line.copy(stage = Stage.Conflict) else line
     }
 }
 

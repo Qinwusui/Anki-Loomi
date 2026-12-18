@@ -76,6 +76,7 @@ import com.anki.loomi.anniversary.LifeHomeRoute
 import com.anki.loomi.finance.ChatBillRoute
 import com.anki.loomi.finance.CheckoutRoute
 import com.anki.loomi.sync.DATE_TARGET
+import com.anki.loomi.sync.ChatLifeTarget
 import com.anki.loomi.settings.SettingsRoute
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.Sync
@@ -329,6 +330,7 @@ class MainActivity : ComponentActivity() {
                                             onPendingCycleConsumed = links.consumeCycle,
                                             hideCycleCards = call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle,
                                             quoteMemory = quotes,
+                                            openLife = links.openLifeTarget,
                                             batchContent = { id, close -> ChatBillRoute(id, close) },
                                         )
                                         Tab.Plaza -> PlazaRoute(
@@ -356,7 +358,8 @@ class MainActivity : ComponentActivity() {
                                         } else LifeHomeRoute(links.openAnniversary, links.openChat, links.openFinance,
                                             active.sessionId, active.user.gender == "female",
                                             checkout = { rows, back -> CheckoutRoute(rows, active.sessionId, back, links.openFinanceTransaction) },
-                                            openTransaction = links.openFinanceTransaction, budgets = ::travelBudgets)
+                                            openTransaction = links.openFinanceTransaction, budgets = ::travelBudgets,
+                                            linked = links.lifeTarget, closeLinked = links.closeLifeTarget)
                                         Tab.Anniversary -> AnniversaryRoute(back)
                                         Tab.Me -> {
                                             // 一起看可以最小化，投屏发起方不能把私人日历和编辑弹窗投给对方。
@@ -464,6 +467,9 @@ internal data class CrossTabLinks(
     val pendingCycle: PendingCycleCard? = null,
     val consumeCycle: () -> Unit,
     val openCycle: (PendingCycleCard) -> Unit,
+    val lifeTarget: ChatLifeTarget? = null,
+    val openLifeTarget: (ChatLifeTarget) -> Unit,
+    val closeLifeTarget: () -> Unit,
     val pendingLifeText: String? = null,
     val consumeLifeText: () -> Unit = {},
     val pendingQuestionQuote: QuotedQuestion? = null,
@@ -507,6 +513,7 @@ internal fun Dashboard(
     var settings by rememberSaveable { mutableStateOf(false) }
     var dial by rememberSaveable { mutableStateOf(false) }
     // 只在当前会话内交给聊天编辑器，不写入 SavedState，也不自动发送。
+    var lifeTarget by remember(lifeSession) { mutableStateOf<ChatLifeTarget?>(null) }
     var pendingLifeText by remember(lifeSession) { mutableStateOf<String?>(null) }
     var pendingQuestionQuote by remember { mutableStateOf<QuotedQuestion?>(null) }
     var pendingPostQuote by remember { mutableStateOf<QuotedPost?>(null) }
@@ -536,6 +543,7 @@ internal fun Dashboard(
 
     // 在聊天输入框移出组合前结束系统编辑会话，保留 ViewModel 中的草稿。
     fun select(tab: Tab) {
+        if (tab != Tab.Life) lifeTarget = null
         if (tab != Tab.Chat) pendingCycle = null
         if (stack.last() == Tab.Chat && tab != Tab.Chat) {
             focus.clearFocus(force = true)
@@ -635,6 +643,14 @@ internal fun Dashboard(
         openDailyQuestion = ::openDailyQuestion,
         openPlazaPost = ::openPlazaPost,
         openFinanceTransaction = ::openFinanceTransaction,
+        lifeTarget = lifeTarget,
+        openLifeTarget = { target ->
+            if (!lifeSession.isNullOrBlank() && target.owner == owner) {
+                lifeTarget = target
+                select(Tab.Life)
+            }
+        },
+        closeLifeTarget = { lifeTarget = null },
     )
 
     LifeHost(lifeSession, onChatDraft = { text ->

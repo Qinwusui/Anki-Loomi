@@ -357,4 +357,18 @@ class BillPanelTest {
         notification.flags = Notification.FLAG_GROUP_SUMMARY
         assertNull(notification.paymentText(PaymentSource.WeChat))
     }
+
+    /** 尚未发送和明确失败可放弃，未决必须先核对。 */
+    @Test fun chatDraftMayOnlyBeDiscardedBeforeSubmissionOrAfterDefiniteFailure(): Unit {
+        val bill = readBills(csv.toByteArray(), zone).first().copy(source = "聊天")
+        val line = BillLine("draft", 1, 0, bill, "mine")
+        var state by mutableStateOf(BillState(journal = listOf(line), batch = "draft"))
+        ui.setContent { FluentGlassTheme { BillPanel(state, {}, {}) {} } }
+        ui.onNodeWithTag("import.dropChat").assertExists()
+        ui.runOnIdle { state = state.copy(journal = listOf(line.copy(stage = Stage.Failed))) }
+        ui.onNodeWithTag("import.dropChat").assertExists()
+        ui.runOnIdle { state = state.copy(journal = listOf(line.copy(stage = Stage.Uncertain))) }
+        ui.onNodeWithTag("import.dropChat").assertDoesNotExist()
+        ui.onNodeWithTag("import.check.0").assertExists()
+    }
 }

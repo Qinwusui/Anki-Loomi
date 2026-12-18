@@ -29,13 +29,14 @@ private data class Editor(val row: PersonalPlan?, val anchor: LocalDate?, val da
 
 /** 月视图显示点选日，周与列表按时间顺序列出所选范围内的安排。 */
 @Composable
-internal fun CalendarPanel(s: CalendarState, today: LocalDate, exchange: () -> Unit, send: (CalendarIntent) -> Unit): Unit {
+internal fun CalendarPanel(s: CalendarState, today: LocalDate, exchange: () -> Unit,
+    initialId: String? = null, send: (CalendarIntent) -> Unit): Unit {
     val member = LocalMember.current
     val date = s.selected ?: today
     val enabled = member.writable && s.ready && !s.busy
     var editor by remember(s.saved) { mutableStateOf<Editor?>(null) }
     // 不在详情导航状态持有已撤回的伴侣日程内容。
-    var detail by remember(s.saved) { mutableStateOf<Pair<String, LocalDate?>?>(null) }
+    var detail by remember(s.saved) { mutableStateOf<Pair<String, LocalDate?>?>(initialId?.let { it to null }) }
     var all by remember { mutableStateOf(false) }
     var device by remember(member.key) { mutableStateOf(false) }
     if (device) {
@@ -51,7 +52,7 @@ internal fun CalendarPanel(s: CalendarState, today: LocalDate, exchange: () -> U
     if (selected != null) {
         val row = s.all.find { it.item.id == selected.first }
         if (row != null) {
-            CalendarDetails(row, selected.second, s, { detail = null }, {
+            CalendarDetails(row, selected.second, s, { if (initialId != null) exchange() else detail = null }, {
                 editor = Editor(row, it, date)
             }, send)
             return

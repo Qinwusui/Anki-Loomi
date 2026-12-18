@@ -514,6 +514,21 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         archive().saveBillImports(rows)
     }
 
+    /** 放弃、重试与回执竞争时，只有持有当前完整阶段快照的一方能继续。 */
+    suspend fun replaceChatBill(key: String, session: String, before: Snapshot, after: Snapshot,
+        batch: String, removeLink: Boolean): Unit = gate.withLock {
+        checkFavoriteOwner(key, session)
+        require(before.owner == key && after.owner == key && before.section == "bill-import/$batch/0" &&
+            after.section == before.section && batch.isNotBlank())
+        val db = storage.open()
+        db.withTransaction {
+            require(db.archive().read(key, before.section) == before.payload)
+            db.archive().put(after)
+            if (removeLink) db.timeline().pruneCreations(key) { kind, id -> kind == CreationKind.Bill && id == batch }
+            checkFavoriteOwner(key, session)
+        }
+    }
+
     /** 导入撤销或跳过后，同时清理对应批次行的聊天入口。 */
     suspend fun removeBillLinks(key: String, rows: List<Snapshot>, ids: Set<String>): Unit = gate.withLock {
         require(current.value.writable && current.value.acceptsFinance(key) &&

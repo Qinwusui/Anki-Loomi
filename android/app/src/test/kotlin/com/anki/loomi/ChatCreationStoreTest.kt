@@ -7,6 +7,7 @@ import com.anki.loomi.finance.ChatBillAdapter
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.*
+import kotlinx.serialization.json.*
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -183,5 +184,62 @@ class ChatCreationStoreTest {
         dao.put(Snapshot(member.key, "bill-import/broken/0", "broken"))
         val task = CreationChange.Add(CreationDraft.Task(Todo("牛奶")))
         assertEquals("牛奶", edit(task).linked(CreationKind.Task)?.title)
+    }
+
+    /** 成功回执可能先于完整账本缓存。写其他类型时不能丢失批次引用。 */
+    @Test fun savedReceiptBeforeLedgerRefreshRetainsBatchAcrossOtherWrites(): Unit = database {
+        val draft = CreationDraft.Bill("公交", mine, 500, "expense", "交通", 1800000000)
+        val line = edit(CreationChange.Add(draft)).linked(CreationKind.Bill) as CreationTarget.Bill
+        val section = "bill-import/${line.batch}/0"
+        val raw = codec.parseToJsonElement(dao.read(member.key, section)!!).jsonObject
+        val posted = Transaction("tx", "pair", mine.id, operatorId = "me", txType = "expense", amountCents = 500,
+            note = "公交", category = "交通", occurredAt = draft.seconds)
+        fun receipt(tx: Transaction): Snapshot = Snapshot(member.key, section, JsonObject(raw +
+            mapOf("stage" to JsonPrimitive("Saved"), "transaction" to codec.encodeToJsonElement(tx))).toString())
+        dao.put(receipt(posted.copy(operatorId = "other")))
+        assertNull(edit().linked(CreationKind.Bill))
+        dao.put(receipt(posted))
+        assertEquals(line.batch, (edit().linked(CreationKind.Bill) as? CreationTarget.Bill)?.batch)
+        edit(CreationChange.Add(CreationDraft.Task(Todo("换乘"))))
+        assertEquals(line.batch, (edit().linked(CreationKind.Bill) as? CreationTarget.Bill)?.batch)
+        assertNull(dao.transactions(member.key))
+    }
+
+    /** 共同账户另一人先记的同笔只提示，不提供越权绑定。 */
+    @Test fun sharedPartnerTransactionBlocksBlindCreation(): Unit = database {
+        val shared = Account("shared", "pair", null, "shared", "共同", currency = "CNY")
+        dao.saveAccounts(member.key, listOf(shared))
+        val draft = CreationDraft.Bill("饭", shared, 800, "expense", "餐饮", 1800000000)
+        dao.saveTransactions(member.key, listOf(Transaction("tx", "pair", shared.id, operatorId = "other",
+            txType = "expense", amountCents = 800, note = "外卖", occurredAt = draft.seconds - 600)))
+        val hit = edit(CreationChange.LoadBills).duplicates(draft).single()
+        rejected { edit(CreationChange.Link(hit)) }
+        rejected { edit(CreationChange.Add(draft)) }
+        assertTrue(dao.billImports(member.key).isEmpty())
+    }
+
+    /** 放弃与发送共享版本校验，旧页面不能复活已删除的草稿。 */
+    @Test fun discardAndSubmitCannotOverwriteEachOther(): Unit = database {
+        val draft = CreationDraft.Bill("午餐", mine, 500, "expense", "食品", 1800000000)
+        val original = edit(CreationChange.Add(draft)).linked(CreationKind.Bill) as CreationTarget.Bill
+        val batch = requireNotNull(original.batch)
+        val section = "bill-import/$batch/0"
+        val before = Snapshot(member.key, section, dao.read(member.key, section)!!)
+        val payload = codec.parseToJsonElement(before.payload).jsonObject
+        fun stage(value: String): Snapshot =
+            before.copy(payload = JsonObject(payload + ("stage" to JsonPrimitive(value))).toString())
+        val pending = stage("Uncertain")
+        val removed = stage("Removed")
+        sync.replaceChatBill(member.key, "sid", before, pending, batch, false)
+        rejected { sync.replaceChatBill(member.key, "sid", before, removed, batch, true) }
+        assertNotNull(edit().linked(CreationKind.Bill))
+        val failure = stage("Failed")
+        sync.replaceChatBill(member.key, "sid", pending, failure, batch, false)
+        sync.replaceChatBill(member.key, "sid", failure, removed, batch, true)
+        rejected { sync.replaceChatBill(member.key, "sid", failure, pending, batch, false) }
+        assertNull(dao.read(member.key, "chat-create/m"))
+        val replacement = edit(CreationChange.Add(draft.copy(amount = 600))).linked(CreationKind.Bill)
+        assertEquals(600L, (replacement as CreationTarget.Bill).amount)
+        assertNotEquals(batch, replacement.batch)
     }
 }

@@ -13,7 +13,7 @@ import com.anki.loomi.sync.*
 /** 从长按菜单直达原事项。目标详情与新建表单互斥，解绑不修改目标。 */
 @Composable
 internal fun CreationSheet(view: CreationView, batch: ((String) -> Unit)?, transaction: (String) -> Unit,
-    send: (Intent) -> Unit): Unit {
+    life: ((ChatLifeTarget) -> Unit)?, send: (Intent) -> Unit): Unit {
     fun close(): Unit = send(Intent.Create(CreationAction.Close))
     fun edit(value: CreationForm): Unit = send(Intent.Create(CreationAction.Edit(value)))
     fun submit(change: CreationChange): Unit = send(Intent.Create(CreationAction.Apply(change)))
@@ -40,6 +40,13 @@ internal fun CreationSheet(view: CreationView, batch: ((String) -> Unit)?, trans
         if (linked != null) {
             Heading("已关联${linked.kind.label} · 仅本机引用")
             Text(linked.details(), Modifier.testTag("create.detail"))
+            if (life != null && linked.kind != CreationKind.Bill) {
+                val owner = LocalMember.current.key
+                FluentButton("打开${linked.kind.label}详情", ButtonStyle.Primary, Modifier.testTag("create.life")) {
+                    close()
+                    life(ChatLifeTarget(owner, linked.kind, linked.id))
+                }
+            }
             if (linked is CreationTarget.Bill) {
                 linked.transaction?.let { id ->
                     FluentButton("打开流水", ButtonStyle.Primary, Modifier.testTag("create.transaction")) {
@@ -75,7 +82,9 @@ internal fun CreationSheet(view: CreationView, batch: ((String) -> Unit)?, trans
                 var limit by remember(show, filter, form.kind) { mutableIntStateOf(5) }
                 for (row in options.take(limit)) {
                     Text(row.details())
-                    FluentButton("关联这一项", ButtonStyle.Tonal, Modifier.testTag("create.link.${row.id}")) {
+                    if (row is CreationTarget.Bill && !row.mine) {
+                        Muted("伴侣已记入共同账户，只能核对，不能关联为本人流水")
+                    } else FluentButton("关联这一项", ButtonStyle.Tonal, Modifier.testTag("create.link.${row.id}")) {
                         submit(CreationChange.Link(row))
                     }
                 }
@@ -159,6 +168,6 @@ private fun CreationTarget.details(): String = when (this) {
 private fun CreationPreview(): Unit {
     FluentGlassTheme {
         CreationSheet(CreationView(book = CreationBook("牛奶", 0, emptyList(), emptyList(), emptyMap()),
-            form = CreationForm(title = "牛奶")), null, {}, {})
+            form = CreationForm(title = "牛奶")), null, {}, {}, {})
     }
 }

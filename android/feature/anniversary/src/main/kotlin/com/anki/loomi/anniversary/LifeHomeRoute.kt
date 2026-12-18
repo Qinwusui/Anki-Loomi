@@ -18,6 +18,8 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.sync.DeviceDifference
+import com.anki.loomi.sync.ChatLifeTarget
+import com.anki.loomi.sync.CreationKind
 import com.anki.loomi.sync.FavoriteChange
 import java.time.LocalDate
 import java.time.ZoneId
@@ -27,7 +29,8 @@ import org.koin.compose.viewmodel.koinViewModel
 @Composable
 fun LifeHomeRoute(anniversary: () -> Unit, chat: () -> Unit, finance: () -> Unit,
     session: String = "", female: Boolean = false, checkout: CheckoutContent? = null,
-    openTransaction: ((String) -> Unit)? = null, budgets: TravelBudgets? = null): Unit {
+    openTransaction: ((String) -> Unit)? = null, budgets: TravelBudgets? = null,
+    linked: ChatLifeTarget? = null, closeLinked: () -> Unit = {}): Unit {
     val vm = koinViewModel<LifeHomeModel>()
     val state by vm.state.collectAsStateWithLifecycle()
     val member = LocalMember.current
@@ -38,7 +41,7 @@ fun LifeHomeRoute(anniversary: () -> Unit, chat: () -> Unit, finance: () -> Unit
     }
     Notices(vm.effects)
     key(member.key, session, member.writable) {
-        LifeHomeScreen(state, vm::accept, anniversary, chat, finance, checkout, openTransaction, budgets)
+        LifeHomeScreen(state, vm::accept, anniversary, chat, finance, checkout, openTransaction, budgets, linked, closeLinked)
     }
 }
 
@@ -53,6 +56,7 @@ fun LifeHomeScreen(
     chat: () -> Unit,
     finance: () -> Unit,
     checkout: CheckoutContent? = null, openTransaction: ((String) -> Unit)? = null, budgets: TravelBudgets? = null,
+    linked: ChatLifeTarget? = null, closeLinked: () -> Unit = {},
 ): Unit {
     val member = LocalMember.current
     val decisions = LocalDecisions.current
@@ -182,6 +186,12 @@ fun LifeHomeScreen(
             }
         }
     })
+    if (linked != null) {
+        key(linked, member.key) {
+            LinkedLifeSheet(linked, state, checkout, openTransaction, closeLinked, send)
+        }
+        return
+    }
     when (panel) {
         Panel.Collection -> FluentSheet("生活收藏", ::close, Modifier.imePadding().testTag("life.collection"),
             sheetGesturesEnabled = !favorites.writing) {
@@ -326,5 +336,52 @@ private fun LifePreview(): Unit {
     FluentGlassTheme {
         LifeHomeScreen(LifeHomeState(LifePreferences(), LocalDate.of(2026, 12, 18),
             listOf(AgendaDate(LocalDate.of(2026, 12, 20), "下次见面"))), {}, {}, {}, {})
+    }
+}
+
+/** 只从生活页刚读到的当前记录打开原生详情。相同标题、其他配对和已发布草稿均不能替代目标。 */
+@Composable
+private fun LinkedLifeSheet(target: ChatLifeTarget, state: LifeHomeState, checkout: CheckoutContent?,
+    transaction: ((String) -> Unit)?, close: () -> Unit, send: (LifeAction) -> Unit): Unit {
+    val member = LocalMember.current
+    val event = target.kind == CreationKind.Event
+    val calendar = state.calendar
+    val tasks = state.todos
+    val active = member.writable && target.owner == member.key && target.id.isNotBlank()
+    val ready = if (event) calendar.ready else tasks.ready
+    val item = if (!active || !ready) null else tasks.rows.singleOrNull {
+        it.id == target.id && it.owner == member.uid && it.revision == 0L && it.id !in tasks.publishing &&
+            (it.task.shopping != null) == (target.kind == CreationKind.Shop)
+    }
+    val plan = if (!active || !ready) null else calendar.all.singleOrNull {
+        it.item.id == target.id && it.item.owner == member.uid
+    }
+    FluentSheet("${target.kind.label}详情", close, Modifier.testTag("life.link"), sheetGesturesEnabled = !event) {
+        if (active && !ready) {
+            val error = if (event) calendar.problem else tasks.problem
+            Muted(error.ifBlank { "正在读取…" })
+            if (error.isNotEmpty()) LifeButton("刷新", "life.link.retry") {
+                send(if (event) LifeAction.Calendar(CalendarIntent.Refresh) else LifeAction.Tasks(TodoIntent.Refresh))
+            }
+            return@FluentSheet
+        }
+        if (target.kind == CreationKind.Bill || (if (event) plan == null else item == null)) {
+            Muted("原事项已删除、已发布或不可访问", Modifier.testTag("life.link.missing"))
+            return@FluentSheet
+        }
+        when (target.kind) {
+            CreationKind.Event -> CalendarPanel(calendar, state.today ?: LocalDate.now(), close, target.id) {
+                send(LifeAction.Calendar(it))
+            }
+            CreationKind.Task -> TodoPanel(tasks.copy(rows = listOfNotNull(item)), close, target.id) {
+                send(LifeAction.Tasks(it))
+            }
+            CreationKind.Shop -> if (checkout == null) Muted("当前版本不支持购后记账")
+            else ShoppingPanel(tasks.copy(rows = listOfNotNull(item)), close, checkout,
+                { id -> close(); transaction?.invoke(id) }, {}, single = true) {
+                send(LifeAction.Tasks(it))
+            }
+            CreationKind.Bill -> Unit
+        }
     }
 }

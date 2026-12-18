@@ -127,6 +127,14 @@ internal fun BillPanel(s: BillState, pick: () -> Unit, close: () -> Unit, send: 
                         item {
                             Heading(s.accounts.find { it.id == lines.firstOrNull()?.account }?.name ?: "导入批次")
                             Text(lines.resultSummary(), Modifier.testTag("import.result"))
+                            val draft = lines.singleOrNull()?.takeIf { it.discardable }
+                            if (draft != null) {
+                                var confirm by remember(draft) { mutableStateOf(false) }
+                                Action(if (confirm) "确认放弃，删除草稿和引用" else "放弃这笔本机草稿",
+                                    "import.dropChat", !s.busy) {
+                                    if (confirm) send(ImportAction.DropChat(draft)) else confirm = true
+                                }
+                            }
                             if (lines.any { it.stage == Stage.Uncertain }) Muted("连接中断或结果不明，请核对后再处理。")
                             Actions {
                                 if (lines.singleOrNull()?.reconciled == true && lines.first().pending) {

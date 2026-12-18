@@ -3,6 +3,7 @@ package com.anki.loomi.chat
 import com.anki.loomi.designsystem.LocalDecisions
 import com.anki.loomi.sync.ScheduleAction
 import com.anki.loomi.sync.ChatSource
+import com.anki.loomi.sync.ChatLifeTarget
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -121,6 +122,7 @@ fun ChatRoute(
     quoteMemory: ChatQuoteMemory? = null,
     pendingLifeText: String? = null,
     consumeLifeText: () -> Unit = {},
+    openLife: ((ChatLifeTarget) -> Unit)? = null,
     batchContent: (@Composable (String, () -> Unit) -> Unit)? = null,
 ): Unit {
     val vm = koinViewModel<ChatViewModel>()
@@ -193,6 +195,7 @@ fun ChatRoute(
             onOpenDailyQuestion = onOpenDailyQuestion,
             onOpenPlazaPost = onOpenPlazaPost,
             onOpenFinanceTransaction = onOpenFinanceTransaction,
+            openLife = openLife,
             openBatch = if (batchContent == null) null else { id -> batch = id },
             send = vm::accept,
         )
@@ -216,13 +219,14 @@ fun ChatScreen(
     onOpenDailyQuestion: (String) -> Unit = {},
     onOpenPlazaPost: (String) -> Unit = {},
     onOpenFinanceTransaction: (String) -> Unit = {},
+    openLife: ((ChatLifeTarget) -> Unit)? = null,
     openBatch: ((String) -> Unit)? = null,
     send: (Intent) -> Unit,
 ): Unit {
     val member = LocalMember.current
     var sheet by rememberSaveable { mutableStateOf<Sheet?>(null) }
     if (s.creation.source != null && member.writable && !LocalCycleHidden.current) {
-        CreationSheet(s.creation, openBatch, onOpenFinanceTransaction, send)
+        CreationSheet(s.creation, openBatch, onOpenFinanceTransaction, openLife, send)
     }
     if (s.searching && member.paired) ChatSearchSheet(s.search, send)
     if (s.stars.open && member.writable) StarSheet(s.stars, send)

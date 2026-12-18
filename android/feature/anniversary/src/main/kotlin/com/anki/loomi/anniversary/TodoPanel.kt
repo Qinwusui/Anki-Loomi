@@ -77,14 +77,15 @@ private data class TodoEditor(
 
 /** 待办主页、详情与编辑复用同一个 FluentSheet 容器。 */
 @Composable
-internal fun TodoPanel(s: TodoState, exchange: () -> Unit, send: (TodoIntent) -> Unit): Unit {
+internal fun TodoPanel(s: TodoState, exchange: () -> Unit, initialId: String? = null,
+    send: (TodoIntent) -> Unit): Unit {
     val uid = LocalMember.current.uid
     val enabled = LocalMember.current.writable && s.ready && !s.busy && !s.checking
     val key = LocalMember.current.key
     // 系统权限弹窗会触发暂停。新建的本机输入在同一登录内保留，不进入可保存状态。
     var draft by remember(key, s.saved) { mutableStateOf<TodoEditor?>(null) }
     var editor by remember(key, s.scope, s.saved) { mutableStateOf<TodoEditor?>(null) }
-    var detail by remember(key, s.scope) { mutableStateOf<String?>(null) }
+    var detail by remember(key, s.scope) { mutableStateOf(initialId) }
     if (s.checking) {
         Muted("正在核对最新版本…")
         return
@@ -171,7 +172,7 @@ internal fun TodoPanel(s: TodoState, exchange: () -> Unit, send: (TodoIntent) ->
         if (s.ready) LaunchedEffect(edit) { editor = null; detail = null }
     }
     if (row != null) {
-        TodoDetails(row, s, { detail = null }, { editor = TodoEditor(row.id, row.revision) }, send)
+        TodoDetails(row, s, { if (initialId != null) exchange() else detail = null }, { editor = TodoEditor(row.id, row.revision) }, send)
         return
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -11,6 +11,8 @@ import com.anki.loomi.designsystem.FluentGlassTheme
 import com.anki.loomi.designsystem.LocalMember
 import com.anki.loomi.model.PlaceBook
 import java.time.Clock
+import java.io.IOException
+import com.anki.loomi.model.RequestFailure
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.CompletableDeferred
@@ -97,6 +99,60 @@ class HeatPanelTest {
             assertEquals(1, store.posts)
             model.accept(HeatIntent.Save)
             assertEquals("新地点", store.remote?.items?.single()?.label)
+        }
+    }
+
+    @Test fun unrelatedCachedAndFreshLedgerEventsPreserveDraftOnlyForSameLogin(): Unit {
+        store.remote = PlaceBook("pair", emptyList())
+        val other = store.tx.copy(id = "other", operatorId = "partner")
+        val next = open.copy(ledger = store.ledger.copy(transactions = listOf(other, store.tx)))
+        ui.runOnIdle {
+            model.accept(open)
+            model.accept(HeatIntent.Edit("pay"))
+            model.accept(HeatIntent.Label("新地点"))
+            model.accept(open.copy(ledger = store.ledger.copy(loaded = false)))
+            model.accept(HeatIntent.Save)
+            store.remote = PlaceBook("pair", listOf(PlaceChange("pair", "pay", 1, "已同步")))
+            model.accept(next)
+            val state = model.state.value
+            assertEquals("新地点", state.editor?.draft?.label)
+            assertEquals("已同步", state.editor?.row?.place)
+            assertEquals(0, store.posts)
+            store.owner = store.owner.copy(session = "other")
+            model.accept(open)
+            assertNull(model.state.value.editor)
+        }
+    }
+
+    @Test fun conflictWithQueuedLedgerRefreshKeepsErrorAndDraft(): Unit =
+        failedCommitWithRefresh(RequestFailure(409, ""))
+
+    @Test fun timeoutWithQueuedLedgerRefreshKeepsErrorAndDraft(): Unit =
+        failedCommitWithRefresh(IOException())
+
+    private fun failedCommitWithRefresh(failure: Exception): Unit {
+        val receipt = CompletableDeferred<Unit>()
+        store.remote = PlaceBook("pair", emptyList())
+        store.afterWrite = { receipt.await(); throw failure }
+        ui.runOnIdle {
+            model.accept(open)
+            model.accept(HeatIntent.Edit("pay"))
+            model.accept(HeatIntent.Label("本次输入"))
+            model.accept(HeatIntent.Save)
+            model.accept(open.copy(ledger = store.ledger.copy(loaded = false)))
+            model.accept(open)
+            store.remote = PlaceBook("pair", listOf(PlaceChange("pair", "pay", 2, "线上更新")))
+            receipt.complete(Unit)
+        }
+        ui.runOnIdle {
+            val state = model.state.value
+            assertEquals("本次输入", state.editor?.draft?.label)
+            assertEquals("线上更新", state.editor?.row?.place)
+            assertTrue(state.error.isNotBlank())
+            assertEquals(1, store.posts)
+            store.afterWrite = null
+            model.accept(HeatIntent.Save)
+            assertEquals("本次输入", store.remote?.items?.single()?.label)
         }
     }
 

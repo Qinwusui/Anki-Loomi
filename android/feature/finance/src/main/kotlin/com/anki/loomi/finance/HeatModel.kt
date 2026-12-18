@@ -51,6 +51,11 @@ internal class HeatModel(private val places: PlaceRepository, private val budget
     private var visible = false
     private var submitting = false
     private var deferred: HeatIntent.Open? = null
+
+    /** 只在刷新期间暂存未提交的输入。不能复用旧行、旧版本或之前的确认动作。 */
+    private data class Editing(val owner: CycleOwner, val id: String, val draft: PlaceDraft,
+        val unit: String, val error: String)
+    private var editing: Editing? = null
     private var returned = emptyMap<String, Long>()
 
     override fun accept(intent: HeatIntent): Unit {
@@ -61,6 +66,7 @@ internal class HeatModel(private val places: PlaceRepository, private val budget
                 job?.cancel()
                 sampling?.cancel()
                 source = null
+                editing = null
                 deferred = null
                 submitting = false
                 visible = false
@@ -86,6 +92,7 @@ internal class HeatModel(private val places: PlaceRepository, private val budget
                 else source?.let { open(it) }
             }
             HeatIntent.Back -> {
+                editing = null
                 cancelSample()
                 reduce { copy(editor = null, error = "") }
             }
@@ -134,7 +141,7 @@ internal class HeatModel(private val places: PlaceRepository, private val budget
         }
     }
 
-    /** 账本变化即作废编辑中的预览，避免旧授权落到新流水。 */
+    /** 缓存快照和完整刷新可能连续到达。重载时隐藏旧预览，核实会话和原单后才恢复输入。 */
     private fun open(input: HeatIntent.Open): Unit {
         job?.cancel()
         cancelSample()
@@ -143,6 +150,11 @@ internal class HeatModel(private val places: PlaceRepository, private val budget
         val old = state.value
         val key = input.member.key
         val month = input.ledger.month
+        val editor = old.editor
+        if (editor != null && old.wallet != null) {
+            editing = Editing(old.wallet.owner, editor.row.id, editor.draft, old.unit, old.error)
+        }
+        if (editing?.owner?.member?.key != key || old.month != month) editing = null
         reduce { HeatState(key, month, busy = true) }
         job = perform {
             try {
@@ -156,23 +168,33 @@ internal class HeatModel(private val places: PlaceRepository, private val budget
                 }
                 returned = refunds
                 val charts = withContext(worker) { heatCharts(input.member, ledger, refunds, emptyMap(), clock.zone) }
-                val preferred = old.unit.takeIf { old.key == key && it in charts } ?: charts.keys.firstOrNull().orEmpty()
+                val preferred = (editing?.unit ?: old.unit).takeIf { old.key == key && it in charts }
+                    ?: charts.keys.firstOrNull().orEmpty()
                 reduce { copy(charts = charts, unit = preferred) }
                 val wallet = withContext(worker) { places.load(input.member, ledger) }
-                display(wallet)
+                display(wallet, restore = true)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (e is RequestFailure && e.status in listOf(401, 403)) editing = null
                 reduce { copy(busy = false, error = if (charts.isEmpty()) "暂时无法计算，请重试" else "地点暂不可用，请刷新") }
             }
         }
     }
 
-    private suspend fun display(wallet: PlaceWallet): Unit {
+    private suspend fun display(wallet: PlaceWallet, restore: Boolean = false): Unit {
         val charts = withContext(worker) {
             heatCharts(wallet.owner.member, wallet.ledger, returned, wallet.labels, clock.zone)
         }
-        reduce { copy(charts = charts, wallet = wallet, editor = null, busy = false, error = "") }
+        val input = editing?.takeIf { restore && it.owner.session == wallet.owner.session &&
+            it.owner.member.key == wallet.owner.member.key }
+        // 缓存或断网时保留输入但不允许确认。完整账本中原单消失、归属改变时立即放弃。
+        val row = input?.let { draft -> charts[draft.unit]?.rows?.singleOrNull { it.id == draft.id } }
+        editing = input?.takeIf { !wallet.ledger.loaded || (wallet.offline && row != null) }
+        val preview = if (input != null && row != null && wallet.editable(input.id)) PlaceEditor(row, input.draft) else null
+        reduce { copy(charts = charts, wallet = wallet, editor = preview, busy = false,
+            day = preview?.row?.day ?: day, unit = input?.unit?.takeIf { preview != null } ?: unit,
+            error = if (preview != null || editing != null) input?.error.orEmpty() else "") }
     }
 
     /** 冲突后只替换线上版本和标签，保留本人输入，等待再次明确确认。 */

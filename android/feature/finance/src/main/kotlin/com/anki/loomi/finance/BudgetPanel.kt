@@ -27,12 +27,15 @@ import org.koin.compose.viewmodel.koinViewModel
 
 /** 在账本可见期间随流水变化核对阈值，面板关闭后仍可收到本机合并提示。 */
 @Composable
-internal fun MonitorBudgets(ledger: State, member: Membership): Unit {
+internal fun MonitorBudgets(ledger: State, member: Membership, onDateChange: () -> Unit): Unit {
     val model = koinViewModel<BudgetModel>()
     DisposableEffect(model, member.key, member.writable) {
         onDispose { model.accept(BudgetAction.Close) }
     }
-    BudgetVisibility(member, model::accept)
+    BudgetVisibility(member) { action ->
+        model.accept(action)
+        if (action == BudgetAction.Recheck || action is BudgetAction.Visible) onDateChange()
+    }
     LaunchedEffect(member.key, member.writable, ledger.accounts, ledger.transactions, ledger.loaded, ledger.ledgerKey) {
         model.accept(BudgetAction.Refresh(member, ledger))
     }
@@ -50,8 +53,9 @@ internal fun BudgetVisibility(member: Membership, send: (BudgetAction) -> Unit):
         }
         val dates = IntentFilter(PlatformIntent.ACTION_DATE_CHANGED).apply {
             addAction(PlatformIntent.ACTION_TIME_CHANGED)
+            addAction(PlatformIntent.ACTION_TIMEZONE_CHANGED)
         }
-        // 两项均为受系统保护的广播，旧版系统只使用平台接口。
+        // 均为受系统保护的广播，旧版系统只使用平台接口。
         if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(receiver, dates, Context.RECEIVER_NOT_EXPORTED)
         else app.registerReceiver(receiver, dates)
         dispatch(BudgetAction.Visible(member.key) { message ->

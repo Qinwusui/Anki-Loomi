@@ -102,10 +102,14 @@ class BillPanelTest {
             dao.put(Snapshot("me/one", "other", "safe"))
             for (row in rows) {
                 dao.put(Snapshot(row.owner, "budgets", "local"))
+                dao.put(Snapshot(row.owner, "recurring", "draft"))
                 dao.saveAccounts(row.owner, emptyList())
                 dao.saveTransactions(row.owner, emptyList())
             }
             dao.clearOldFinance("me", "me/two")
+            assertNull(dao.read("me/one", "recurring"))
+            assertEquals("draft", dao.read("me/two", "recurring"))
+            assertEquals("draft", dao.read("you/one", "recurring"))
             assertNull(dao.read("me/one", "budgets"))
             assertEquals("local", dao.read("me/two", "budgets"))
             assertEquals("local", dao.read("you/one", "budgets"))

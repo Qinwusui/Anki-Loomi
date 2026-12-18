@@ -49,7 +49,7 @@ fun FinanceRoute(
     val vm = koinViewModel<FinanceViewModel>()
     val state by vm.state.collectAsStateWithLifecycle()
     Notices(vm.effects)
-    MonitorBudgets(state, LocalMember.current)
+    MonitorLedger(state, LocalMember.current)
     FinanceScreen(
         s = state,
         targetTransactionId = targetTransactionId,
@@ -88,6 +88,7 @@ fun FinanceScreen(
 internal fun LedgerContent(
     s: State, targetTransactionId: String?, targetTransactionTick: Int, onTransactionTargetConsumed: () -> Unit,
     onQuoteToChat: (QuotedTransaction) -> Unit, send: (Intent) -> Unit,
+    recurring: @Composable (() -> Unit) -> Unit = { close -> CycleRoute(close) },
     budget: @Composable (() -> Unit) -> Unit,
 ): Unit {
     val member = LocalMember.current
@@ -99,6 +100,7 @@ internal fun LedgerContent(
     val pools = remember(s.accounts, member.uid) { s.accounts.groupBy { it.pool(member.uid) } }
     // 关闭或切换配对时销毁分析会话，明细授权不进入保存状态。
     var tools by remember(member.key, member.writable) { mutableStateOf(false) }
+    var cycles by remember(member.key, member.writable) { mutableStateOf(false) }
     var budgeting by remember(member.key, member.writable) { mutableStateOf(false) }
     var importing by rememberSaveable(member.key, member.writable) { mutableStateOf(false) }
     var analysis by remember(member.key, member.writable) { mutableStateOf(false) }
@@ -182,9 +184,14 @@ internal fun LedgerContent(
         if (f.source.isNotBlank()) edit(Form())
         editor = Editor.Account
     }
+    if (cycles && member.writable) recurring {
+        cycles = false
+        send(Intent.Refresh)
+    }
     if (budgeting && member.writable) budget { budgeting = false }
     if (tools && member.writable) {
         FluentSheet("全部", { tools = false }, Modifier.testTag("finance.all")) {
+            Action("周期账单", "cycle.open") { tools = false; cycles = true }
             Action("预算", "budget.open") { tools = false; budgeting = true }
             if (life != null) {
                 Action("智能记账", "receipt.open") { tools = false; life.open("receipt") }

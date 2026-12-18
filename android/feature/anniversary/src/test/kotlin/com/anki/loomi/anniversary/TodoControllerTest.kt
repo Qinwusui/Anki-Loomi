@@ -113,7 +113,7 @@ class TodoControllerTest {
         `when`(api.cardOnline).thenReturn(MutableStateFlow(true))
         val row = TodoItem("a", "other", 1, Todo("共享标题"))
         val changed = row.copy(revision = 2, task = Todo("另一方修改"))
-        val edit = TodoIntent.Save(row, Todo("我的输入"), 0)
+        val edit = TodoIntent.Save(row, Todo("我的输入"), 0, TodoFormChanges(row.task.title.changesTo("我的输入"), null))
         val change = TodoChange("pair", row.id, 1, TodoAction.Save, edit.task)
         `when`(api.changeTodo(change, "sid")).thenAnswer { throw RequestFailure(409, "") }
         val old = TodoBook("pair", listOf(row))
@@ -150,6 +150,26 @@ class TodoControllerTest {
         val original = "第一行\n受限事项\n最后一行"
         val change = original.changesTo("新第一行\n受限事项\n最后一行。")
         assertEquals("新第一行\n最新事项\n最后一行。", change?.applyTo("第一行\n最新事项\n最后一行"))
+    }
+
+    /** 开头插入与末尾相同的文字，不能把已撤回的全文当成本人输入。 */
+    @Test fun repeatedPrefixIsAnInsertionNotTheOldTitle(): Unit {
+        val source = "甲乙丙丁"
+        val edit = requireNotNull(source.changesTo("丙丁甲乙丙丁"))
+        assertEquals("丙丁甲乙丙丁", edit.applyTo(source))
+        assertEquals("丙丁新版本", edit.applyTo("新版本"))
+        val removed = requireNotNull(source.changesTo("丙丁"))
+        assertEquals("丙丁", removed.applyTo(source))
+        assertEquals("新版本", removed.applyTo("新版本"))
+    }
+
+    /** 无稳定子任务标识时，冲突预览不依据旧序号打勾。 */
+    @Test fun insertedStepCannotReceivePriorCheckbox(): Unit {
+        val previous = TodoStep("原有")
+        val before = TodoItem("a", "other", 1, Todo("出门", listOf(previous)))
+        val myChange = TodoIntent.Save(before, before.task.copy(steps = listOf(previous.copy(done = true))), 0)
+        val latest = before.copy(revision = 2, task = before.task.copy(steps = listOf(TodoStep("新增"), previous)))
+        assertEquals(latest.task.steps, TodoRetry(myChange).preview(latest).task.steps)
     }
 
     private fun anyEdit(): (TodoStore) -> TodoStore = any<(TodoStore) -> TodoStore>() ?: { it }

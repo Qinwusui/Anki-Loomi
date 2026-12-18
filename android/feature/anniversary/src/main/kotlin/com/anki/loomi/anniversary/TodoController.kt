@@ -15,7 +15,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 sealed interface TodoIntent {
     data object Refresh : TodoIntent
     data object Dismiss : TodoIntent
-    data class Save(val before: TodoItem?, val task: Todo, val minutes: Int) : TodoIntent
+    data class Save(val before: TodoItem?, val task: Todo, val minutes: Int,
+        val changes: TodoFormChanges? = null) : TodoIntent
     data class Change(val row: TodoItem, val action: TodoAction) : TodoIntent
     class File(val uri: Uri, val password: CharArray, val export: Exchange?) : TodoIntent
     data class Import(val selected: Exchange) : TodoIntent
@@ -28,6 +29,7 @@ data class TodoState(
     val rows: List<TodoItem> = emptyList(), val minutes: Map<String, Int> = emptyMap(),
     val saved: Int = 0, val problem: String = "", val conflict: TodoIntent.Save? = null,
     val preview: Exchange? = null, val checking: Boolean = false, val scope: Long = 0,
+    val reselect: Boolean = false, val unresolved: String = "",
 ) {
     /** 已发布事项每次重读，不显示待确认的指派为已认领。 */
     fun inbox(uid: String): List<TodoItem> = rows.filter { it.requestedBy.isNotEmpty() && it.requestedBy != uid }
@@ -98,7 +100,7 @@ internal class TodoController(
     }
 
     private fun clearShared(): Unit = update {
-        copy(rows = rows.filter { it.revision == 0L }, online = false, checking = false, conflict = null)
+        copy(rows = rows.filter { it.revision == 0L }, online = false, checking = false, conflict = null, reselect = false, unresolved = "")
     }
 
     private fun refresh(): Unit {
@@ -148,7 +150,8 @@ internal class TodoController(
         } else if (current.revision <= request.revision) {
             update { copy(conflict = null, problem = "尚未收到新版本，请刷新后核对") }
         } else {
-            update { copy(conflict = request.preview(current), problem = "") }
+            update { copy(conflict = request.preview(current), problem = "",
+                reselect = request.reselect, unresolved = request.unresolved(current.task)) }
         }
     }
 
@@ -205,7 +208,7 @@ internal class TodoController(
                 update { copy(busy = false) }
                 if (pending) { pending = false; refresh() }
             }
-            update { copy(preview = null, conflict = null, problem = "") }
+            update { copy(preview = null, conflict = null, problem = "", reselect = false, unresolved = "") }
             return
         }
         if (intent == TodoIntent.Refresh) {
@@ -291,7 +294,7 @@ internal class TodoController(
         currentCoroutineContext().ensureActive()
         if (!active()) return
         retry = null
-        update { copy(saved = saved + 1, preview = null, conflict = null, problem = "") }
+        update { copy(saved = saved + 1, preview = null, conflict = null, problem = "", reselect = false, unresolved = "") }
         notice(message)
     }
 

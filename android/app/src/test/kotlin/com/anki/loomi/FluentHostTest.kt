@@ -231,6 +231,50 @@ class FluentHostTest {
         }
     }
 
+    /** 对方插入新项后，只有在最新版本上重新点选的子任务才能提交。 */
+    @Test fun todoConflictRequiresExplicitStepChoice(): Unit {
+        val task = Todo("行李", listOf(TodoStep("新增"), TodoStep("旧项")))
+        val row = TodoItem("a", "other", 2, task)
+        val tasks = TodoState(ready = true, online = true, rows = listOf(row), reselect = true,
+            conflict = TodoIntent.Save(row, task, 0))
+        val sent = mutableListOf<LifeAction>()
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(listOf("Todo")), todos = tasks),
+            { sent.add(it) }, {}, {}, {}) }
+        node("life.quick.Todo").performClick()
+        node("todo.overwrite").performScrollTo().assertIsNotEnabled()
+        node("todo.reselect.1").performScrollTo().performClick()
+        node("todo.overwrite").performScrollTo().performClick()
+        ui.runOnIdle {
+            val save = (sent.single() as LifeAction.Tasks).intent as TodoIntent.Save
+            assertEquals(listOf(TodoStep("新增"), TodoStep("旧项", true)), save.task.steps)
+            assertEquals(row, save.before)
+        }
+    }
+
+    /** 系统通知授权框触发暂停和恢复，不应销毁同一登录中的本机新增表单。 */
+    @Test fun notificationPermissionPausePreservesPrivateTodoForm(): Unit {
+        var tasks by mutableStateOf(TodoState(ready = true, scope = 1))
+        val sent = mutableListOf<LifeAction>()
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(listOf("Todo")), todos = tasks),
+            { sent.add(it) }, {}, {}, {}) }
+        node("life.quick.Todo").performClick()
+        node("todo.add").performClick()
+        node("todo.title").performTextInput("我的待办")
+        node("todo.due").performScrollTo().performClick()
+        node("todo.minutes").performScrollTo().performTextReplacement("15")
+        ui.runOnIdle { tasks = TodoState(scope = 2) }
+        ui.waitForIdle()
+        ui.runOnIdle { tasks = TodoState(ready = true, scope = 3) }
+        node("todo.title").assertTextContains("我的待办")
+        node("todo.minutes").assertTextContains("15")
+        node("todo.save").performScrollTo().performClick()
+        ui.runOnIdle {
+            val save = (sent.single() as LifeAction.Tasks).intent as TodoIntent.Save
+            assertEquals(15, save.minutes)
+            assertEquals("我的待办", save.task.title)
+        }
+    }
+
     /** 在途编辑断线立即隐藏，授权恢复后仅重放本人输入，已删除项不再恢复。 */
     @Test fun todoReconnectRestoresOnlyTypedChanges(): Unit {
         val row = TodoItem("a", "other", 1, Todo("原始", listOf(TodoStep("旧内容"))))

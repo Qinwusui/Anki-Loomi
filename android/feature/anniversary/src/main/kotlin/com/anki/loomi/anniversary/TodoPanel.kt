@@ -11,6 +11,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.anki.loomi.designsystem.*
@@ -78,6 +80,8 @@ internal fun TodoPanel(s: TodoState, exchange: () -> Unit, send: (TodoIntent) ->
     val uid = LocalMember.current.uid
     val enabled = LocalMember.current.writable && s.ready && !s.busy && !s.checking
     val key = LocalMember.current.key
+    // 系统权限弹窗会触发暂停。新建的本机输入在同一登录内保留，不进入可保存状态。
+    var draft by remember(key, s.saved) { mutableStateOf<TodoEditor?>(null) }
     var editor by remember(key, s.scope, s.saved) { mutableStateOf<TodoEditor?>(null) }
     var detail by remember(key, s.scope) { mutableStateOf<String?>(null) }
     if (s.checking) {
@@ -95,19 +99,48 @@ internal fun TodoPanel(s: TodoState, exchange: () -> Unit, send: (TodoIntent) ->
             Heading("最新版本")
             TodoSummary(other.task)
             Heading("我的修改")
-            TodoSummary(conflict.task)
+            var choice by remember(other, conflict) { mutableStateOf(conflict.task) }
+            val resolved = conflict.copy(task = choice)
+            TodoSummary(choice)
+            if (s.unresolved.isNotEmpty()) {
+                Muted(s.unresolved)
+                LifeButton("重新编辑", "todo.recheck") {
+                    detail = other.id
+                    editor = TodoEditor(other.id, other.revision, conflict.changes?.title, conflict.changes?.steps,
+                        minutes = conflict.minutes.toString())
+                    send(TodoIntent.Dismiss)
+                }
+            }
+            if (s.reselect) {
+                Muted("子任务已变更，请在最新清单中重新选择要更改的项目。")
+                choice.steps.forEachIndexed { index, step ->
+                    LifeButton((if (step.done) "取消完成 · " else "标记完成 · ") + step.title,
+                        "todo.reselect.$index", enabled = enabled) {
+                        choice = choice.copy(steps = choice.steps.mapIndexed { i, item ->
+                            if (i == index) item.copy(done = !item.done) else item
+                        })
+                    }
+                }
+            }
+            val confirmed = enabled && s.unresolved.isEmpty() && (!s.reselect || choice.steps != conflict.task.steps)
             LifeButton("保留最新版本", "todo.keep", enabled = enabled) {
                 editor = null
                 send(TodoIntent.Dismiss)
             }
-            LifeButton("我的另存为本机副本", "todo.copy", enabled = enabled) {
-                send(conflict.copy(before = null))
+            LifeButton("我的另存为本机副本", "todo.copy", enabled = confirmed) {
+                send(resolved.copy(before = null))
             }
-            LifeButton("确认将我的修改同步给双方", "todo.overwrite", enabled = enabled && s.online) {
-                send(conflict.copy(before = other))
+            LifeButton("确认将我的修改同步给双方", "todo.overwrite", enabled = confirmed && s.online) {
+                send(resolved.copy(before = other))
             }
             return
         }
+    }
+    val creating = draft
+    if (creating != null) {
+        if (s.ready) TodoForm(null, creating, s, { draft = it }, { draft = null }, send)
+        else Muted("正在读取本机待办…")
+        return
     }
     val edit = editor
     val row = s.rows.find { it.id == detail }
@@ -134,7 +167,7 @@ internal fun TodoPanel(s: TodoState, exchange: () -> Unit, send: (TodoIntent) ->
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FluentButton("新建待办", ButtonStyle.Love, Modifier.heightIn(min = 48.dp).testTag("todo.add"),
-            enabled = enabled) { editor = TodoEditor(null) }
+            enabled = enabled) { draft = TodoEditor() }
         LifeButton("加密交换", "todo.exchange", enabled = enabled, click = exchange)
         if (s.problem.isEmpty()) LifeButton("刷新", "todo.refresh", enabled = !s.busy) { send(TodoIntent.Refresh) }
     }
@@ -215,6 +248,8 @@ private fun TodoForm(row: TodoItem?, edit: TodoEditor, s: TodoState, change: (To
     val title = edit.title?.applyTo(original.title) ?: original.title
     val lines = remember(original.steps) { original.lines() }
     val steps = edit.steps?.applyTo(lines) ?: lines
+    val reviewTitle = edit.title?.needsReview(original.title) == true
+    val reviewSteps = edit.steps?.needsReview(lines) == true
     val due = edit.due ?: original.date.isNotEmpty()
     val date = edit.date ?: original.date.ifEmpty { LocalDate.now().toString() }
     val time = edit.time ?: original.time.ifEmpty { "18:00" }
@@ -225,8 +260,16 @@ private fun TodoForm(row: TodoItem?, edit: TodoEditor, s: TodoState, change: (To
     var allowed by remember { mutableStateOf(context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed = it }
     LifeButton("返回", "todo.back", enabled = !s.busy, click = back)
-    FluentInput("待办标题", title, Modifier.testTag("todo.title")) { change(edit.copy(title = original.title.changesTo(it))) }
-    FluentInput("子任务 · 每行一项", steps, Modifier.testTag("todo.steps"), lines = 5) { change(edit.copy(steps = lines.changesTo(it))) }
+    if (reviewTitle || reviewSteps) {
+        Muted("原内容已更新。请重新编辑下列冲突项，或使用最新内容。")
+        if (reviewTitle) Muted("本人输入的标题文字 · ${edit.title.additions()}")
+        if (reviewSteps) Muted("本人输入的子任务文字 · ${edit.steps.additions()}")
+        LifeButton("冲突项使用最新内容", "todo.review.latest") {
+            change(edit.copy(title = edit.title.takeUnless { reviewTitle }, steps = edit.steps.takeUnless { reviewSteps }))
+        }
+    }
+    EditField("待办标题", "todo.title", original.title, title, edit.title, 1) { change(edit.copy(title = it)) }
+    EditField("子任务 · 每行一项", "todo.steps", lines, steps, edit.steps, 5) { change(edit.copy(steps = it)) }
     LifeButton(if (due) "移除截止和提醒" else "设置截止、重复和提醒", "todo.due") { change(edit.copy(due = !due)) }
     if (due) {
         FluentInput("日期 · 年-月-日", date, Modifier.testTag("todo.date")) { change(edit.copy(date = it)) }
@@ -256,7 +299,27 @@ private fun TodoForm(row: TodoItem?, edit: TodoEditor, s: TodoState, change: (To
     if (s.problem.isNotEmpty()) Muted(s.problem)
     val shared = row != null && row.revision > 0
     LifeButton(if (shared) "保存修改 · 双方可见" else "保存 · 仅本机", "todo.save",
-        enabled = valid && !s.busy && (!shared || s.online)) { send(TodoIntent.Save(row, task, requireNotNull(alarm))) }
+        enabled = valid && !reviewTitle && !reviewSteps && !s.busy && (!shared || s.online)) {
+        val changes = if (shared) TodoFormChanges(edit.title, edit.steps) else null
+        send(TodoIntent.Save(row, task, requireNotNull(alarm), changes))
+    }
+}
+
+/** 只记选区，实际文本每次从授权内容和本人的输入记录构造。 */
+@Composable
+private fun EditField(label: String, tag: String, original: String, text: String, edit: TextEdit?, lines: Int,
+    change: (TextEdit?) -> Unit): Unit {
+    var selection by remember { mutableStateOf(TextRange(text.length)) }
+    var composition by remember { mutableStateOf<TextRange?>(null) }
+    val value = TextFieldValue(text, selection, composition)
+    FluentInput(label, value, Modifier.testTag(tag), lines = lines) { next ->
+        if (next.text != text) {
+            val range = value.selection.min..value.selection.max
+            change(original.changesTo(next.text, edit, range, next.selection.end))
+        }
+        selection = next.selection
+        composition = next.composition
+    }
 }
 
 /** 清单独立预览。 */

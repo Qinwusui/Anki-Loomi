@@ -34,7 +34,9 @@ fun LifeHomeRoute(anniversary: () -> Unit, chat: () -> Unit, finance: () -> Unit
         onPauseOrDispose { vm.accept(LifeAction.Stop) }
     }
     Notices(vm.effects)
-    LifeHomeScreen(state, vm::accept, anniversary, chat, finance)
+    key(member.key, session, member.writable) {
+        LifeHomeScreen(state, vm::accept, anniversary, chat, finance)
+    }
 }
 
 private enum class Panel { Tasks, Exchange, Calendar, All, Pending, Device }

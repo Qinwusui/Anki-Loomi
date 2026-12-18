@@ -149,6 +149,22 @@ interface ArchiveDao {
     @Query("DELETE FROM Snapshot WHERE owner=:key AND (section='scheduled/' || :id OR section GLOB 'scheduled-part/' || :id || '/*')")
     suspend fun deleteScheduled(key: String, id: String): Unit
 
+    /** 改期仅重命名原加密分块，不解密或复制大附件。 */
+    @Query("""UPDATE Snapshot SET section='scheduled-part/' || :next || substr(section,length('scheduled-part/' || :old)+1)
+        WHERE owner=:key AND section GLOB 'scheduled-part/' || :old || '/*'""")
+    suspend fun moveScheduledParts(key: String, old: String, next: String): Int
+
+    /** 仅在服务器原子关闭原编号之后改写计划。断电后保留完整的原计划或新计划。 */
+    @Atomic
+    suspend fun replaceScheduled(key: String, old: ScheduledChat, next: ScheduledChat): Unit {
+        check(old.id != next.id && old.awaitingReceipt)
+        check(read(key, "scheduled/${old.id}")?.let { codec.decodeFromString<ScheduledChat>(it) } == old)
+        check(read(key, "scheduled/${next.id}") == null)
+        if (old.prepared != null) check(moveScheduledParts(key, old.id, next.id) > 0)
+        saveScheduled(key, next, null)
+        deleteScheduled(key, old.id)
+    }
+
     /** 在 SQLCipher 事务中先写附件后写索引，中断时不会留下半份计划。 */
     @Atomic
     suspend fun saveScheduled(key: String, row: ScheduledChat, file: File?): Unit {

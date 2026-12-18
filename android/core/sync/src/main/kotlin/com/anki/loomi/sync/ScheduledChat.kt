@@ -51,6 +51,10 @@ sealed interface ScheduleAction {
     data class Move(val row: ScheduledChat, val due: Long) : ScheduleAction
     data class Cancel(val row: ScheduledChat) : ScheduleAction
     data class Delegate(val row: ScheduledChat) : ScheduleAction
+    /** 原请求可能晚到，仅本人明确确认后以原幂等键再试一次。 */
+    data class RetryText(val row: ScheduledChat) : ScheduleAction
+    /** 仅放弃本机记录，不向服务端宣称撤回。 */
+    data class DiscardText(val row: ScheduledChat) : ScheduleAction
 }
 
 /** 只在应用进程的 Sync 单例内串行化，后台 worker 与页面操作共享同一互斥锁。 */
@@ -236,13 +240,39 @@ class ScheduledQueue internal constructor(
             remove(who, row)
             throw RequestFailure(409, "消息已送达，无法改期或取消")
         }
-        if (row.awaitingReceipt) throw RequestFailure(409, "发送结果未知，已暂停重发，请联网刷新核对")
         if (row.delegating) {
             val book = api.schedules(who.sessionId)
             verify(who)
             check(book.couple == who.member.pair.id)
             if (book.items.any { it.id == row.id }) throw RequestFailure(409, "原计划已由服务端接管，请核对原时间")
         }
+    }
+
+    /** 只有服务端在同一事务内确认未发送并封闭旧键，才能真正取消或改期。 */
+    private suspend fun closeOriginal(who: MediaSession, row: ScheduledChat): Unit {
+        verify(who)
+        if (row.usesParts) {
+            api.cancelAttachments(who.member.pair.id, row.id, who.sessionId)
+        } else {
+            require(row.kind == "text")
+            try {
+                change(who, row, "cancel")
+            } catch (failure: RequestFailure) {
+                if (failure.status != 404) throw failure
+                throw RequestFailure(409, "发送结果未知，已暂停重发，请联网刷新核对")
+            }
+        }
+        verify(who)
+    }
+
+    /** 旧文字接口没有撤回未决请求的功能。手工重试沿用原键，失败后仍保持暂停。 */
+    private suspend fun retryText(who: MediaSession, row: ScheduledChat): Unit {
+        require(row.awaitingReceipt && row.kind == "text" && row.revision == 0L && !row.delegating)
+        verify(who)
+        val sent = api.scheduledSend(who.sessionId, who.member.pair.id, row.localMessage())
+        check(sent.coupleId == who.member.pair.id && sent.senderId == who.member.uid && sent.clientMsgId == row.id)
+        sync.receiveSentMedia(who.member, sent)
+        remove(who, row)
     }
 
     /** 每次修改前重读持久化版本，避免过期界面覆盖已执行或改期的任务。 */
@@ -263,28 +293,40 @@ class ScheduledQueue internal constructor(
                 }
                 return
             }
+            is ScheduleAction.RetryText -> action.row
+            is ScheduleAction.DiscardText -> action.row
             is ScheduleAction.Delegate -> action.row
             is ScheduleAction.Move -> action.row
             is ScheduleAction.Cancel -> action.row
         }
         if (row.revision == 0L) {
             check(rows(who.member.key).contains(row))
-            resolve(who, row)
+            if (action !is ScheduleAction.DiscardText) resolve(who, row)
         }
         when (action) {
+            is ScheduleAction.RetryText -> retryText(who, row)
+            is ScheduleAction.DiscardText -> {
+                require(row.awaitingReceipt && row.kind == "text" && row.revision == 0L && !row.delegating)
+                remove(who, row)
+            }
             is ScheduleAction.Delegate -> delegate(who, row)
             is ScheduleAction.Cancel -> {
                 if (row.revision > 0 || row.delegating) change(who, row, "cancel")
-                else if (row.attempted && row.usesParts) {
-                    api.cancelAttachments(who.member.pair.id, row.id, who.sessionId)
-                }
+                else if (row.awaitingReceipt || (row.attempted && row.usesParts)) closeOriginal(who, row)
                 if (row.revision == 0L) remove(who, row)
             }
             is ScheduleAction.Move -> {
                 require(action.due > clock())
                 if (row.revision > 0) change(who, row, "move", action.due)
                 else if (row.delegating) delegate(who, row.copy(due = action.due))
-                else {
+                else if (row.awaitingReceipt) {
+                    // 若确认响应丢失，原记录仍暂停。再次请求关闭同一编号是幂等的。
+                    closeOriginal(who, row)
+                    val moved = row.copy(id = messageKey(), due = action.due, media = "", after = 0,
+                        attempted = false, awaitingReceipt = false)
+                    sync.scheduleWrite(who) { it.replaceScheduled(who.member.key, row, moved) }
+                    arm(moved)
+                } else {
                     val moved = row.copy(due = action.due)
                     save(who, moved)
                     arm(moved)

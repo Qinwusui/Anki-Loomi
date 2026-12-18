@@ -5,6 +5,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.room.Room
+import androidx.work.Configuration
+import androidx.work.WorkManager
 import com.anki.loomi.chat.ChatScreen
 import com.anki.loomi.chat.Intent
 import com.anki.loomi.chat.State
@@ -160,6 +162,119 @@ class ScheduledChatIntegrationTest {
         }
     }
 
+    /** 进程在最终请求前中断。只有服务器封闭旧分片后，才允许换键保留内容重排。 */
+    @Test fun interruptedAttachmentClosesOldKeyBeforeMove(): Unit = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        // Robolectric 的空 Application 未加载 AndroidX Startup；只注册本轮未来任务。
+        WorkManager.initialize(app, Configuration.Builder().build())
+        val db = Room.inMemoryDatabaseBuilder(app, LoomiDatabase::class.java).build()
+        val file = File.createTempFile("clip", ".m4a", app.cacheDir)
+        try {
+            val api = mock(Api::class.java)
+            val storage = mock(Storage::class.java)
+            `when`(storage.open()).thenReturn(db)
+            `when`(api.sessions).thenReturn(flowOf(Session(User("me", gender = "female"), "sid", "", "", 0)))
+            `when`(api.couple()).thenReturn(pair)
+            `when`(api.scheduledHistory("sid", 0)).thenReturn(emptyList())
+            `when`(api.schedules("sid")).thenAnswer { throw RequestFailure(404, "旧服务") }
+            val sync = Sync(api, storage, app, StandardTestDispatcher(testScheduler))
+            sync.refresh()
+            val dao = db.archive()
+            file.writeBytes(ByteArray(410000) { 12 })
+            val meta = PreparedMedia("", name = "clip.m4a", kind = "file", mime = "audio/mp4", sizeBytes = file.length())
+            val row = ScheduledChat(messageKey(), now()-1, "voice", "clip", media = "mid", attempted = true, prepared = meta)
+            dao.saveScheduled(owner, row, file)
+            `when`(api.cancelAttachments("pair", row.id, "sid"))
+                .thenAnswer { throw RequestFailure(409, "已提交") }.thenReturn(Unit)
+            val move = ScheduleAction.Move(row, now()+3600)
+            val conflict = sync.scheduled.update(owner, "sid", move)
+            assertEquals(row, conflict.rows.single())
+            val chunk = dao.read(owner, "scheduled-part/${row.id}/2")
+            assertNotNull(chunk)
+            val moved = sync.scheduled.update(owner, "sid", move).rows.single()
+            assertNotEquals(row.id, moved.id)
+            assertEquals(row.body, moved.body)
+            assertEquals(meta, moved.prepared)
+            assertEquals(move.due, moved.due)
+            assertEquals("", moved.media)
+            assertFalse(moved.attempted || moved.awaitingReceipt)
+            assertNull(dao.read(owner, "scheduled-part/${row.id}/2"))
+            assertEquals(chunk, dao.read(owner, "scheduled-part/${moved.id}/2"))
+            val pending = moved.copy(attempted = true, awaitingReceipt = true)
+            dao.saveScheduled(owner, pending, null)
+            assertTrue(sync.scheduled.update(owner, "sid", ScheduleAction.Cancel(pending)).rows.isEmpty())
+            assertNull(dao.read(owner, "scheduled-part/${moved.id}/2"))
+        } finally {
+            file.delete()
+            db.close()
+        }
+    }
+
+    /** 旧服务无法封闭文字编号，需明确提示风险并由本人选择。 */
+    @Test fun pendingTextRequiresAnExplicitChoice(): Unit {
+        val events = mutableListOf<Intent>()
+        val row = ScheduledChat("txt", now()-5, "text", "消息", attempted = true)
+        ui.setContent {
+            FluentGlassTheme {
+                CompositionLocalProvider(LocalMember provides Membership("me", pair)) {
+                    ChatScreen(State(schedules = ScheduleView(listOf(row), false))) { events.add(it) }
+                }
+            }
+        }
+        ui.onNodeWithTag("chat.scheduled").performClick()
+        ui.onNodeWithTag("scheduled.resolve.txt").performScrollTo().performClick()
+        ui.onNodeWithTag("scheduled.cancel.txt").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(listOf(Intent.Schedule(ScheduleAction.Refresh)), events.filterIsInstance<Intent.Schedule>())
+        }
+        ui.onNodeWithTag("scheduled.retry.txt").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(Intent.Schedule(ScheduleAction.RetryText(row)), events.filterIsInstance<Intent.Schedule>().last())
+        }
+        ui.onNodeWithTag("scheduled.discard.txt").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(Intent.Schedule(ScheduleAction.DiscardText(row)), events.filterIsInstance<Intent.Schedule>().last())
+        }
+    }
+
+    /** 放弃记录不外发。手工重试沿用原编号。支持服务端取消时先确认封闭。 */
+    @Test fun pendingTextUsesSameKeyOrDiscardsOnlyLocalRecord(): Unit = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(app, LoomiDatabase::class.java).build()
+        try {
+            val api = mock(Api::class.java)
+            val storage = mock(Storage::class.java)
+            `when`(storage.open()).thenReturn(db)
+            `when`(api.sessions).thenReturn(flowOf(Session(User("me", gender = "female"), "sid", "", "", 0)))
+            `when`(api.couple()).thenReturn(pair)
+            `when`(api.scheduledHistory("sid", 0)).thenReturn(emptyList())
+            val book = ScheduledBook("pair", emptyList())
+            `when`(api.schedules("sid")).thenReturn(book)
+            val sync = Sync(api, storage, app, StandardTestDispatcher(testScheduler))
+            sync.refresh()
+            val dao = db.archive()
+            val original = ScheduledChat(messageKey(), now()-5, "text", "x", attempted = true)
+            dao.saveScheduled(owner, original, null)
+            val reply = Message("msg", "pair", "me", original.id, 1, "text", original.body)
+            `when`(api.scheduledSend("sid", "pair", Outgoing(original.id, "text", "x"))).thenReturn(reply)
+            sync.scheduled.update(owner, "sid", ScheduleAction.RetryText(original))
+            assertTrue(dao.scheduledRows(owner).isEmpty())
+            assertEquals(1, db.timeline().findByToken(owner, original.id).size)
+            val discarded = original.copy(id = messageKey())
+            dao.saveScheduled(owner, discarded, null)
+            sync.scheduled.update(owner, "sid", ScheduleAction.DiscardText(discarded))
+            assertTrue(dao.scheduledRows(owner).isEmpty())
+            assertTrue(db.timeline().findByToken(owner, discarded.id).isEmpty())
+            val cancelled = original.copy(id = messageKey())
+            dao.saveScheduled(owner, cancelled, null)
+            `when`(api.schedules("sid", ScheduleChange("pair", cancelled.id, "cancel"))).thenReturn(book)
+            sync.scheduled.update(owner, "sid", ScheduleAction.Cancel(cancelled))
+            assertTrue(dao.scheduledRows(owner).isEmpty())
+        } finally {
+            db.close()
+        }
+    }
+
     /** 外发回包遗失后既不静默重发，也不允许离线修改或伪报取消。 */
     @Test fun lostReceiptRequiresServerCheck(): Unit = runTest {
         val app = RuntimeEnvironment.getApplication()
@@ -175,6 +290,8 @@ class ScheduledChatIntegrationTest {
             val dao = db.archive()
             val sent = ScheduledChat(messageKey(), now() - 5, "text", "x", attempted = true)
             val reply = Message("msg", "pair", "me", sent.id, 1, "text", sent.body)
+            `when`(api.schedules("sid", ScheduleChange("pair", sent.id, "cancel")))
+                .thenAnswer { throw RequestFailure(404, "旧服务") }
             dao.saveScheduled(owner, sent, null)
             `when`(api.scheduledHistory("sid", 0)).thenAnswer { throw RequestFailure(503, "离线") }
                 .thenReturn(emptyList(), listOf(reply))

@@ -148,7 +148,8 @@ internal fun ChatSchedules(
             Text(scope + late)
             Text(row.body, maxLines = if (preview == row) Int.MAX_VALUE else 5)
             if (row.kind == "voice" && row.revision == 0L && !row.delegating) Text("仅本机发送时为 M4A 音频文件")
-            if (!row.awaitingReceipt) FluentButton(if (late.isEmpty()) "改期" else "确认新时间", ButtonStyle.Tonal,
+            val originalCannotClose = row.awaitingReceipt && row.kind == "text" && !view.supported
+            if (!originalCannotClose) FluentButton(if (late.isEmpty()) "改期" else "确认新时间", ButtonStyle.Tonal,
                 Modifier.testTag("scheduled.move.${row.id}"), enabled = !busy && recording == null) {
                 editing = row
                 time = scheduleTime(maxOf(now() + 600, row.due))
@@ -182,8 +183,22 @@ internal fun ChatSchedules(
                 } else FluentButton(if (row.delegating) "核对移交内容" else "预览移交", ButtonStyle.Tonal,
                     Modifier.testTag("scheduled.preview.${row.id}"), enabled = !busy) { preview = row }
             }
-            FluentButton("取消发送", ButtonStyle.Danger, Modifier.testTag("scheduled.cancel.${row.id}"),
-                enabled = !busy) { submit(ScheduleAction.Cancel(row)) }
+            if (originalCannotClose) {
+                var choosing by remember(row) { mutableStateOf(false) }
+                FluentButton(if (choosing) "继续等待回执" else "处理未决文字", ButtonStyle.Tonal,
+                    Modifier.testTag("scheduled.resolve.${row.id}"), enabled = !busy) { choosing = !choosing }
+                if (choosing) {
+                    Text("原请求仍可能到达。立即重试会使用同一消息编号防止重复。仅删除本机记录不会撤回消息，也不能阻止原请求送达。")
+                    FluentButton("确认立即重试", ButtonStyle.Primary, Modifier.testTag("scheduled.retry.${row.id}"),
+                        enabled = !busy) { submit(ScheduleAction.RetryText(row)) }
+                    FluentButton("仅删除本机记录", ButtonStyle.Danger, Modifier.testTag("scheduled.discard.${row.id}"),
+                        enabled = !busy) { submit(ScheduleAction.DiscardText(row)) }
+                }
+            } else {
+                if (row.awaitingReceipt) Text("将先核对服务端。只有确认尚未送达并阻止原请求后，才能改期或取消。")
+                FluentButton(if (row.awaitingReceipt) "核实并取消" else "取消发送", ButtonStyle.Danger,
+                    Modifier.testTag("scheduled.cancel.${row.id}"), enabled = !busy) { submit(ScheduleAction.Cancel(row)) }
+            }
         }
         Spacer(Modifier.height(8.dp))
     }

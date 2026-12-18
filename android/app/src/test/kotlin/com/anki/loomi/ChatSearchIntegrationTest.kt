@@ -1,0 +1,122 @@
+package com.anki.loomi
+
+import android.app.Application
+import androidx.lifecycle.ViewModelStore
+import androidx.room.Room
+import com.anki.loomi.chat.*
+import com.anki.loomi.database.LoomiDatabase
+import com.anki.loomi.model.*
+import com.anki.loomi.network.Api
+import com.anki.loomi.sync.*
+import com.anki.loomi.webrtc.Calls
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.*
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.mockito.Mockito.mock
+import org.mockito.Mockito.`when`
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.SQLiteMode
+
+/** 真实 Room 与 ChatViewModel 一起运行，虚拟时间推进查询、快速输入与撤回。 */
+@OptIn(ExperimentalCoroutinesApi::class)
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
+class ChatSearchIntegrationTest {
+    private val main = StandardTestDispatcher()
+    @Before fun setup(): Unit = Dispatchers.setMain(main)
+    @After fun tearDown(): Unit = Dispatchers.resetMain()
+
+    @Test fun searchOlderPageLocateRequeryRecallAndSignOut(): Unit = runTest(main) {
+        val app: Application = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(app, LoomiDatabase::class.java).setQueryCoroutineContext(main).build()
+        val store = ViewModelStore()
+        try {
+            val timeline = db.timeline()
+            val member = Membership("me", Couple("pair", status = "active", partnerId = "other"))
+            val rows = (1L..205L).map { id ->
+                Message("m$id", "pair", "other", "c$id", id, "text", if (id == 2L) "needle" else "new")
+            }
+            timeline.receive(member.key, rows)
+            timeline.receive("else/pair", listOf(rows[1].copy(id = "wrong")))
+            val api = mock(Api::class.java)
+            val sessions = MutableStateFlow<Session?>(Session(User("me"), "one", "", "", 0))
+            `when`(api.sessions).thenReturn(sessions)
+            `when`(api.events).thenReturn(MutableSharedFlow())
+            `when`(api.cardOnline).thenReturn(flowOf(false))
+            `when`(api.messageReactions()).thenReturn(emptyList())
+            `when`(api.cowatch()).thenReturn(emptyList())
+            val sync = mock(Sync::class.java)
+            val notices = MutableSharedFlow<ChatNotice>()
+            `when`(sync.chatNotices).thenReturn(notices)
+            `when`(sync.member).thenReturn(MutableStateFlow(member))
+            `when`(sync.focus).thenReturn(MutableStateFlow(emptyList()))
+            `when`(sync.reading).thenReturn(MutableStateFlow(Reading(owner = member.key)))
+            `when`(sync.refresh()).thenReturn(member)
+            `when`(sync.timeline()).thenReturn(timeline)
+            val transfers = mock(MediaTransfers::class.java)
+            `when`(transfers.tasks).thenReturn(MutableStateFlow(emptyList()))
+            val vm = ChatViewModel(api, sync, mock(Calls::class.java), app, main, transfers)
+            store.put("chat", vm)
+            fun settle() {
+                advanceTimeBy(400)
+                runCurrent()
+            }
+            settle()
+            assertFalse(vm.state.value.items.any { it.stableKey == "c2" })
+            vm.accept(Intent.Search(true, "new"))
+            advanceTimeBy(50)
+            vm.accept(Intent.Search(true, "needle"))
+            settle()
+            assertEquals(listOf("m2"), vm.state.value.search.page.hits.map { it.id })
+            assertFalse(vm.state.value.items.any { it.stableKey == "c2" })
+            vm.accept(Intent.SearchResult("m2"))
+            settle()
+            assertEquals("c2", vm.state.value.jumpToMsgKey)
+            assertFalse(vm.state.value.searching)
+            vm.accept(Intent.Search(true, "new"))
+            settle()
+            assertEquals("m205", vm.state.value.search.page.hits.first().id)
+            vm.accept(Intent.SearchPageChange(older = true))
+            settle()
+            assertEquals("m193", vm.state.value.search.page.hits.first().id)
+            vm.accept(Intent.SearchPageChange(older = false))
+            settle()
+            assertEquals("m205", vm.state.value.search.page.hits.first().id)
+            vm.accept(Intent.Search(true, "needle"))
+            settle()
+            assertEquals("m2", vm.state.value.search.page.hits.single().id)
+            timeline.markRecalled(member.key, "m2", 55)
+            notices.emit(ChatNotice.Recall("pair", "m2", emptySet()))
+            runCurrent()
+            assertTrue(vm.state.value.search.page.hits.isEmpty())
+            timeline.receive(member.key, listOf(rows[1]))
+            settle()
+            assertTrue(vm.state.value.search.page.hits.isEmpty())
+            vm.accept(Intent.Search(true, "new"))
+            vm.accept(Intent.Search(false))
+            settle()
+            assertEquals(SearchView(), vm.state.value.search)
+            vm.accept(Intent.Search(true, "new"))
+            settle()
+            assertTrue(vm.state.value.search.page.hits.isNotEmpty())
+            sessions.value = Session(User("other"), "two", "", "", 0)
+            settle()
+            assertFalse(vm.state.value.searching)
+            assertEquals(SearchView(), vm.state.value.search)
+        } finally {
+            store.clear()
+            db.close()
+        }
+    }
+}

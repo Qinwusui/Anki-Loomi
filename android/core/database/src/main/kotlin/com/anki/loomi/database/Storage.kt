@@ -69,6 +69,9 @@ interface TimelineDao {
     fun messages(key: String): Flow<List<StoredMessage>>
     @Query("SELECT * FROM StoredMessage WHERE owner=:key ORDER BY seq DESC LIMIT :limit")
     fun messagesPaged(key: String, limit: Int): Flow<List<StoredMessage>>
+    /** 沿账号与序号主键向前分页。搜索条件不进入数据库，排除未发送计划和发件箱。 */
+    @Query("SELECT * FROM StoredMessage WHERE owner=:owner AND seq<=:through ORDER BY seq DESC LIMIT :limit")
+    suspend fun searchBatch(owner: String, through: Long, limit: Int): List<StoredMessage>
     @Query("SELECT count(*) FROM StoredMessage WHERE owner=:key")
     fun messageCount(key: String): Flow<Int>
     /** 只投影序号，不把整段聊天正文载入内存；累计水位以下不再参与统计。 */

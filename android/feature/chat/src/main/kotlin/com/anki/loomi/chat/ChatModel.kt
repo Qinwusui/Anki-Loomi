@@ -151,6 +151,7 @@ data class State(
     val media: Map<String, File> = emptyMap(),
     val tools: Boolean = false,
     val searching: Boolean = false,
+    val search: SearchView = SearchView(),
     val query: String = "",
     val hasMore: Boolean = false,
     val unreadCount: Int = 0,
@@ -235,6 +236,10 @@ sealed interface Intent {
     data class Control(val watch: Watch) : Intent
     data class StartFocus(val title: String, val minutes: Int) : Intent
     data class Search(val open: Boolean, val query: String = "") : Intent
+    /** 修改组合条件从第一页重查，翻页只用序号，不保存上一页原文。 */
+    data class FilterSearch(val filters: SearchFilters) : Intent
+    data class SearchPageChange(val older: Boolean) : Intent
+    data class SearchResult(val id: String) : Intent
     data class ViewportBottom(val atBottom: Boolean) : Intent
     data class JumpToQuote(val messageId: String) : Intent
     data object ToggleDefaultSpeaker : Intent
@@ -498,7 +503,7 @@ fun buildChatItems(
         // 旧客户端收到的是兼容文案，新客户端用真实文件元信息还原气泡。
         val file = attachments.singleOrNull { it.kind == "file" }
         val chatCard = m.chatCard()
-        if (query.isNotBlank() && (m.recalledAt != null || !(file?.name ?: chatCard?.searchText() ?: m.contentMd).contains(query, ignoreCase = true))) return@forEach
+        if (query.isNotBlank() && (m.recalledAt != null || !m.searchText(attachments, chatCard).contains(query, ignoreCase = true))) return@forEach
         val zdt = Instant.ofEpochSecond(m.createdAt).atZone(zone)
         val qMsg = m.quoteMsgId?.let { byId[it] }
         val (qPreview, qMediaId) = if (m.quoteMsgId != null) summarizeQuote(qMsg) else (null to null)
@@ -578,7 +583,6 @@ private data class ChatPage(
     val items: List<ChatListItem>,
     val hasMore: Boolean,
     val thumbnails: Set<String>,
-    val query: String,
 )
 
 /** Chat 的单向状态入口。输入框草稿与消息流解耦，避免打字时触发全列表重组。 */
@@ -605,7 +609,8 @@ class ChatViewModel(
     private val opened = ArrayDeque<Pair<String, OpenedMedia>>()
     private val decodedCache = HashMap<Long, Pair<String, Message>>()
     private val pageLimit = MutableStateFlow(60)
-    private val searchQuery = MutableStateFlow("")
+    private var searchJob: Job? = null
+    private var searchSession: String? = null
     private var locateJob: Job? = null
     private var receiptJob: Job? = null
     private var nextInlineImgNo: Int = 1
@@ -665,6 +670,15 @@ class ChatViewModel(
             combine(api.sessions, sync.member) { session, current ->
                 session?.takeIf { it.user.id == member.uid }?.sessionId to current
             }.collect { (sessionId, current) ->
+                val reader = sessionId?.takeIf { current.paired && current.key == member.key }
+                if (searchSession != reader) {
+                    if (searchSession != null) {
+                        locateJob?.cancel()
+                        closeSearch()
+                        reduce { copy(targetSeq = 0L, jumpToMsgKey = null) }
+                    }
+                    searchSession = reader
+                }
                 bots.bind(sessionId, current)
                 val active = sessionId?.takeIf { current.writable && current.key == member.key }
                 if (active != scheduleSession) {
@@ -678,6 +692,8 @@ class ChatViewModel(
         perform {
             sync.chatNotices.filterIsInstance<ChatNotice.Recall>().collect { notice ->
                 if (notice.pair != member.pair.id) return@collect
+                // 先清掉旧页并取消在途读取，撤回事务已经提交，下一次读取只会见到占位。
+                if (state.value.searching) search(state.value.search)
                 stars.recalled(notice.id)
                 cycles.forget(notice.id)
                 expiredMedia.addAll(notice.media)
@@ -825,7 +841,7 @@ class ChatViewModel(
 
             val tasks = transfers.tasks.map { list -> list.filter { it.owner == member.key } }
             val structural = tasks.map { list -> list.map { it.copy(progress = 0) } }.distinctUntilChanged()
-            combine(messagesFlow, pendingFlow, countFlow, searchQuery, structural) { rows, outbox, totalCount, q, jobs ->
+            combine(messagesFlow, pendingFlow, countFlow, structural) { rows, outbox, totalCount, jobs ->
                 withContext(io) {
                     val zone = ZoneId.systemDefault()
                     val today = LocalDate.now(zone)
@@ -838,10 +854,10 @@ class ChatViewModel(
                     decodedCache.keys.retainAll(rows.mapTo(hashSetOf()) { it.seq })
                     val ordinary = outbox.map { Pending(codec.decodeFromString(it.payload), it.failed, it.queued / 1000L, queuedAtMs = it.queued) }
                     val pend = mergePending(member.key, ordinary, jobs)
-                    val items = buildChatItems(decoded, pend, member.uid, q, zone, today, initial.first)
+                    val items = buildChatItems(decoded, pend, member.uid, "", zone, today, initial.first)
                     val thumbnails = decoded.asSequence().flatMap { it.chatAttachments() }
                         .map { it.thumbId }.filter { it.isNotBlank() }.toSet()
-                    ChatPage(decoded, items, totalCount > decoded.size, thumbnails, q)
+                    ChatPage(decoded, items, totalCount > decoded.size, thumbnails)
                 }
             }.onEach { (decoded, items, _, thumbnails) ->
                 cycles.reconcile(items)
@@ -857,7 +873,7 @@ class ChatViewModel(
                 val items = page.items
                 val previews = pendingPreviews(items)
                 reduce { copy(items = items, hasMore = page.hasMore, media = media - pendingUris + previews,
-                    pageReady = true, displayedQuery = page.query) }
+                    pageReady = true) }
                 pendingUris = previews.keys
             }
         }
@@ -1243,24 +1259,81 @@ class ChatViewModel(
         pageLimit.update { maxOf(it, size + 12) }
     }
 
-    private fun locate(seq: Long, id: String? = null) {
+    /** 关闭即丢弃搜索词和摘要，时间线与输入草稿始终独立。 */
+    private fun closeSearch(): Unit {
+        searchJob?.cancel()
+        searchJob = null
+        reduce { copy(searching = false, search = SearchView(), query = "", displayedQuery = "") }
+    }
+
+    /** Room 的计数流在原行更新时也会失效。新条件、撤回和换号均取消上一代读取。 */
+    private fun search(request: SearchView): Unit {
+        val session = searchSession ?: return
         locateJob?.cancel()
-        reduce { copy(targetSeq = seq, searching = false, query = "", jumpToMsgKey = null) }
-        searchQuery.value = ""
+        searchJob?.cancel()
+        val filters = request.filters
+        val pending = SearchView(filters, cursors = request.cursors, loading = true)
+        reduce { copy(searching = true, search = pending, query = filters.keyword, displayedQuery = "",
+            targetSeq = 0L, jumpToMsgKey = null) }
+        val query = try {
+            filters.compile(ZoneId.systemDefault())
+        } catch (e: IllegalArgumentException) {
+            reduce { copy(search = pending.copy(loading = false, error = e.message.orEmpty())) }
+            return
+        }
+        searchJob = perform {
+            delay(180)
+            try {
+                val dao = sync.timeline()
+                val cursor = pending.cursors.lastOrNull() ?: Long.MAX_VALUE
+                dao.messageCount(member.key).collectLatest {
+                    val result = withContext(io) {
+                        query.page(member, cursor) { through, limit -> dao.searchBatch(member.key, through, limit) }
+                    }
+                    if (session != currentSession()) return@collectLatest
+                    ensureActive()
+                    reduce { copy(search = pending.copy(page = result, loading = false), displayedQuery = filters.keyword) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ensureActive()
+                reduce { copy(search = pending.copy(loading = false, error = "暂时无法搜索，请重试")) }
+            }
+        }
+    }
+
+    /** 搜索结果重新按 ID 核验，避免在点击与跳转之间撤回后错误定位到其他消息。 */
+    private fun locate(seq: Long, id: String? = null, fromSearch: Boolean = false) {
+        locateJob?.cancel()
+        val session = searchSession
+        reduce { copy(targetSeq = seq, jumpToMsgKey = null) }
+        closeSearch()
         locateJob = perform {
             try {
                 val target = if (id == null) seq else sync.timeline().sequenceOf(member.key, id) ?: 0L
-                if (target <= 0) {
+                if (target <= 0 || (fromSearch && target != seq)) {
                     emit("原消息已不可用")
                     return@perform
                 }
                 expandTo(target)
                 val page = withTimeoutOrNull(5_000L) {
                     state.first { s ->
-                        s.pageReady && s.displayedQuery.isEmpty() &&
-                            (s.items.any { it.covers(target) } || !s.hasMore)
+                        s.pageReady && (s.items.any { it.covers(target) } || !s.hasMore)
                     }
                 } ?: return@perform emit("暂时无法定位，请稍后重试")
+                if (fromSearch) {
+                    val payload = sync.timeline().storedPayload(member.key, target)
+                    val live = withContext(io) { payload?.let { codec.decodeFromString<Message>(it) } }
+                    if (session == null || session != currentSession()) return@perform
+                    val original = state.value.items.firstOrNull { it.covers(target) }
+                    if (live == null || live.id != id || live.recalledAt != null || original == null ||
+                        (original is BubbleItem && (original.recalled || original.messageId != id))) {
+                        return@perform emit("原消息已不可用")
+                    }
+                    reduce { copy(jumpToMsgKey = original.stableKey) }
+                    return@perform
+                }
                 val row = page.items.firstOrNull { it.covers(target) }
                     ?: page.items.firstOrNull { it.covers(page.firstUnread) }
                     ?: page.items.firstOrNull()
@@ -1640,10 +1713,18 @@ class ChatViewModel(
                 val mins = intent.minutes.coerceIn(5, 240)
                 sync.setFocus(EntryInput(intent.title.ifBlank { "专注中" }, now() + mins * 60L))
             }
-            is Intent.Search -> {
-                locateJob?.cancel()
-                searchQuery.value = if (intent.open) intent.query else ""
-                reduce { copy(searching = intent.open, query = searchQuery.value, targetSeq = 0L, jumpToMsgKey = null) }
+            is Intent.Search -> if (intent.open) {
+                search(SearchView(s.search.filters.copy(keyword = intent.query)))
+            } else closeSearch()
+            is Intent.FilterSearch -> if (s.searching) search(SearchView(intent.filters))
+            is Intent.SearchPageChange -> if (s.searching) {
+                val cursors = s.search.cursors
+                val changed = if (intent.older) cursors + (s.search.page.next ?: return) else cursors.dropLast(1)
+                search(s.search.copy(cursors = changed))
+            }
+            is Intent.SearchResult -> if (s.searching) {
+                val hit = s.search.page.hits.firstOrNull { it.id == intent.id } ?: return
+                locate(hit.seq, hit.id, fromSearch = true)
             }
             Intent.Focus -> perform {
                 sync.setFocus(if (s.mine) null else EntryInput("专注 25 分钟", now() + 1500))

@@ -147,6 +147,7 @@ fun ChatRoute(
     DisposableEffect(vm, quoteMemory) {
         vm.restoreReferences(quoteMemory)
         onDispose {
+            vm.accept(Intent.Search(false))
             vm.leaveComposer(quoteMemory)
             vm.accept(Intent.VisibleCycles(emptyList()))
             vm.accept(Intent.ClearCycle)
@@ -214,6 +215,7 @@ fun ChatScreen(
 ): Unit {
     val member = LocalMember.current
     var sheet by rememberSaveable { mutableStateOf<Sheet?>(null) }
+    if (s.searching && member.paired) ChatSearchSheet(s.search, send)
     if (s.stars.open && member.writable) StarSheet(s.stars, send)
     var scheduleOpen by remember(member.key) { mutableStateOf(false) }
     if (scheduleOpen && member.writable) {
@@ -498,11 +500,6 @@ fun ChatScreen(
                 }
 
                 ChatLocationStrip(s.myPresence, s.partnerPresence)
-                if (s.searching) {
-                    FluentInput("搜索聊天记录…", s.query, Modifier.testTag("chat.searchInput")) {
-                        send(Intent.Search(true, it))
-                    }
-                }
                 Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     if (tablet) Column(Modifier.weight(.88f).verticalScroll(rememberScrollState()),
                         Arrangement.spacedBy(14.dp)) { tools() }
@@ -520,7 +517,7 @@ fun ChatScreen(
                                         !fullEditorOpen && !s.stars.open && previewPhoto == null && s.openedMedia == null &&
                                         reactPickerTarget == null && selection.uris.isEmpty() &&
                                         s.receipt == null && !LocalChatCovered.current && !requestCall &&
-                                        s.displayedQuery == s.query && s.targetSeq == 0L && LocalNoticeJump.current == null,
+                                        !s.searching && s.targetSeq == 0L && LocalNoticeJump.current == null,
                                     items = s.items,
                                     cycles = cycles,
                                     media = s.media,
@@ -2095,6 +2092,7 @@ private fun ChatMoreGlassPopover(
                             label = if (searching) "关闭搜索" else "搜索消息",
                             tone = p.primary,
                             badge = if (searching) "进行中" else null,
+                            modifier = Modifier.testTag("chat.search.open"),
                             onClick = onToggleSearch,
                         )
                         if (writable) {

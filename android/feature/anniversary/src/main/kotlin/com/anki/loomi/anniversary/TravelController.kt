@@ -44,8 +44,7 @@ data class TravelState(
 }
 
 /** 只在确认网络返回当前配对的完整清单后移除失效引用。 */
-internal fun TravelStop.prune(source: TravelSource, choices: List<TravelChoice>): TravelStop {
-    val valid = choices.mapTo(hashSetOf()) { it.ref }
+private fun TravelStop.prune(source: TravelSource, valid: Set<TravelRef>): TravelStop {
     return copy(links = links.filterTo(linkedSetOf()) { it.source != source || it in valid })
 }
 
@@ -100,6 +99,8 @@ internal class TravelController(
     private var watch: Job? = null
     private var work: Job? = null
     private var preview: Job? = null
+    // 只有关联提交依赖预览有效性，断线时不取消手动编辑和解绑。
+    private var linking: Job? = null
     private var connected = false
 
     private fun active(): Boolean = session.isNotBlank() && sync.member.value.key == member.key && sync.member.value.writable
@@ -140,6 +141,7 @@ internal class TravelController(
 
     private fun invalidate(message: String = "来源已变化或断线，请重新预览"): Unit {
         preview?.cancel()
+        linking?.cancel()
         update { hide().copy(error = message, busy = work?.isActive == true) }
     }
 
@@ -156,7 +158,13 @@ internal class TravelController(
         val sid = session
         work = task {
             try {
-                val next = sync.editTravel(member.key, sid) { travelChange(it, intent) }
+                val next = sync.editTravel(member.key, sid) { old ->
+                    // 配对锁可能等待其他写入，拿到锁后再次核对同一份预览。
+                    ensureActive()
+                    if (intent is TravelIntent.Link) require(state().choices === current.choices &&
+                        state().preview == intent.row.id)
+                    travelChange(old, intent)
+                }
                 ensureActive()
                 if (!active() || sid != session) return@task
                 val changed = intent != TravelIntent.Reload
@@ -167,10 +175,12 @@ internal class TravelController(
                 update { copy(busy = false, problem = if (ready) "未保存，请核对后重试" else "本机读取失败，请重试") }
             }
         }
+        linking = work.takeIf { intent is TravelIntent.Link }
     }
 
     /** 授权只用于当前相邻两站。API 不接受标题、会话、其他地点或预算。 */
     private fun estimate(action: TravelIntent.Estimate): Unit {
+        if (DriveService.configured == DriveService.Offline) return invalidate("联网估时已关闭，可手填分钟")
         val rows = state().rows
         if (rows.getOrNull(rows.indexOf(action.to) - 1) != action.from) return
         val a = action.from.point ?: return
@@ -200,13 +210,19 @@ internal class TravelController(
                 require(api.sessions.first()?.sessionId == sid && active())
                 val list = withContext(io) { choices(action, sid) }
                 ensureActive()
+                val valid = list.mapTo(hashSetOf()) { it.ref }
+                var pruned = false
                 val rows = sync.editTravel(member.key, sid) { old ->
                     require(action.row in old)
-                    old.map { if (it == action.row) it.prune(action.source, list) else it }
+                    // 相册、流水列表覆盖整个配对。预算只查询当前站的发薪期。
+                    old.map { row ->
+                        if (action.source == TravelSource.Budget && row != action.row) row
+                        else row.prune(action.source, valid)
+                    }.also { pruned = it != old }
                 }
                 ensureActive()
                 if (!active() || sid != session) return@task
-                if (action.row !in rows) notice("已清除失效关联")
+                if (pruned) notice("已清除失效关联")
                 update { copy(rows = rows, busy = false, preview = action.row.id, choices = list) }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { update { hide().copy(busy = false, error = "来源暂不可用，可重新预览或解绑") } }

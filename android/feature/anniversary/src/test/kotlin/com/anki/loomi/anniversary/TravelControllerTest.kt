@@ -1,10 +1,12 @@
 package com.anki.loomi.anniversary
 
 import com.anki.loomi.model.*
+import com.anki.loomi.database.ArchiveDao
 import com.anki.loomi.network.Api
 import com.anki.loomi.network.DriveService
 import com.anki.loomi.network.Envelope
 import com.anki.loomi.sync.Sync
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +30,7 @@ class TravelControllerTest {
     private val sync = mock(Sync::class.java)
     private var rows = listOf(first, second)
     private var state = TravelState()
+    private var queue: CompletableDeferred<Unit>? = null
     private val notices = mutableListOf<String>()
 
     private suspend fun TestScope.start(): TravelController {
@@ -42,7 +45,7 @@ class TravelControllerTest {
                 rows
             }
         val control = TravelController(api, sync, StandardTestDispatcher(testScheduler), { state }, { state = state.it() },
-            { notices.add(it) }, { backgroundScope.launch(block = it) })
+            { notices.add(it) }, { work -> backgroundScope.launch { queue?.await(); work() } })
         control.start("sid")
         runCurrent()
         assertTrue(state.ready)
@@ -66,7 +69,9 @@ class TravelControllerTest {
         control.stop()
         control.start("sid")
         runCurrent()
-        verify(api, times(1)).driveMinutes(a, b, DriveService.Osrm)
+        val calls = if (DriveService.configured == DriveService.Offline) 0 else 1
+        verify(api, times(calls)).driveMinutes(a, b, DriveService.Osrm)
+        verify(api, never()).driveMinutes(a, b, DriveService.Offline)
         control.stop()
     }
 
@@ -120,6 +125,55 @@ class TravelControllerTest {
         control.dispatch(TravelIntent.Delete(first))
         runCurrent()
         assertEquals(2, rows.size)
+    }
+
+    /** 已确认但等待存储锁时，撤权或断线必须取消待写关联。 */
+    @Test fun eventAndDisconnectCancelQueuedLink(): Unit = runTest {
+        val album = PlazaAlbum("id", "pair", "名称")
+        `when`(api.travelAlbums("sid")).thenReturn(listOf(album))
+        val control = start()
+        for (disconnect in listOf(false, true)) {
+            control.dispatch(TravelIntent.Browse(first, TravelSource.Album, null))
+            runCurrent()
+            val lock = CompletableDeferred<Unit>()
+            queue = lock
+            control.dispatch(TravelIntent.Link(first, state.choices.single()))
+            runCurrent()
+            if (disconnect) online.value = false else events.emit(Envelope("plaza.event"))
+            runCurrent()
+            lock.complete(Unit)
+            runCurrent()
+            assertTrue(rows.first().links.isEmpty())
+            assertTrue(state.choices.isEmpty())
+            assertFalse(state.busy)
+            assertTrue(notices.isEmpty())
+        }
+        control.stop()
+    }
+
+    /** 全配对来源更新清理其他站，预算预览仅作用于当前站的发薪期。 */
+    @Test fun fullListsPruneAllStopsWithoutTouchingOtherPeriods(): Unit = runTest {
+        val album = TravelRef(TravelSource.Album, "gone")
+        val bill = TravelRef(TravelSource.Bill, "deleted")
+        val budget = TravelRef(TravelSource.Budget, "other-month")
+        rows = listOf(first, second.copy(links = setOf(album, bill, budget)))
+        `when`(api.travelAlbums("sid")).thenReturn(emptyList())
+        `when`(api.travelAccounts("sid")).thenReturn(emptyList())
+        `when`(api.travelBills("sid")).thenReturn(emptyList())
+        val archive = mock(ArchiveDao::class.java)
+        `when`(sync.archive()).thenReturn(archive)
+        val control = start()
+        control.dispatch(TravelIntent.Browse(first, TravelSource.Budget) { _, _ -> emptyList() })
+        runCurrent()
+        assertTrue(state.error.isEmpty())
+        assertEquals(setOf(album, bill, budget), rows.last().links)
+        control.dispatch(TravelIntent.Browse(first, TravelSource.Album, null))
+        runCurrent()
+        assertEquals(setOf(bill, budget), rows.last().links)
+        control.dispatch(TravelIntent.Browse(first, TravelSource.Bill, null))
+        runCurrent()
+        assertEquals(setOf(budget), rows.last().links)
+        control.stop()
     }
 
     @Test fun editKeepsReferencesExceptExpiredPeriodAndDropsMovedRide(): Unit {

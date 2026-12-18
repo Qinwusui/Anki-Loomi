@@ -81,8 +81,8 @@ fun LifeHomeScreen(
     val habitDue = remember(habits, uid) { habits.due(uid) }
     val travel = state.travel
     val travelPending = travel.clashes.isNotEmpty() || travel.problem.isNotEmpty()
-    val tripDay = remember(travel.rows, state.today) {
-        state.today?.let { day -> travel.rows.firstOrNull { it.localEnd.toLocalDate() >= day } }
+    val tripDay = remember(travel.rows, state.nowSeconds) {
+        travel.rows.firstOrNull { it.end > state.nowSeconds }
     }
     val pending = (if (travelPending) 1 else 0) + habitInbox.size + (if (habits.issue.isNotEmpty()) 1 else 0) +
         choreInbox.size + (if (chores.problem.isNotEmpty()) 1 else 0) + tasks.inbox(uid).size + (if (tasks.problem.isNotEmpty()) 1 else 0) + devicePending + calendar.inbox.size + (if (calendar.failed) 1 else 0) + state.failedMessages + (if (next != null) 1 else 0) +

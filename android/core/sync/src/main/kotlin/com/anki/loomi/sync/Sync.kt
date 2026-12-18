@@ -405,7 +405,12 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                 val rows = edit(old)
                 require(rows.distinctBy { it.id }.size == rows.size)
                 require(current.value.key == key && api.sessions.first()?.sessionId == session)
-                if (rows != old) dao.put(lifeSnapshot(key, "travel", codec.encodeToString(rows)))
+                if (rows != old) {
+                    val snapshot = lifeSnapshot(key, "travel", codec.encodeToString(rows))
+                    // 在会话读取和序列化期间也可能收到撤权通知。
+                    currentCoroutineContext().ensureActive()
+                    dao.put(snapshot)
+                }
                 rows
             }
         }

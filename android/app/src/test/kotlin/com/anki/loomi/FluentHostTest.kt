@@ -30,6 +30,7 @@ import com.anki.loomi.anniversary.LifeHomeScreen
 import com.anki.loomi.anniversary.LifeHomeState
 import com.anki.loomi.anniversary.CalendarState
 import com.anki.loomi.anniversary.CalendarIntent
+import com.anki.loomi.network.DriveService
 import com.anki.loomi.anniversary.TravelState
 import com.anki.loomi.anniversary.TravelIntent
 import com.anki.loomi.anniversary.HabitState
@@ -39,6 +40,7 @@ import com.anki.loomi.anniversary.ChoreIntent
 import com.anki.loomi.anniversary.TodoIntent
 import com.anki.loomi.anniversary.TodoState
 import java.time.LocalDate
+import java.time.Instant
 import java.time.ZoneOffset
 import com.anki.loomi.anniversary.LifeAction
 import com.anki.loomi.anniversary.LifePreferences
@@ -557,6 +559,16 @@ class FluentHostTest {
 
     /** 丢失回执且对方已拒绝时，普通重试沿用原 ID，明确放弃后才允许新邀请。 */
     /** 入口、冲突、逐次授权和手动调整经由真实弹层传给生活 MVI。 */
+    @Test fun travelNextUsesInstantsNotCalendarLabels(): Unit {
+        val now = Instant.parse("2026-12-18T11:00:00Z").epochSecond
+        val past = TravelStop("past", "已结束", TravelKind.Transport, now - 60, now, "+14:00")
+        val next = past.copy(id = "next", title = "即将出发", start = now + 60, end = now + 120, zone = "-12:00")
+        val travel = TravelState(ready = true, rows = listOf(past, next))
+        paired { LifeHomeScreen(LifeHomeState(today = LocalDate.of(2026, 12, 18), nowSeconds = now, preferences = LifePreferences(), travel = travel),
+            {}, {}, {}, {}) }
+        node("life.travel.next").assertTextContains("即将出发", substring = true)
+    }
+
     @Test fun travelDisclosureAndManualFallback(): Unit {
         val a = TravelStop("a", "车站", TravelKind.Transport, 3600, 7300, "UTC", TravelPoint(100.0, 20.0))
         val b = a.copy(id = "b", title = "公园", start = 7200, end = 10800, point = TravelPoint(110.0, 30.0))
@@ -567,9 +579,14 @@ class FluentHostTest {
         node("life.quick.Travel").performClick()
         node("travel.conflict.b").assertExists()
         node("travel.ride.b").performScrollTo().performClick()
-        node("travel.disclose").performScrollTo().performClick()
-        node("travel.privacy").assertTextContains("OSRM", substring = true)
-        node("travel.deny").performScrollTo().performClick()
+        if (DriveService.configured == DriveService.Offline) {
+            node("travel.disclose").assertDoesNotExist()
+            node("travel.allow").assertDoesNotExist()
+        } else {
+            node("travel.disclose").performScrollTo().performClick()
+            node("travel.privacy").assertTextContains("OSRM", substring = true)
+            node("travel.deny").performScrollTo().performClick()
+        }
         assertFalse(actions.any { it is LifeAction.Travel && it.intent is TravelIntent.Estimate })
         node("travel.minutes").performScrollTo().performTextReplacement("15")
         node("travel.apply").performScrollTo().performClick()

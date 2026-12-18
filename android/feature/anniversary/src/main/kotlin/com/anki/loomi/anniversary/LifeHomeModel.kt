@@ -17,6 +17,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import java.time.DateTimeException
 import java.time.LocalDate
+import java.time.Instant
 
 /** 持久化稳定名称，待开放项可以排序，但不占用首页位置。 */
 enum class LifeShortcut(val label: String, val available: Boolean = true) {
@@ -105,6 +106,7 @@ data class LifeHomeState(
     val chores: ChoreState = ChoreState(),
     val todos: TodoState = TodoState(),
     val calendar: CalendarState = CalendarState(),
+    val nowSeconds: Long = Instant.now().epochSecond,
 )
 
 /** 页面只读取当前配对数据。离开时取消请求和订阅，回来后重读纪念页修改。 */
@@ -177,6 +179,9 @@ internal class LifeHomeModel(
             }
             var last = sync.member.value.pair
             while (isActive) {
+                // 同日也可能结束一站，复用前台时钟按实际时刻更新旅行入口。
+                val now = Instant.now().epochSecond
+                reduce { copy(nowSeconds = now) }
                 val pair = sync.member.value.pair
                 if (last != pair || day() != state.value.today) render()
                 last = pair

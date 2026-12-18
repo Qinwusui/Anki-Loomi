@@ -35,6 +35,12 @@ class TransportTest {
             val b = TravelPoint(120.2, 31.0)
             assertNull(api.driveMinutes(a, b, DriveService.Offline))
             assertEquals(0, calls)
+            if (DriveService.configured == DriveService.Offline) {
+                // 关闭版本即使收到显式联网意图也不允许外发。
+                assertNull(api.driveMinutes(a, b, DriveService.Osrm))
+                assertEquals(0, calls)
+                return@use
+            }
             assertEquals(2, api.driveMinutes(a, b, DriveService.Osrm))
             assertNull(api.driveMinutes(a, b, DriveService.Osrm))
             assertEquals(1, calls)

@@ -67,6 +67,37 @@ def sha(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def patch_mapping(base, work, overrides):
+    """只为指定 R8 基准补齐缺失的类名，不改变既有类或成员的映射。"""
+    extra = overrides / (sha(base) + ".map")
+    if not extra.is_file():
+        return base
+    sources, targets = set(), set()
+    with base.open(encoding="utf-8") as lines:
+        for line in lines:
+            if line.startswith((" ", "#")) or " -> " not in line:
+                continue
+            source, target = line.rstrip().removesuffix(":").split(" -> ", 1)
+            sources.add(source)
+            targets.add(target)
+    additions = extra.read_text(encoding="utf-8").splitlines()
+    for line in additions:
+        match = re.fullmatch(r"([\w.$-]+) -> ([A-Za-z_$][\w$]*):", line)
+        if not match or match[1] in sources or match[2] in targets:
+            raise ValueError(f"补丁类名映射非法或冲突 {line}")
+        sources.add(match[1])
+        targets.add(match[2])
+    merged = work / "combined.map"
+    shutil.copyfile(base, merged)
+    with merged.open("ab+") as stream:
+        if stream.tell():
+            stream.seek(-1, os.SEEK_END)
+            if stream.read(1) != b"\n":
+                stream.write(b"\n")
+        stream.write(("\n".join(additions) + "\n").encode("utf-8"))
+    return merged
+
+
 def loader_digest(app, channel):
     """Bind the pre-R8 Java entry points and the resolved Tinker loader to the signed baseline."""
     compiled = app / "intermediates/javac" / channel / f"compile{channel.capitalize()}JavaWithJavac/classes/com/anki/loomi"
@@ -139,7 +170,8 @@ def build(args, work):
         mapping.mkdir()
         shutil.copyfile(base / "ids.txt", mapping / "ids.txt")
         if args.channel == "release":
-            (mapping / "apply.pro").write_text(f"-applymapping '{base / 'mapping.txt'}'\n")
+            names = patch_mapping(base / "mapping.txt", mapping, TOOLS / "patch-mappings")
+            (mapping / "apply.pro").write_text(f"-applymapping '{names}'\n", encoding="utf-8")
         params.append(f"-PloomiMapping={mapping}")
     else:
         identifier = secrets.token_hex(12)

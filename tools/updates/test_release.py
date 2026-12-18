@@ -76,3 +76,22 @@ class ReleaseTest(unittest.TestCase):
             guard.write_bytes(b"guard")
             loader.write_text("b" * 64)
             self.assertNotEqual(baseline, release.loader_digest(app, "release"))
+
+    def test_patch_mapping_only_extends_matching_baseline(self):
+        """R8 部分调用类在基准已被内联，补丁重现时需要与包可见依赖同包。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, out = root / "mapping.txt", root / "work"
+            out.mkdir()
+            base.write_bytes(b"lib.Hidden -> a:\n    int v -> b\n")
+            self.assertEqual(release.patch_mapping(base, out, root), base)
+            extra = root / (release.sha(base) + ".map")
+            extra.write_bytes(b"lib.Caller -> patch01:\n")
+            merged = release.patch_mapping(base, out, root)
+            self.assertEqual(merged.read_bytes(), base.read_bytes() + extra.read_bytes())
+            self.assertEqual(base.read_bytes(), b"lib.Hidden -> a:\n    int v -> b\n")
+            for invalid in ("lib.Hidden -> patch01:", "lib.Other -> a:", "lib.Other -> other.a:",
+                            "lib.Other -> patch02:\nlib.Duplicate -> patch02:"):
+                extra.write_text(invalid + "\n")
+                with self.assertRaises(ValueError):
+                    release.patch_mapping(base, out, root)

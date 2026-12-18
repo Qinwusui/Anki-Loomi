@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.anki.loomi.designsystem.*
+import com.anki.loomi.sync.DeviceDifference
 import java.time.LocalDate
 import org.koin.compose.viewmodel.koinViewModel
 
@@ -35,7 +36,7 @@ fun LifeHomeRoute(anniversary: () -> Unit, chat: () -> Unit, finance: () -> Unit
     LifeHomeScreen(state, vm::accept, anniversary, chat, finance)
 }
 
-private enum class Panel { Calendar, All, Pending }
+private enum class Panel { Calendar, All, Pending, Device }
 
 /** 首页保留常驻纪念和待处理，手机单栏、平板双栏复用同一内容。 */
 @Composable
@@ -55,7 +56,10 @@ fun LifeHomeScreen(
     val quick = remember(prefs, decision != null) { prefs?.quick(decision != null).orEmpty() }
     val calendar = state.calendar
     val dates = remember(state.dates, calendar.soon) { (state.dates + calendar.soon).sortedBy { it.date } }
-    val pending = calendar.inbox.size + (if (calendar.failed) 1 else 0) + state.failedMessages + (if (next != null) 1 else 0) +
+    val devicePending = calendar.device.orEmpty().count {
+        it.difference == DeviceDifference.Conflict || it.difference == DeviceDifference.Delete
+    } + (if (calendar.deviceIssue.isNotEmpty()) 1 else 0)
+    val pending = devicePending + calendar.inbox.size + (if (calendar.failed) 1 else 0) + state.failedMessages + (if (next != null) 1 else 0) +
         (if (state.datesFailed || state.localFailed) 1 else 0)
     var panel by rememberSaveable(member.key) { mutableStateOf<Panel?>(null) }
     fun close() { panel = null }
@@ -127,7 +131,14 @@ fun LifeHomeScreen(
         Panel.Calendar -> FluentSheet("日历", ::close, Modifier.testTag("life.calendar"), sheetGesturesEnabled = false) {
             CalendarPanel(calendar, state.today ?: LocalDate.now()) { send(LifeAction.Calendar(it)) }
         }
+        Panel.Device -> FluentSheet("日历", ::close, Modifier.testTag("life.device.sheet"), sheetGesturesEnabled = false) {
+            DeviceCalendarPanel(calendar, calendar.selected ?: state.today ?: LocalDate.now(),
+                { send(LifeAction.Calendar(it)) }) { panel = Panel.Calendar }
+        }
         Panel.Pending -> FluentSheet("待处理", ::close, Modifier.testTag("life.inbox")) {
+            if (devicePending > 0) {
+                LifeButton("系统日历 · ${devicePending} 项待核对", "life.device") { panel = Panel.Device }
+            }
             CalendarInbox(calendar) { send(LifeAction.Calendar(it)) }
             if (pending == 0) Muted("暂时没有需要你处理的事项")
             if (next != null && decision != null) {

@@ -23,6 +23,8 @@ import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import java.util.concurrent.TimeUnit
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 /** 新消息与已读、撤回事件共用一个有序流，避免先撤销再补发通知。 */
 sealed interface ChatNotice {
@@ -381,6 +383,98 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             dao.put(Snapshot(key, "calendar", data))
         }
         next
+    }
+
+    /** 仅在日历页显式授权后调用。预览和确认共用配对锁，确认必须重新读取两端并核对原预览。 */
+    suspend fun deviceCalendar(key: String, session: String, date: LocalDate,
+        choice: DeviceChoice? = null): List<DeviceChange> = withContext(io) {
+        gate.withLock {
+            val identity = current.value
+            suspend fun checkOwner() {
+                val login = api.sessions.first()
+                require(identity.writable && identity.acceptsFinance(key) && current.value.key == key &&
+                    login?.sessionId == session && login.user.id == identity.uid)
+                currentCoroutineContext().ensureActive()
+            }
+            checkOwner()
+            val dao = archive()
+            val prior = dao.read(key, "device-calendar")
+            var book = prior?.let { codec.decodeFromString<DeviceBook>(it) } ?: DeviceBook()
+            val provider = LocalCalendarProvider(context, book.account)
+            provider.checkAccess()
+            fun binding(): Snapshot {
+                val data = codec.encodeToString(book)
+                require(data.toByteArray().size <= 1_500_000)
+                return Snapshot(key, "device-calendar", data)
+            }
+            if (prior == null) dao.put(binding())
+            val calendar = provider.open(book.calendar)
+            if (book.calendar == null) {
+                checkOwner()
+                book = book.copy(calendar = calendar)
+                dao.put(binding())
+            }
+            var rows = dao.read(key, "calendar")?.let { codec.decodeFromString<List<PersonalPlan>>(it) }.orEmpty()
+            suspend fun preview(): List<DeviceChange> {
+                checkOwner()
+                val events = provider.events(calendar)
+                val changes = deviceChanges(identity.uid, rows, events, book.links, date, ZoneId.systemDefault())
+                provider.checkAccess()
+                checkOwner()
+                return changes
+            }
+            val changes = preview()
+            if (choice == null) return@withLock changes
+            val change = choice.change
+            require(change in changes)
+            var id = change.item ?: messageKey()
+            var event = change.event
+            var anchor = change.anchor
+            when {
+                change.difference == DeviceDifference.Recover -> Unit
+                choice.direction == DeviceDirection.ToSystem -> {
+                    require(change.app != null || change.link != null)
+                    event = provider.write(calendar, change)
+                }
+                else -> {
+                    require(change.importable && (event != null || change.link != null))
+                    val before = change.before
+                    val plan = change.importPlan(before)
+                    val old = rows.find { it.item.id == id }
+                    require(old?.item == before)
+                    val next = if (before != null && before.revision > 0) {
+                        // 只在明确确认后更新本人已上传日程。沿用 L02 版本校验，冲突不改本机。
+                        provider.checkAccess()
+                        val action = if (plan == null) PlanAction.Delete else PlanAction.Save
+                        val result = api.changeCalendar(CalendarChange(identity.pair.id, id, before.revision, action, plan), session)
+                        require(result.couple == identity.pair.id)
+                        val updated = result.items.find { it.id == id }
+                        if (plan == null) require(updated == null)
+                        else require(updated?.owner == identity.uid && updated.plan == plan && updated.revision > before.revision)
+                        updated
+                    } else if (plan == null) null
+                    else if (before != null) before.copy(plan = plan)
+                    else {
+                        // 恋屿已删除的安排只可作为新的本机副本恢复。
+                        id = messageKey()
+                        anchor = ""
+                        CalendarItem(id, identity.uid, 0, PlanStatus.Private, plan)
+                    }
+                    rows = rows.filterNot { it.item.id == id } + listOfNotNull(next?.let {
+                        old?.copy(item = it) ?: PersonalPlan(it)
+                    })
+                }
+            }
+            val link = event?.let { DeviceLink(id, anchor, it.id, it.tag, requireNotNull(it.slot)) }
+            book = book.copy(links = book.links.filterNot { it == change.link } + listOfNotNull(link))
+            checkOwner()
+            provider.checkAccess()
+            val data = codec.encodeToString(rows)
+            require(data.toByteArray().size <= 1_500_000)
+            // 两个分区必须一起落盘，防止导入重试产生副本。
+            dao.saveBillImports(listOf(binding(), Snapshot(key, "calendar", data)))
+            preview()
+        }
     }
 
     /** 保存成功后立即检查新提醒。WorkManager 定期补偿系统延迟。 */

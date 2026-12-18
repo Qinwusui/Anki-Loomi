@@ -46,6 +46,7 @@ class ReadingDatabaseTest {
             val sync = Sync(api, storage, app, StandardTestDispatcher(testScheduler))
             val owner = sync.refresh().key
             val dao = db.archive()
+            dao.put(Snapshot(owner, "device-calendar", "secret"))
             dao.put(Snapshot("other/pair", "life-home", "other"))
             val plan = Plan("私有", "2026-01-01", "09:00", "10:00", "UTC")
             val local = PersonalPlan(CalendarItem("one", "me", 0, PlanStatus.Private, plan))
@@ -66,6 +67,7 @@ class ReadingDatabaseTest {
             try { sync.saveLifeHome(owner, "late"); fail() } catch (_: IllegalArgumentException) { }
             try { sync.saveDates(owner, emptyList()); fail() } catch (_: IllegalArgumentException) { }
             assertNull(dao.read(owner, "calendar"))
+            assertNull(dao.read(owner, "device-calendar"))
             assertNull(dao.read(owner, "life-home"))
             assertNull(dao.anniversaries(owner))
             assertEquals("other", dao.read("other/pair", "life-home"))

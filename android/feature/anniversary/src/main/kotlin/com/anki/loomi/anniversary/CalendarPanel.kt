@@ -37,6 +37,11 @@ internal fun CalendarPanel(s: CalendarState, today: LocalDate, send: (CalendarIn
     // 不在详情导航状态持有已撤回的伴侣日程内容。
     var detail by remember(s.saved) { mutableStateOf<Pair<String, LocalDate?>?>(null) }
     var all by remember { mutableStateOf(false) }
+    var device by remember(member.key) { mutableStateOf(false) }
+    if (device) {
+        DeviceCalendarPanel(s, date, send) { device = false }
+        return
+    }
     val edit = editor
     val selected = detail
     if (edit != null) {
@@ -80,6 +85,7 @@ internal fun CalendarPanel(s: CalendarState, today: LocalDate, send: (CalendarIn
                 LifeButton("今天", "cal.today") { send(CalendarIntent.Browse(today, s.mode)) }
                 LifeButton(if (all) "返回日期" else "管理全部", "cal.manage") { all = !all }
             }
+            LifeButton("系统日历同步", "cal.device", enabled = enabled) { device = true }
             Muted(if (s.online) "新增仅本机 · 同步或邀请前请核对内容" else "仅本机 · 联网且服务支持后可同步或邀请")
             if (s.failed || !s.online) LifeButton("刷新日历", "cal.retry") { send(CalendarIntent.Refresh) }
         }

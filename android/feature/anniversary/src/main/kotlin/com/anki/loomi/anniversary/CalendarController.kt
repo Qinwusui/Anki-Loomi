@@ -3,7 +3,7 @@ package com.anki.loomi.anniversary
 import androidx.compose.runtime.Immutable
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
-import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filter
@@ -17,6 +17,8 @@ enum class CalendarMode(val title: String) { Month("月"), Week("周"), List("�
 sealed interface CalendarIntent {
     data class Start(val session: String, val female: Boolean) : CalendarIntent
     data class Browse(val date: LocalDate, val mode: CalendarMode) : CalendarIntent
+    /** 首次仅预览。后续每次只允许应用当前预览中的一个明确选择。 */
+    data class Device(val date: LocalDate, val choice: DeviceChoice? = null) : CalendarIntent
     data object Refresh : CalendarIntent
     data class Save(val before: CalendarItem?, val plan: Plan, val minutes: Int, val id: String) : CalendarIntent
     data class Remote(val item: CalendarItem, val action: PlanAction) : CalendarIntent
@@ -35,6 +37,7 @@ data class CalendarState(
     val mode: CalendarMode = CalendarMode.Month, val dates: List<CalendarLine> = emptyList(),
     val soon: List<AgendaDate> = emptyList(), val inbox: List<CalendarItem> = emptyList(),
     val ownDays: List<LocalDate> = emptyList(), val partnerDays: List<LocalDate> = emptyList(),
+    val device: List<DeviceChange>? = null, val deviceIssue: String = "",
     val all: List<PersonalPlan> = emptyList(), val problem: String = "",
 )
 
@@ -79,6 +82,7 @@ internal class CalendarController(
 ) {
     private val member = sync.member.value
     private var session = ""
+    private var generation = 0L
     private var active: Job? = null
     private var loading: Job? = null
     private var rendering: Job? = null
@@ -91,6 +95,8 @@ internal class CalendarController(
 
     /** 先撤销可见性，后续新登录必须重新取得授权。 */
     fun stop(): Unit {
+        generation++
+        remoteWrite = false
         session = ""
         listOf(active, loading, rendering, mutation, periods).forEach { it?.cancel() }
         online = false
@@ -130,11 +136,12 @@ internal class CalendarController(
                 refresh()
             }
             is CalendarIntent.Browse -> {
-                update { copy(selected = intent.date, mode = intent.mode) }
+                update { copy(selected = intent.date, mode = intent.mode, device = null, deviceIssue = "") }
                 render()
                 readPeriods()
             }
             CalendarIntent.Refresh -> refresh()
+            is CalendarIntent.Device -> device(intent)
             is CalendarIntent.Remote, is CalendarIntent.Save, is CalendarIntent.Remove -> write(intent)
         }
     }
@@ -242,12 +249,51 @@ internal class CalendarController(
         render()
     }
 
+    /** 设备同步仅在本人点击时进行。失败不重放写入，需重新预览。 */
+    private fun device(intent: CalendarIntent.Device): Unit {
+        if (!valid() || state().busy || !state().ready || intent.date != (state().selected ?: today())) return
+        val choice = intent.choice
+        if (choice != null && choice.change !in state().device.orEmpty()) return
+        val expected = session
+        val started = generation
+        if (loading?.isActive == true) reload = true
+        loading?.cancel()
+        remoteWrite = choice?.direction == DeviceDirection.ToApp && (choice.change.before?.revision ?: 0) > 0
+        update { copy(busy = true, deviceIssue = "") }
+        mutation = launchTask {
+            try {
+                val result = sync.deviceCalendar(member.key, expected, intent.date, choice)
+                ensureActive()
+                if (!valid() || started != generation || expected != session) return@launchTask
+                update { copy(device = result) }
+                if (choice != null) {
+                    reload = true
+                    if (choice.direction == DeviceDirection.ToApp) sync.armCalendar(expected)
+                    notice("已处理这项日历差异")
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                val hint = if (e is SecurityException) "日历权限已关闭，仍可使用恋屿日历"
+                    else "日历可能已变更或系统不支持。请检查权限后重新预览，已上传日程需联网。"
+                if (started == generation && valid() && expected == session) update { copy(device = null, deviceIssue = hint) }
+                if (choice != null) reload = true
+            } finally {
+                if (started == generation && valid() && expected == session) {
+                    remoteWrite = false
+                    update { copy(busy = false) }
+                    if (reload) { reload = false; refresh() }
+                }
+            }
+        }
+    }
+
     private fun write(intent: CalendarIntent): Unit {
         if (!valid() || state().busy || !state().ready) return
         loading?.cancel()
+        val started = generation
         remoteWrite = intent is CalendarIntent.Remote || (intent is CalendarIntent.Save &&
             intent.before != null && intent.before.revision > 0 && intent.plan != intent.before.plan)
-        update { copy(busy = true, problem = "") }
+        update { copy(busy = true, problem = "", device = null) }
         mutation = launchTask {
             try {
                 when (intent) {
@@ -269,7 +315,7 @@ internal class CalendarController(
                             item.plan.takeIf { item.revision == 0L && intent.action in listOf(PlanAction.Invite, PlanAction.Save) })
                         consume(api.changeCalendar(request, session))
                     }
-                    is CalendarIntent.Browse, CalendarIntent.Refresh, is CalendarIntent.Start -> return@launchTask
+                    is CalendarIntent.Device, is CalendarIntent.Browse, CalendarIntent.Refresh, is CalendarIntent.Start -> return@launchTask
                 }
                 if (valid()) {
                     update { copy(saved = saved + 1, failed = false) }
@@ -285,9 +331,11 @@ internal class CalendarController(
                     "日程已变更，已保留输入。刷新后核对，可另存本机副本。" else "未能完成，请检查输入或联网重试"
                 update { copy(problem = issue, failed = true) }
             } finally {
-                remoteWrite = false
-                update { copy(busy = false) }
-                if (reload) { reload = false; refresh() }
+                if (started == generation) {
+                    remoteWrite = false
+                    update { copy(busy = false) }
+                    if (reload) { reload = false; refresh() }
+                }
             }
         }
     }

@@ -33,7 +33,7 @@ import com.anki.loomi.anniversary.CalendarIntent
 import java.time.LocalDate
 import com.anki.loomi.anniversary.LifeAction
 import com.anki.loomi.anniversary.LifePreferences
-import com.anki.loomi.sync.DATE_TARGET
+import com.anki.loomi.sync.*
 import com.anki.loomi.sync.dateIntent
 import org.robolectric.RuntimeEnvironment
 import com.anki.loomi.anniversary.State as Dates
@@ -188,6 +188,44 @@ class FluentHostTest {
         node("life.today").assertIsDisplayed()
         ui.runOnIdle { assertNull(target); target = member.key }
         node("dates.return").assertIsDisplayed()
+    }
+
+    /** 系统同步必须主动打开说明，返回不会请求权限或修改数据。 */
+    @Test fun deviceCalendarOptIn(): Unit {
+        val sent = mutableListOf<LifeAction>()
+        val state = LifeHomeState(today = LocalDate.of(2026, 12, 18), preferences = LifePreferences(),
+            calendar = CalendarState(ready = true))
+        paired { LifeHomeScreen(state, { sent.add(it) }, {}, {}, {}) }
+        node("life.quick.Calendar").performClick()
+        node("cal.device").performScrollTo().performClick()
+        node("device.preview").assertExists()
+        node("device.back").performClick()
+        node("cal.add").assertExists()
+        ui.runOnIdle { assertTrue(sent.isEmpty()) }
+    }
+
+    /** 删除必须另点确认，取消和预览不派发写入。 */
+    @Test fun deviceCalendarConflictingDeletionRequiresConfirmation(): Unit {
+        val sent = mutableListOf<LifeAction>()
+        val today = LocalDate.of(2026, 12, 18)
+        val slot = DeviceSlot("系统修改", 1797584400000, 1797588000000, "UTC")
+        val row = DeviceEvent(2, "test", slot)
+        val link = DeviceLink("one", "", 2, "test", slot.copy(title = "曾经"))
+        val change = DeviceChange("one", "", "token", null, null, row, link, DeviceDifference.Conflict)
+        val state = LifeHomeState(today = today, preferences = LifePreferences(),
+            calendar = CalendarState(ready = true, device = listOf(change)))
+        paired { LifeHomeScreen(state, { sent.add(it) }, {}, {}, {}) }
+        node("life.pending").performScrollTo().performClick()
+        node("life.device").performScrollTo().performClick()
+        node("device.toSystem.token").performScrollTo().performClick()
+        ui.runOnIdle { assertTrue(sent.isEmpty()) }
+        node("device.cancel.token").performScrollTo().performClick()
+        node("device.toSystem.token").performScrollTo().performClick()
+        node("device.confirm.token").performScrollTo().performClick()
+        ui.runOnIdle {
+            val event = (sent.single() as LifeAction.Calendar).intent as CalendarIntent.Device
+            assertEquals(DeviceChoice(change, DeviceDirection.ToSystem), event.choice)
+        }
     }
 
     /** 日历模式、私有新增、受邀者预览与明确接受。 */

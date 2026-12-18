@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import com.anki.loomi.chat.*
 import com.anki.loomi.database.LoomiDatabase
+import com.anki.loomi.database.TimelineDao
+import kotlinx.coroutines.delay
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.*
@@ -42,10 +44,24 @@ class ChatSearchIntegrationTest {
         val db = Room.inMemoryDatabaseBuilder(app, LoomiDatabase::class.java).setQueryCoroutineContext(main).build()
         val store = ViewModelStore()
         try {
-            val timeline = db.timeline()
+            val source = db.timeline()
+            var stalled = false
+            var broken = false
+            var slow = false
+            val timeline = object : TimelineDao by source {
+                override suspend fun sequenceOf(owner: String, id: String): Long? {
+                    if (broken) throw IllegalStateException("read")
+                    if (slow) delay(700)
+                    return source.sequenceOf(owner, id)
+                }
+
+                override suspend fun windowSize(owner: String, seq: Long): Int =
+                    if (stalled) 0 else source.windowSize(owner, seq)
+            }
             val member = Membership("me", Couple("pair", status = "active", partnerId = "other"))
             val rows = (1L..205L).map { id ->
-                Message("m$id", "pair", "other", "c$id", id, "text", if (id == 2L) "needle" else "new")
+                if (id == 3L) Message("m3", "pair", "me", "c3", 3, "quote", "reply", quoteMsgId = "m2")
+                else Message("m$id", "pair", "other", "c$id", id, "text", if (id == 2L) "needle" else "new")
             }
             timeline.receive(member.key, rows)
             timeline.receive("else/pair", listOf(rows[1].copy(id = "wrong")))
@@ -80,6 +96,16 @@ class ChatSearchIntegrationTest {
             settle()
             assertEquals(listOf("m2"), vm.state.value.search.page.hits.map { it.id })
             assertFalse(vm.state.value.items.any { it.stableKey == "c2" })
+            // 大窗口暂不可用时保留筛选，允许直接重试。
+            stalled = true
+            vm.accept(Intent.SearchResult("m2"))
+            advanceTimeBy(5100)
+            settle()
+            assertTrue(vm.state.value.searching)
+            assertEquals("needle", vm.state.value.search.filters.keyword)
+            assertEquals("m2", vm.state.value.search.page.hits.single().id)
+            assertNull(vm.state.value.jumpToMsgKey)
+            stalled = false
             vm.accept(Intent.SearchResult("m2"))
             settle()
             assertEquals("c2", vm.state.value.jumpToMsgKey)
@@ -90,19 +116,50 @@ class ChatSearchIntegrationTest {
             vm.accept(Intent.SearchPageChange(older = true))
             settle()
             assertEquals("m193", vm.state.value.search.page.hits.first().id)
+            val earlier = vm.state.value.search
+            broken = true
+            vm.accept(Intent.SearchResult("m193"))
+            settle()
+            assertTrue(vm.state.value.searching)
+            assertEquals(earlier, vm.state.value.search)
+            broken = false
             vm.accept(Intent.SearchPageChange(older = false))
             settle()
             assertEquals("m205", vm.state.value.search.page.hits.first().id)
-            vm.accept(Intent.Search(true, "needle"))
+            slow = true
+            vm.accept(Intent.SearchResult("m205"))
+            runCurrent()
+            vm.accept(Intent.Search(false))
+            advanceTimeBy(800)
+            runCurrent()
+            assertNull(vm.state.value.jumpToMsgKey)
+            assertEquals(0L, vm.state.value.targetSeq)
+            vm.accept(Intent.Search(true, "new"))
             settle()
+            vm.accept(Intent.SearchResult("m205"))
+            runCurrent()
+            vm.accept(Intent.FilterSearch(SearchFilters("needle", type = SearchType.Text)))
+            advanceTimeBy(800)
+            runCurrent()
+            assertNull(vm.state.value.jumpToMsgKey)
             assertEquals("m2", vm.state.value.search.page.hits.single().id)
+            vm.accept(Intent.SearchResult("m2"))
+            runCurrent()
             timeline.markRecalled(member.key, "m2", 55)
             notices.emit(ChatNotice.Recall("pair", "m2", emptySet()))
             runCurrent()
             assertTrue(vm.state.value.search.page.hits.isEmpty())
             timeline.receive(member.key, listOf(rows[1]))
-            settle()
+            advanceTimeBy(800)
+            runCurrent()
+            assertNull(vm.state.value.jumpToMsgKey)
+            assertEquals(SearchFilters("needle", type = SearchType.Text), vm.state.value.search.filters)
             assertTrue(vm.state.value.search.page.hits.isEmpty())
+            vm.accept(Intent.Search(true, "reply"))
+            settle()
+            val reply = vm.state.value.search.page.hits.single()
+            assertEquals("m3", reply.id)
+            assertEquals("reply", reply.preview)
             vm.accept(Intent.Search(true, "new"))
             vm.accept(Intent.Search(false))
             settle()

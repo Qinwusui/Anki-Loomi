@@ -22,6 +22,18 @@ class ChatSearchTest {
     private val member = Membership("me", Couple("pair", status = "active", partnerId = "partner"))
     private val zone = ZoneId.of("America/New_York")
 
+    @Test fun ordinaryQuoteMatchesOnlyReplyTextBeforeAndAfterParentRecall(): Unit {
+        val reply = Message("reply", "pair", "me", "client", 25, "quote", "明天见", quoteMsgId = "parent")
+        val text = SearchFilters("明天", type = SearchType.Text).compile(zone)
+        assertEquals("明天见", text.hit(reply, member)?.preview)
+        assertEquals("明天见", text.hit(reply.copy(quoteMsgId = null), member)?.preview)
+        assertNull(text.hit(reply.copy(recalledAt = 99), member))
+        assertNull(text.hit(reply.copy(quoteQuestionId = "q"), member))
+        assertNull(text.hit(reply.copy(quotePostId = "p"), member))
+        assertNull(text.hit(reply.copy(quoteTxId = "t"), member))
+        assertNull(SearchFilters("parent", type = SearchType.Text).compile(zone).hit(reply, member))
+    }
+
     @Test fun springForwardDayUsesLocalMidnightsAndExactMinorUnits(): Unit {
         val filters = SearchFilters("milk", SearchSender.Partner, SearchType.Card,
             from = "2024-03-10", until = "2024-03-10", amount = "12.34", currency = "usd")

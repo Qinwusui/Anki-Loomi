@@ -125,7 +125,9 @@ internal class MessageQuery(
             !row.quoteQuestionId.isNullOrBlank() || !row.quotePostId.isNullOrBlank()
         val matched = when (filters.type) {
             SearchType.All -> true
-            SearchType.Text -> row.msgType in listOf("text", "markdown") && !isCard && files.none { it.kind == "file" }
+            // 撤回原文时只解除引用关系，回复仍是 quote，按其自身正文匹配。
+            SearchType.Text -> (row.msgType == "text" || row.msgType == "markdown" || row.msgType == "quote") &&
+                !isCard && files.none { it.kind == "file" }
             SearchType.Image -> row.msgType == "image" || files.any { it.kind == "image" } ||
                 (!isCard && mdMediaRegex.containsMatchIn(row.contentMd))
             SearchType.File -> row.msgType == "file" || files.any { it.kind == "file" }

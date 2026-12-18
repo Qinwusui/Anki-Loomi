@@ -1308,7 +1308,7 @@ class ChatViewModel(
         locateJob?.cancel()
         val session = searchSession
         reduce { copy(targetSeq = seq, jumpToMsgKey = null) }
-        closeSearch()
+        if (!fromSearch) closeSearch()
         locateJob = perform {
             try {
                 val target = if (id == null) seq else sync.timeline().sequenceOf(member.key, id) ?: 0L
@@ -1331,6 +1331,8 @@ class ChatViewModel(
                         (original is BubbleItem && (original.recalled || original.messageId != id))) {
                         return@perform emit("原消息已不可用")
                     }
+                    ensureActive()
+                    closeSearch()
                     reduce { copy(jumpToMsgKey = original.stableKey) }
                     return@perform
                 }
@@ -1339,7 +1341,14 @@ class ChatViewModel(
                     ?: page.items.firstOrNull()
                 reduce { copy(jumpToMsgKey = row?.stableKey) }
             } finally {
-                if (isActive) reduce { copy(targetSeq = 0L) }
+                if (isActive) {
+                    locateJob = null
+                    reduce { copy(targetSeq = 0L) }
+                    // 只有未完成的搜索定位仍保留弹层。失败时按原条件和页码重新核对，取消后不回写。
+                    if (fromSearch && state.value.searching && session == searchSession) {
+                        search(state.value.search)
+                    }
+                }
             }
         }
     }
@@ -1715,7 +1724,11 @@ class ChatViewModel(
             }
             is Intent.Search -> if (intent.open) {
                 search(SearchView(s.search.filters.copy(keyword = intent.query)))
-            } else closeSearch()
+            } else if (s.searching) {
+                locateJob?.cancel()
+                reduce { copy(targetSeq = 0L, jumpToMsgKey = null) }
+                closeSearch()
+            }
             is Intent.FilterSearch -> if (s.searching) search(SearchView(intent.filters))
             is Intent.SearchPageChange -> if (s.searching) {
                 val cursors = s.search.cursors

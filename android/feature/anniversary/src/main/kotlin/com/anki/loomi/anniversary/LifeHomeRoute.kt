@@ -17,6 +17,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.sync.DeviceDifference
+import com.anki.loomi.sync.FavoriteChange
 import java.time.LocalDate
 import java.time.ZoneId
 import org.koin.compose.viewmodel.koinViewModel
@@ -40,7 +41,7 @@ fun LifeHomeRoute(anniversary: () -> Unit, chat: () -> Unit, finance: () -> Unit
     }
 }
 
-private enum class Panel { Travel, Habits, Chores, Shopping, Tasks, Exchange, Calendar, All, Pending, Device }
+private enum class Panel { Collection, Travel, Habits, Chores, Shopping, Tasks, Exchange, Calendar, All, Pending, Device }
 
 /** 首页保留常驻纪念和待处理，手机单栏、平板双栏复用同一内容。 */
 @Composable
@@ -79,20 +80,29 @@ fun LifeHomeScreen(
     val choreInbox = chores.inbox(uid)
     val habitInbox = habits.inbox(uid)
     val habitDue = remember(habits, uid) { habits.due(uid) }
+    val favorites = state.favorites
     val travel = state.travel
     val travelPending = travel.clashes.isNotEmpty() || travel.problem.isNotEmpty()
     val tripDay = remember(travel.rows, state.nowSeconds) {
         travel.rows.firstOrNull { it.end > state.nowSeconds }
     }
-    val pending = (if (travelPending) 1 else 0) + habitInbox.size + (if (habits.issue.isNotEmpty()) 1 else 0) +
+    val pending = (if (favorites.problem.isNotEmpty()) 1 else 0) + (if (travelPending) 1 else 0) + habitInbox.size + (if (habits.issue.isNotEmpty()) 1 else 0) +
         choreInbox.size + (if (chores.problem.isNotEmpty()) 1 else 0) + tasks.inbox(uid).size + (if (tasks.problem.isNotEmpty()) 1 else 0) + devicePending + calendar.inbox.size + (if (calendar.failed) 1 else 0) + state.failedMessages + (if (next != null) 1 else 0) +
         (if (state.datesFailed || state.localFailed) 1 else 0)
     var panel by rememberSaveable(member.key) { mutableStateOf<Panel?>(null) }
+    var source by remember(member.key) { mutableStateOf<String?>(null) }
     fun close() {
+        if (panel == Panel.Collection) send(LifeAction.Favorites(FavoriteIntent.ClearPhoto))
         if (panel == Panel.Travel) send(LifeAction.Travel(TravelIntent.Close))
         if (panel == Panel.Shopping) send(LifeAction.Tasks(TodoIntent.Refresh))
         if (panel == Panel.Exchange) send(LifeAction.Tasks(TodoIntent.Dismiss))
         panel = null
+    }
+    fun viewSource(id: String) {
+        close()
+        source = id
+        panel = Panel.Collection
+        send(LifeAction.Favorites(FavoriteIntent.Apply(FavoriteChange.Load)))
     }
     fun open(item: LifeShortcut) {
         close()
@@ -106,7 +116,11 @@ fun LifeHomeScreen(
             LifeShortcut.Chores -> panel = Panel.Chores
             LifeShortcut.Habit -> panel = Panel.Habits
             LifeShortcut.Travel -> panel = Panel.Travel
-            LifeShortcut.Collection -> Unit
+            LifeShortcut.Collection -> {
+                source = null
+                panel = Panel.Collection
+                send(LifeAction.Favorites(FavoriteIntent.Apply(FavoriteChange.Load)))
+            }
         }
     }
     FluentPage("life", top = {
@@ -167,8 +181,15 @@ fun LifeHomeScreen(
         }
     })
     when (panel) {
+        Panel.Collection -> FluentSheet("生活收藏", ::close, Modifier.imePadding().testTag("life.collection")) {
+            FavoritePanel(favorites, source, travel, tasks, state.today ?: LocalDate.now(), ::close,
+                { open(LifeShortcut.Travel) }, { open(LifeShortcut.Shopping) }) {
+                send(LifeAction.Favorites(it))
+            }
+        }
         Panel.Travel -> FluentSheet("旅行", ::close, Modifier.imePadding().testTag("life.travel")) {
-            TravelPanel(travel, budgets, { id -> close(); openTransaction?.invoke(id) ?: finance() }) {
+            TravelPanel(travel, budgets, { id -> close(); openTransaction?.invoke(id) ?: finance() },
+                { stop -> FavoriteSources(favorites, stop, true, ::viewSource) }) {
                 send(LifeAction.Travel(it))
             }
         }
@@ -181,7 +202,8 @@ fun LifeHomeScreen(
         Panel.Shopping -> FluentSheet("购物", ::close, Modifier.imePadding().testTag("life.shopping")) {
             if (checkout == null) Muted("当前版本不支持购后记账")
             else ShoppingPanel(tasks, { panel = Panel.Exchange }, checkout,
-                { id -> close(); openTransaction?.invoke(id) ?: finance() }) { send(LifeAction.Tasks(it)) }
+                { id -> close(); openTransaction?.invoke(id) ?: finance() },
+                { product -> FavoriteSources(favorites, product, false, ::viewSource) }) { send(LifeAction.Tasks(it)) }
         }
         Panel.Tasks -> FluentSheet("待办", ::close, Modifier.imePadding().testTag("life.todos")) {
             TodoPanel(tasks.copy(rows = tasks.rows.filter { it.task.shopping == null }), { panel = Panel.Exchange }) { send(LifeAction.Tasks(it)) }
@@ -197,6 +219,9 @@ fun LifeHomeScreen(
                 { send(LifeAction.Calendar(it)) }) { panel = Panel.Calendar }
         }
         Panel.Pending -> FluentSheet("待处理", ::close, Modifier.testTag("life.inbox")) {
+            if (favorites.problem.isNotEmpty()) {
+                LifeButton("收藏 · ${favorites.problem}", "life.favorite.issue") { open(LifeShortcut.Collection) }
+            }
             if (travelPending) {
                 val issue = travel.problem.ifBlank { "${travel.clashes.size} 项时间冲突" }
                 LifeButton("旅行 · $issue", "life.travel.issue") { panel = Panel.Travel }

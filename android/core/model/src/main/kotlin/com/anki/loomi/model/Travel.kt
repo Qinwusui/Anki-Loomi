@@ -48,3 +48,13 @@ data class TravelStop(
         require(links.count { it.source == TravelSource.Budget } <= 1)
     }
 }
+
+/** 同起点按稳定键排序，删除、移动或改地点后旧通勤值不套给其他路段。 */
+fun sortedItinerary(rows: List<TravelStop>, moved: String? = null): List<TravelStop> {
+    val sorted = rows.sortedWith(compareBy(TravelStop::start, TravelStop::id))
+    return sorted.mapIndexed { i, row ->
+        val from = row.ride?.from
+        if (from != null && (from != sorted.getOrNull(i - 1)?.id || moved == row.id || moved == from))
+            row.copy(ride = null) else row
+    }
+}

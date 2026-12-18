@@ -16,3 +16,6 @@ class DecisionSlots(
 )
 
 val LocalDecisions = compositionLocalOf<DecisionSlots?> { null }
+
+/** 仅传入本人预览的单个候选。邀请编辑器沿用原有发送确认。 */
+val LocalFavoriteDecision = compositionLocalOf<((String) -> Unit)?> { null }

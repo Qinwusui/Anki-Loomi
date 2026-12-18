@@ -54,15 +54,8 @@ internal fun TravelStop.draft(): TravelDraft = TravelDraft(id, title, localStart
     localStart.format(clockFormat), localEnd.format(clockFormat), zone, kind, point?.coordinates.orEmpty(),
     if (localEnd.toLocalDate() == localStart.toLocalDate()) "" else localEnd.toLocalDate().toString())
 
-/** 同起点按稳定键排序，删除、移动或改地点后旧通勤值不套给其他路段。 */
-internal fun itinerary(rows: List<TravelStop>, moved: String? = null): List<TravelStop> {
-    val sorted = rows.sortedWith(compareBy(TravelStop::start, TravelStop::id))
-    return sorted.mapIndexed { i, row ->
-        val from = row.ride?.from
-        if (from != null && (from != sorted.getOrNull(i - 1)?.id || moved == row.id || moved == from))
-            row.copy(ride = null) else row
-    }
-}
+/** 旅行编辑与收藏转入使用同一排序和通勤失效规则。 */
+internal fun itinerary(rows: List<TravelStop>, moved: String? = null): List<TravelStop> = sortedItinerary(rows, moved)
 
 /** 一次扫描按开始时刻排序的半开区间。维护最晚结束项，确保嵌套和相邻冲突都能标出。 */
 internal fun conflicts(rows: List<TravelStop>): Set<String> = buildSet {

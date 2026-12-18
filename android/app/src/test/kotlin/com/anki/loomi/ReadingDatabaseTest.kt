@@ -9,6 +9,7 @@ import com.anki.loomi.database.Outbox
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.ChatNotice
+import com.anki.loomi.sync.FavoriteChange
 import com.anki.loomi.sync.Sync
 import com.anki.loomi.sync.Exchange
 import kotlinx.coroutines.CoroutineStart
@@ -59,6 +60,47 @@ class ReadingDatabaseTest {
             try { sync.editTravel(owner, "stale") { emptyList() }; fail() } catch (_: IllegalArgumentException) {}
             try { sync.editTravel("other/pair", "sid") { emptyList() }; fail() } catch (_: IllegalArgumentException) {}
             assertEquals(listOf(stop), sync.editTravel(owner, "sid") { it })
+            val favorite = Favorite("a", "礼物", url = "https://example.org", tags = "生日", note = "仅本人")
+            val extra = Favorite("b", "书")
+            val picture = "dGVzdA=="
+            val keepPhoto = "favorite-photo/a"
+            dao.put(Snapshot("other/pair", keepPhoto, "other"))
+            suspend fun edit(action: FavoriteChange): List<Favorite> = sync.editFavorites(owner, "sid", action)
+            val source = edit(FavoriteChange.Save(null, favorite, picture)).single()
+            assertNotNull(source.photo)
+            assertEquals(picture, sync.favoritePhoto(owner, "sid", source))
+            try { sync.favoritePhoto("other/pair", "sid", source); fail() } catch (_: IllegalArgumentException) {}
+            try { sync.editFavorites(owner, "stale", FavoriteChange.Load); fail() } catch (_: IllegalArgumentException) {}
+            try { edit(FavoriteChange.Save(null, extra.copy(url = favorite.url))); fail() } catch (_: IllegalArgumentException) {}
+            val linked = edit(FavoriteChange.Trip(source, stop, true)).single()
+            assertEquals(stop.id, linked.trip)
+            assertEquals(listOf(stop), sync.editTravel(owner, "sid") { it })
+            val detached = edit(FavoriteChange.Detach(linked, true)).single()
+            assertNull(detached.trip)
+            val destination = stop.copy(id = "new", title = favorite.title)
+            val added = edit(FavoriteChange.Trip(detached, destination, false)).single()
+            assertEquals("new", added.trip)
+            try { edit(FavoriteChange.Trip(detached, destination.copy(id = "replay"), false)); fail() } catch (_: IllegalArgumentException) {}
+            assertEquals(2, sync.editTravel(owner, "sid") { it }.size)
+            sync.editTravel(owner, "sid") { it - destination }
+            val pruned = edit(FavoriteChange.Load).single()
+            assertNull(pruned.trip)
+            val item = Todo("礼物", shopping = Product("购物清单", "1", "件"))
+            val bought = edit(FavoriteChange.Shop(pruned, item)).single()
+            val draft = sync.editTodos(owner, "sid") { it }.drafts.single()
+            assertEquals(TodoItem(bought.product!!, "me", 0, item), draft)
+            assertFalse(dao.read(owner, "todos")!!.contains("仅本人"))
+            assertFalse(dao.read(owner, "todos")!!.contains("example.org"))
+            edit(FavoriteChange.Save(null, extra))
+            try { edit(FavoriteChange.Shop(extra, item)); fail() } catch (_: IllegalArgumentException) {}
+            val also = edit(FavoriteChange.Shop(extra, item, draft.id)).single { it.id == extra.id }
+            assertEquals(draft.id, also.product)
+            sync.editTodos(owner, "sid") { it.copy(drafts = emptyList()) }
+            assertTrue(edit(FavoriteChange.Load).all { it.product == null })
+            val saved = edit(FavoriteChange.Load).single { it.id == source.id }
+            edit(FavoriteChange.Delete(saved))
+            assertNull(dao.read(owner, keepPhoto))
+            edit(FavoriteChange.Save(null, favorite, picture))
             val habit = Habit("id", "me", HabitRule("喝水", "UTC"), "2026-12-18")
             assertEquals(listOf(habit), sync.editHabits(owner, "sid") { listOf(habit) })
             try { sync.editHabits(owner, "stale") { emptyList() }; fail() } catch (_: IllegalArgumentException) {}
@@ -95,6 +137,10 @@ class ReadingDatabaseTest {
             try { sync.saveDates(owner, emptyList()); fail() } catch (_: IllegalArgumentException) { }
             assertNull(dao.read(owner, "calendar"))
             assertNull(dao.read(owner, "todos"))
+            assertNull(dao.read(owner, "favorites"))
+            assertNull(dao.read(owner, keepPhoto))
+            assertEquals("other", dao.read("other/pair", keepPhoto))
+            try { sync.editFavorites(owner, "sid", FavoriteChange.Load); fail() } catch (_: IllegalArgumentException) {}
             assertNull(dao.read(owner, "travel"))
             assertEquals("other", dao.read("other/pair", "travel"))
             try { sync.editTravel(owner, "sid") { listOf(stop) }; fail() } catch (_: IllegalArgumentException) {}

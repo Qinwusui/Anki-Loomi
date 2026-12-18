@@ -42,7 +42,7 @@ typealias CheckoutContent = @Composable (List<TodoItem>, () -> Unit) -> Unit
 /** 新建、认领、邀请与勾选共用待办的串行写入及撤销权限。 */
 @Composable
 internal fun ShoppingPanel(s: TodoState, exchange: () -> Unit, checkout: CheckoutContent,
-    open: (String) -> Unit, send: (TodoIntent) -> Unit): Unit {
+    open: (String) -> Unit, sources: @Composable (String) -> Unit, send: (TodoIntent) -> Unit): Unit {
     val member = LocalMember.current
     val enabled = member.writable && s.ready && !s.busy && !s.checking
     val rows = remember(s.rows) { s.rows.filter { it.task.shopping != null } }
@@ -92,6 +92,7 @@ internal fun ShoppingPanel(s: TodoState, exchange: () -> Unit, checkout: Checkou
                 val allowed = chosen || refs.isEmpty() || (selected.isNotEmpty() && selected.size < 50 &&
                     selected.first().task.shopping?.list == name &&
                     (selected.first().revision == 0L) == (row.revision == 0L))
+                if (row.revision == 0L) sources(row.id)
                 ShoppingRow(row, s, chosen, enabled && allowed, { refs = if (chosen) refs - ref else refs + ref }, open, send)
             }
         }
@@ -145,8 +146,8 @@ private fun ShoppingRow(row: TodoItem, s: TodoState, chosen: Boolean, selectable
 
 /** 数量支持三位小数，空预估价不阻塞保存。 */
 @Composable
-private fun ProductEditor(form: ProductForm, enabled: Boolean, edit: (ProductForm) -> Unit, back: () -> Unit,
-    save: (Todo) -> Unit): Unit {
+internal fun ProductEditor(form: ProductForm, enabled: Boolean, edit: (ProductForm) -> Unit, back: () -> Unit,
+    allowSave: Boolean = true, save: (Todo) -> Unit): Unit {
     val task = remember(form) { form.task() }
     FluentInput("商品", form.title, Modifier.testTag("shop.title")) { edit(form.copy(title = it)) }
     FluentInput("店铺或清单", form.list, Modifier.testTag("shop.list")) { edit(form.copy(list = it)) }
@@ -155,12 +156,12 @@ private fun ProductEditor(form: ProductForm, enabled: Boolean, edit: (ProductFor
     FluentInput("预估总价 · 元（选填）", form.estimate, Modifier.testTag("shop.estimate")) { edit(form.copy(estimate = it)) }
     if (task == null) Muted("请填写商品、店铺或清单、正数数量（最多三位小数）和单位，价格精确到分。")
     FluentButton("保存到本机", ButtonStyle.Love, Modifier.heightIn(min = 48.dp).testTag("shop.save"),
-        enabled = enabled && task != null) { task?.let(save) }
+        enabled = enabled && allowSave && task != null) { task?.let(save) }
     LifeButton("取消", "shop.cancel", enabled = enabled, click = back)
 }
 
 @Preview
 @Composable
 private fun ShoppingPreview(): Unit {
-    FluentGlassTheme { Column { ProductEditor(ProductForm(title = "鲜奶"), true, {}, {}, {}) } }
+    FluentGlassTheme { Column { ProductEditor(ProductForm(title = "鲜奶"), true, {}, {}) {} } }
 }

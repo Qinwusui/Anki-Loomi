@@ -23,11 +23,12 @@ import java.time.Instant
 enum class LifeShortcut(val label: String, val available: Boolean = true) {
     Calendar("日历"), Chat("聊天"), Decision("一起决定"), Finance("账本"),
     Todo("待办"), Shopping("购物"), Chores("家务"),
-    Habit("打卡"), Travel("旅行"), Collection("收藏", false)
+    Habit("打卡"), Travel("旅行"), Collection("收藏")
 }
 
 /** 生活首页的宿主事件、刷新及偏好操作。 */
 sealed interface LifeAction {
+    data class Favorites(val intent: FavoriteIntent) : LifeAction
     data class Travel(val intent: TravelIntent) : LifeAction
     data class CheckIn(val intent: HabitIntent) : LifeAction
     data class Housework(val intent: ChoreIntent) : LifeAction
@@ -61,7 +62,7 @@ data class LifePreferences(
         LifeAction.Skip -> copy(seen = true)
         is LifeAction.Pin -> move(action.item, 0)
         is LifeAction.Move -> move(action.item, sorted.indexOf(action.item) + action.delta)
-        LifeAction.Refresh, LifeAction.Start, LifeAction.Stop, is LifeAction.Tasks, is LifeAction.Travel, is LifeAction.CheckIn, is LifeAction.Housework, is LifeAction.Calendar -> this
+        LifeAction.Refresh, LifeAction.Start, LifeAction.Stop, is LifeAction.Favorites, is LifeAction.Tasks, is LifeAction.Travel, is LifeAction.CheckIn, is LifeAction.Housework, is LifeAction.Calendar -> this
     }
 
     private fun move(item: LifeShortcut, position: Int): LifePreferences {
@@ -106,6 +107,7 @@ data class LifeHomeState(
     val chores: ChoreState = ChoreState(),
     val todos: TodoState = TodoState(),
     val calendar: CalendarState = CalendarState(),
+    val favorites: FavoriteState = FavoriteState(),
     val nowSeconds: Long = Instant.now().epochSecond,
 )
 
@@ -136,8 +138,13 @@ internal class LifeHomeModel(
     private val todos = TodoController(api, sync, io, { state.value.todos },
         { change -> reduce { copy(todos = todos.change()) } }, ::emit, { calendar.dispatch(CalendarIntent.Refresh) }, ::perform)
 
+    private val favorites = FavoriteController(sync, io, { state.value.favorites },
+        { next -> reduce { copy(favorites = next) } }, { travel.dispatch(TravelIntent.Reload) },
+        { todos.dispatch(TodoIntent.Refresh) }, ::emit, ::perform)
+
     override fun accept(intent: LifeAction): Unit {
         when (intent) {
+            is LifeAction.Favorites -> favorites.dispatch(intent.intent)
             is LifeAction.Travel -> travel.dispatch(intent.intent)
             is LifeAction.CheckIn -> habits.dispatch(intent.intent)
             is LifeAction.Housework -> chores.dispatch(intent.intent)
@@ -147,6 +154,7 @@ internal class LifeHomeModel(
                 if (intent.intent is CalendarIntent.Start) {
                     todos.start(intent.intent.session)
                     travel.start(intent.intent.session)
+                    favorites.start(intent.intent.session)
                     habits.start(intent.intent.session)
                     chores.start(intent.intent.session)
                 }
@@ -155,6 +163,7 @@ internal class LifeHomeModel(
                 calendar.stop()
                 todos.stop()
                 travel.stop()
+                favorites.stop()
                 habits.stop()
                 chores.stop()
                 active?.cancel()

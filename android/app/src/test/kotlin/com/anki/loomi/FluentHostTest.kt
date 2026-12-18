@@ -31,6 +31,8 @@ import com.anki.loomi.anniversary.LifeHomeState
 import com.anki.loomi.anniversary.CalendarState
 import com.anki.loomi.anniversary.CalendarIntent
 import com.anki.loomi.network.DriveService
+import com.anki.loomi.anniversary.FavoriteState
+import com.anki.loomi.anniversary.FavoriteIntent
 import com.anki.loomi.anniversary.TravelState
 import com.anki.loomi.anniversary.TravelIntent
 import com.anki.loomi.anniversary.HabitState
@@ -567,6 +569,53 @@ class FluentHostTest {
         paired { LifeHomeScreen(LifeHomeState(today = LocalDate.of(2026, 12, 18), nowSeconds = now, preferences = LifePreferences(), travel = travel),
             {}, {}, {}, {}) }
         node("life.travel.next").assertTextContains("即将出发", substring = true)
+    }
+
+    /** 三个入口均只生成预览，取消不写入，只有明示的文字可进入邀请编辑器。 */
+    @Test fun favoriteTransfersRequirePreviewAndConfirmation(): Unit {
+        val source = Favorite("one", "鲜花", "https://example.org", place = "花市", tags = "纪念", note = "私人")
+        val actions = mutableListOf<LifeAction>()
+        var option: String? = null
+        paired {
+            CompositionLocalProvider(LocalFavoriteDecision provides { option = it }) {
+                LifeHomeScreen(LifeHomeState(preferences = LifePreferences(listOf("Collection")),
+                    favorites = FavoriteState(ready = true, rows = listOf(source)),
+                    travel = TravelState(ready = true), todos = TodoState(ready = true)),
+                    { actions.add(it) }, {}, {}, {})
+            }
+        }
+        node("life.quick.Collection").performClick()
+        ui.runOnIdle { actions.clear() }
+        node("favorite.view.one").performScrollTo().performClick()
+        node("favorite.trip").performScrollTo().performClick()
+        node("travel.title").assertTextContains("鲜花 · 花市")
+        node("favorite.cancel").performScrollTo().performClick()
+        node("favorite.shop").performScrollTo().performClick()
+        node("shop.title").assertTextContains("鲜花")
+        node("shop.cancel").performScrollTo().performClick()
+        node("favorite.decision").performScrollTo().performClick()
+        node("favorite.option").performScrollTo().performTextReplacement("花束")
+        assertNull(option)
+        assertTrue(actions.isEmpty())
+        node("favorite.confirm").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals("花束", option) }
+    }
+
+    /** 从已关联的行程可查看本机收藏，解绑不删除原目标。 */
+    @Test fun favoriteSourceCanBeReadFromItsTrip(): Unit {
+        val row = Favorite("one", "山谷", place = "西山", trip = "stop")
+        val stop = TravelStop("stop", "山谷", TravelKind.Sight, 3600, 7200, "UTC")
+        val seen = mutableListOf<LifeAction>()
+        paired {
+            LifeHomeScreen(LifeHomeState(preferences = LifePreferences(listOf("Travel")),
+                favorites = FavoriteState(ready = true, rows = listOf(row)),
+                travel = TravelState(ready = true, rows = listOf(stop))), { seen.add(it) }, {}, {}, {})
+        }
+        node("life.quick.Travel").performClick()
+        node("favorite.source.one").performScrollTo().performClick()
+        node("favorite.detach.trip").performScrollTo().performClick()
+        val intent = (seen.last() as LifeAction.Favorites).intent
+        assertEquals(FavoriteIntent.Apply(FavoriteChange.Detach(row, true)), intent)
     }
 
     @Test fun travelDisclosureAndManualFallback(): Unit {

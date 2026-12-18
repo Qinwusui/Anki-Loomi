@@ -13,7 +13,7 @@ import com.anki.loomi.network.DriveService
 import java.time.LocalDate
 
 /** 只有本人输入的草稿和行程标识，不在弹层状态复制相册或预算预览。 */
-private sealed interface TravelPage {
+internal sealed interface TravelPage {
     data object List : TravelPage
     data class Edit(val before: TravelStop?, val draft: TravelDraft) : TravelPage
     data class Remove(val row: TravelStop) : TravelPage
@@ -23,8 +23,8 @@ private sealed interface TravelPage {
 
 /** 本机预览允许手动修改顺序和跨夜时长。 */
 @Composable
-private fun Editor(page: TravelPage.Edit, enabled: Boolean, change: (TravelPage.Edit) -> Unit,
-    send: (TravelIntent) -> Unit): Unit {
+internal fun TravelEditor(page: TravelPage.Edit, enabled: Boolean, change: (TravelPage.Edit) -> Unit,
+    allowSave: Boolean = true, send: (TravelIntent) -> Unit): Unit {
     val value = page.draft
     fun edit(next: TravelDraft) {
         if (enabled) change(page.copy(draft = next))
@@ -54,7 +54,7 @@ private fun Editor(page: TravelPage.Edit, enabled: Boolean, change: (TravelPage.
         if (page.before != null) Muted("改开始日需重新关联预算。地点或相邻站变化后，请重新核对通勤。")
     } else Muted("请填写名称，检查日期、24 小时时间和经纬度。夏令时重叠或缺失时请指定偏移。")
     FluentButton("保存到本机", ButtonStyle.Love, Modifier.heightIn(min = 48.dp).testTag("travel.save"),
-        enabled = enabled && row != null) { send(TravelIntent.Save(page.before, value)) }
+        enabled = enabled && allowSave && row != null) { send(TravelIntent.Save(page.before, value)) }
 }
 
 /** 每次估时都重新说明接收方和字段，拒绝或失败不会清除手填值。 */
@@ -144,7 +144,7 @@ private fun Links(row: TravelStop, state: TravelState, budgets: TravelBudgets?,
 
 /** 按开始日显示，先按实际时间排序，同一天不重复渲染日期标题。 */
 @Composable
-private fun Stops(state: TravelState, go: (TravelPage) -> Unit): Unit {
+private fun Stops(state: TravelState, sources: @Composable (String) -> Unit, go: (TravelPage) -> Unit): Unit {
     FluentButton("添加行程", ButtonStyle.Love, Modifier.heightIn(min = 48.dp).testTag("travel.add"),
         enabled = !state.busy) { go(TravelPage.Edit(null, travelPreview("", LocalDate.now()))) }
     if (state.rows.isEmpty()) Muted("先添加交通、住宿或景点。行程按实际时间排序，调整时间即可改序。")
@@ -156,6 +156,7 @@ private fun Stops(state: TravelState, go: (TravelPage) -> Unit): Unit {
         val id = row.id
         Text("${row.kind.label} · ${row.title}", Modifier.testTag("travel.stop.$id"))
         Muted("${row.localStart.toLocalTime()} → $end · ${row.zone}")
+        sources(id)
         if (id in state.clashes) Text("时间冲突 · 检查重叠或通勤间隔", Modifier.testTag("travel.conflict.$id"))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LifeButton("调整", "travel.edit.$id", subject = row.title) { go(TravelPage.Edit(row, row.draft())) }
@@ -172,7 +173,7 @@ private fun Stops(state: TravelState, go: (TravelPage) -> Unit): Unit {
 /** 保留失败输入，只有成功写入时切回列表。 */
 @Composable
 internal fun TravelPanel(state: TravelState, budgets: TravelBudgets?, openBill: (String) -> Unit,
-    send: (TravelIntent) -> Unit): Unit {
+    sources: @Composable (String) -> Unit, send: (TravelIntent) -> Unit): Unit {
     var page by remember(state.saved) { mutableStateOf<TravelPage>(TravelPage.List) }
     Muted("仅本人本机 · 按账号和配对加密保存，解除配对后清除。")
     if (state.problem.isNotEmpty()) {
@@ -187,8 +188,8 @@ internal fun TravelPanel(state: TravelState, budgets: TravelBudgets?, openBill: 
         page = TravelPage.List
     }
     when (val show = page) {
-        TravelPage.List -> Stops(state) { page = it }
-        is TravelPage.Edit -> Editor(show, !state.busy, { page = it }, send)
+        TravelPage.List -> Stops(state, sources) { page = it }
+        is TravelPage.Edit -> TravelEditor(show, !state.busy, { page = it }, send = send)
         is TravelPage.Links -> state.rows.find { it.id == show.id }?.let { Links(it, state, budgets, openBill, send) }
         is TravelPage.Ride -> Journey(show, state, send)
         is TravelPage.Remove -> {
@@ -202,6 +203,6 @@ internal fun TravelPanel(state: TravelState, budgets: TravelBudgets?, openBill: 
 @Composable
 private fun TravelPreview(): Unit {
     FluentGlassTheme {
-        Column { TravelPanel(TravelState(ready = true), null, {}) {} }
+        Column { TravelPanel(TravelState(ready = true), null, {}, {}) {} }
     }
 }

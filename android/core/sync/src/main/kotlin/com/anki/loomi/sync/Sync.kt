@@ -394,6 +394,42 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         purchaseUpdates.update { it + 1 }
     }
 
+    /** 在配对锁中复查会话。图片读取和写入均不得跨账号、配对或冷静期。 */
+    private suspend fun checkFavoriteOwner(key: String, session: String): Unit {
+        val member = current.value
+        val login = api.sessions.first()
+        require(member.writable && member.acceptsFinance(key) && session.isNotEmpty() &&
+            login?.sessionId == session && login.user.id == member.uid)
+        currentCoroutineContext().ensureActive()
+    }
+
+    /** 图片仅在查看对应条目时读取，不随整张列表载入。 */
+    suspend fun favoritePhoto(key: String, session: String, row: Favorite): String = withContext(io) {
+        gate.withLock {
+            checkFavoriteOwner(key, session)
+            val dao = archive()
+            require(row.photo != null && row in dao.favorites(key))
+            val image = requireNotNull(dao.read(key, "favorite-photo/${row.id}"))
+            checkFavoriteOwner(key, session)
+            image
+        }
+    }
+
+    /** 来源和目标一同落盘，确认过期时不产生孤立行程或购物条目。 */
+    suspend fun editFavorites(key: String, session: String, change: FavoriteChange): List<Favorite> = withContext(io) {
+        gate.withLock {
+            checkFavoriteOwner(key, session)
+            val dao = archive()
+            val plan = dao.favoritePlan(key, current.value.uid, change)
+            checkFavoriteOwner(key, session)
+            if (plan.rows.isNotEmpty()) dao.saveFavorites(plan.rows, plan.removePhoto)
+            plan.items
+        }
+    }
+
+    /** 只解码本人经系统选择的本地图片，原图不进入缓存、上传队列或分享草稿。 */
+    suspend fun pickFavoritePhoto(uri: Uri): String = withContext(io) { favoriteImage(context, uri) }
+
     /** 对当前会话做比较后更新，避免离线编辑、关联清理或解绑彼此覆盖。 */
     suspend fun editTravel(key: String, session: String, edit: (List<TravelStop>) -> List<TravelStop>): List<TravelStop> =
         withContext(io) {
@@ -409,7 +445,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                     val snapshot = lifeSnapshot(key, "travel", codec.encodeToString(rows))
                     // 在会话读取和序列化期间也可能收到撤权通知。
                     currentCoroutineContext().ensureActive()
-                    dao.put(snapshot)
+                    dao.saveFavoriteTarget(snapshot, old.map { it.id } - rows.map { it.id }.toSet(), true)
                 }
                 rows
             }
@@ -462,7 +498,8 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                         it.assignee.isEmpty() && it.requestedBy.isEmpty()
                 } && next.alarms.values.all { it.minutes in 1..10080 })
                 require(current.value.key == key && api.sessions.first()?.sessionId == session)
-                if (next != old) dao.put(lifeSnapshot(key, "todos", codec.encodeToString(next)))
+                if (next != old) dao.saveFavoriteTarget(lifeSnapshot(key, "todos", codec.encodeToString(next)),
+                    old.drafts.map { it.id } - next.drafts.map { it.id }.toSet(), false)
                 next
             }
         }

@@ -250,6 +250,7 @@ type Transaction struct {
 }
 
 type Finance interface {
+	Assets(context.Context, *AssetChange) (AssetBooks, bool, error)
 	Accounts(context.Context, *Account) (Rows, error)
 	UpdateAccount(context.Context, string, string) (Rows, error)
 	DeleteAccount(context.Context, string) error

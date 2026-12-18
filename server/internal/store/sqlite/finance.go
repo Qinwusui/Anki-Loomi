@@ -148,6 +148,20 @@ func (s *scope) DeleteAccount(ctx context.Context, aid string) error {
 	if cnt > 0 {
 		return store.Conflict
 	}
+	// An empty ledger may still carry investments. Never cascade an open position.
+	books, err := s.readAssets(ctx, aid)
+	if err != nil {
+		return err
+	}
+	positions, err := validateAssets(books.Books[aid])
+	if err != nil {
+		return err
+	}
+	for _, p := range positions {
+		if p.units != 0 {
+			return store.Conflict
+		}
+	}
 	return change(ctx, s.t, "DELETE FROM finance_accounts WHERE couple_id=? AND id=?", s.cid, aid)
 }
 

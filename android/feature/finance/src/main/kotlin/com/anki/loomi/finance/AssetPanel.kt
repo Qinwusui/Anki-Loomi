@@ -1,0 +1,241 @@
+package com.anki.loomi.finance
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.anki.loomi.designsystem.*
+import com.anki.loomi.model.*
+import java.math.BigDecimal
+import java.math.BigInteger
+import org.koin.compose.viewmodel.koinViewModel
+
+/** 面板关闭、换配对或停止可写时销毁当前快照。 */
+@Composable
+internal fun AssetRoute(ledger: State, close: () -> Unit): Unit {
+    val model = koinViewModel<AssetModel>()
+    val state by model.state.collectAsStateWithLifecycle()
+    val member = LocalMember.current
+    DisposableEffect(model, member.key) { onDispose { model.accept(AssetIntent.Close) } }
+    LaunchedEffect(model, member.key, ledger.ledgerKey, ledger.accounts, ledger.loaded) {
+        model.accept(AssetIntent.Open(member, ledger))
+    }
+    Notices(model.effects)
+    if (state.key == member.key && ledger.ledgerKey == member.key) AssetSheet(state, close, model::accept)
+    else FluentSheet("资产", close) { Muted("正在等候当前账本…") }
+}
+
+private val AccountKind.title: String get() = when (this) {
+    AccountKind.Cash -> "现金"
+    AccountKind.Bank -> "银行"
+    AccountKind.Payment -> "支付账户"
+    AccountKind.Credit -> "信用卡"
+    AccountKind.Debt -> "负债"
+    AccountKind.Other -> "未分类"
+}
+
+private val Instrument.title: String get() = when (this) {
+    Instrument.Stock -> "股票"
+    Instrument.Fund -> "基金"
+}
+
+private val AssetAction.title: String get() = when (this) {
+    AssetAction.Classify -> "账户分类"
+    AssetAction.Buy -> "买入"
+    AssetAction.Sell -> "卖出"
+    AssetAction.Value -> "估值"
+    AssetAction.Dividend -> "分红"
+}
+
+private fun BigInteger?.price(): String = this?.toBigDecimal(2)?.toPlainString() ?: "待估值"
+private fun quantity(units: Long): String = BigDecimal.valueOf(units, 4).stripTrailingZeros().toPlainString()
+
+/** 同一张表内查看、录入或核对迁移差异。 */
+@Composable
+internal fun AssetSheet(s: AssetState, close: () -> Unit, send: (AssetIntent) -> Unit): Unit {
+    val back: () -> Unit = {
+        if (s.form != null || s.review != null) send(AssetIntent.Back) else close()
+    }
+    val page = s.form?.action?.title ?: if (s.review != null) "资产记录" else "资产"
+    FluentSheet(page, back, Modifier.testTag("asset.sheet"), sheetGesturesEnabled = false) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(.86f).imePadding(), Arrangement.spacedBy(8.dp)) {
+            val wallet = s.wallet
+            if (s.error.isNotBlank()) Text(s.error, Modifier.testTag("asset.error"))
+            if (wallet == null) {
+                if (s.busy) Muted("正在读取资产…")
+                else Action("重试", "asset.retry") { send(AssetIntent.Refresh) }
+                return@Column
+            }
+            val status = when {
+                wallet.unresolved.isNotEmpty() -> "部分提交待核对 · 当前服务缺少在线持仓"
+                wallet.local -> "持仓与分类仅本机 · 升级后确认同步"
+                wallet.pending.isNotEmpty() -> "待同步 · 汇总只计已同步持仓"
+                else -> "已同步 · 双方可见"
+            }
+            Muted(status + if (wallet.cached) " · 余额为缓存" else "")
+            when {
+                s.form != null -> AssetEditor(s.form, wallet, s.busy, send)
+                s.review != null -> AssetHistory(wallet, s.review, s.busy, send)
+                else -> AssetOverview(wallet, s.busy, send)
+            }
+            Action(if (s.review != null || s.form != null) "返回" else "关闭", "asset.back", !s.busy, back)
+        }
+    }
+}
+
+/** 每币种分别计算。负余额直接抵减资产，转账还款不再二次扣款。 */
+@Composable
+private fun ColumnScope.AssetOverview(wallet: AssetWallet, busy: Boolean, send: (AssetIntent) -> Unit): Unit {
+    val uid = wallet.owner.member.uid
+    LazyColumn(Modifier.weight(1f).testTag("asset.list"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        wallet.report.totals.forEach { (currency, total) ->
+            item("total.$currency") {
+                Text("$currency 净资产  ${total.net.price()}", Modifier.testTag("asset.net.$currency"))
+                Muted(total.balances.entries.joinToString("  ·  ") { "${it.key.title} ${it.value.price()}" })
+                Muted("账外持仓 ${total.market.price()}")
+            }
+        }
+        if (wallet.accounts.isEmpty()) item { Muted("请先在账本新建账户") }
+        wallet.pending.forEach { (id, draft) ->
+            if (!wallet.local || id in wallet.unresolved || wallet.accounts.none { it.id == id }) item("pending.$id") {
+                Text("${draft.account.name} · 本机 ${draft.entries.size} 条")
+                Action("核对记录", "asset.review.$id", !busy) { send(AssetIntent.History(id)) }
+            }
+        }
+        wallet.accounts.forEach { account ->
+            val id = account.id
+            val editable = account.editableBy(uid) && id !in wallet.unresolved && (wallet.local || (!wallet.cached && id !in wallet.pending))
+            item("account.$id") {
+                Text("${account.name} · ${account.currency} ${money(account.balanceCents)}")
+                Muted("${account.pool(uid).label} · ${wallet.report.kinds.getValue(id).title}")
+                Actions {
+                    if (editable) {
+                        Action("登记买入", "asset.add.$id", !busy) { send(AssetIntent.Start(id, AssetAction.Buy)) }
+                        Action("分类", "asset.kind.$id", !busy) { send(AssetIntent.Start(id, AssetAction.Classify)) }
+                    }
+                    Action("记录", "asset.history.$id", !busy) { send(AssetIntent.History(id)) }
+                }
+            }
+            items(wallet.report.positions.getValue(id), key = { "$id.${it.firstId}" }) { h ->
+                Text("${h.instrument.title} · ${h.name}  ${quantity(h.units)} 份")
+                Muted("成本 ${h.cost.price()} · 市值 ${h.market.price()}  ${h.valued}")
+                Text("已实现 ${h.realized.price()} · 未实现 ${h.unrealized.price()}")
+                if (editable && h.units > 0) Actions {
+                    for (action in listOf(AssetAction.Value, AssetAction.Buy, AssetAction.Sell, AssetAction.Dividend)) {
+                        Action(action.title, "asset.$id.${h.firstId}.$action", !busy) {
+                            send(AssetIntent.Start(id, action, h))
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Muted("净资产为各账户余额加账外持仓市值。欠款用负余额，信用卡还款请用账本同币种转账。")
+            Muted("平均成本含买入费。已实现为卖出净额减分摊成本加分红，未实现为估值减剩余成本。买卖后请重新估值。")
+        }
+    }
+    Action("刷新持仓", "asset.refresh", !busy) { send(AssetIntent.Refresh) }
+}
+
+/** 展示目标、金额口径和范围，输入错误时保留全部字段。 */
+@Composable
+private fun ColumnScope.AssetEditor(form: AssetForm, wallet: AssetWallet, busy: Boolean,
+    send: (AssetIntent) -> Unit): Unit {
+    val target = wallet.accounts.firstOrNull { it.id == form.account } ?: return
+    fun edit(next: AssetForm): Unit = send(AssetIntent.Edit(next))
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+        Text("${target.name} · ${target.currency} · ${target.pool(wallet.owner.member.uid).label}")
+        if (form.action == AssetAction.Classify) {
+            AccountKind.entries.forEach { kind ->
+                Action(kind.title, "asset.kind.$kind", form.kind != kind) { edit(form.copy(kind = kind)) }
+            }
+            Muted("分类不改变余额。欠款为负，溢缴为正。")
+        } else {
+            Muted("仅登记余额之外的持仓。不会自动收付款或改动流水，请另行维护现金余额。")
+            if (form.action == AssetAction.Buy) {
+                Actions {
+                    Instrument.entries.forEach { type ->
+                        Action(type.title, "asset.type.$type", form.instrument != type) { edit(form.copy(instrument = type)) }
+                    }
+                }
+                FluentInput("名称或代码", form.name, Modifier.testTag("asset.name")) { edit(form.copy(name = it)) }
+            } else Text("${form.instrument.title} · ${form.name}")
+            val trade = form.action == AssetAction.Buy || form.action == AssetAction.Sell
+            if (trade) FluentInput("数量 · 最多四位小数", form.units, Modifier.testTag("asset.units")) {
+                edit(form.copy(units = it))
+            }
+            val label = if (trade) "成交总额（不含费用）" else if (form.action == AssetAction.Value) "当前持仓总市值" else "实收分红"
+            FluentInput(label, form.amount, Modifier.testTag("asset.amount")) { edit(form.copy(amount = it)) }
+            if (trade) FluentInput("手续费 · 可空", form.fee, Modifier.testTag("asset.fee")) { edit(form.copy(fee = it)) }
+            FluentInput("${form.action.title}日期 · YYYY-MM-DD", form.date, Modifier.testTag("asset.date")) {
+                edit(form.copy(date = it))
+            }
+        }
+    }
+    FluentButton(if (wallet.local) "保存到本机" else "保存 · 双方可见", ButtonStyle.Primary,
+        Modifier.fillMaxWidth().testTag("asset.save"), enabled = !busy) { send(AssetIntent.Save) }
+}
+
+/** 核对每条本机和在线记录，冲突内容只有本人明确选择才能追加或丢弃。 */
+@Composable
+private fun ColumnScope.AssetHistory(wallet: AssetWallet, id: String, busy: Boolean, send: (AssetIntent) -> Unit): Unit {
+    val draft = wallet.pending[id]
+    val account = wallet.accounts.firstOrNull { it.id == id }
+    val target = account ?: draft?.account ?: return
+    val online = wallet.remote?.get(id).orEmpty()
+    val canMerge = id in wallet.mergeable
+    var discarding by remember(wallet, id) { mutableStateOf(false) }
+    Text("${target.name} · ${target.currency} · ${target.pool(wallet.owner.member.uid).label}")
+    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (draft != null) {
+            item { Text("本机 · ${draft.entries.size} 条") }
+            items(draft.entries.asReversed()) { Text(it.description()) }
+        }
+        if (wallet.remote != null) {
+            item { Text("已同步 · ${online.size} 条") }
+            items(online.asReversed()) { Text(it.description()) }
+        } else if (draft == null) item { Muted("暂无记录") }
+    }
+    if (draft != null && (!wallet.local || account == null || id in wallet.unresolved)) {
+        when {
+            account == null -> Muted("原账户已不可用，记录仅本机保留，不计入净值。")
+            id in wallet.unresolved -> Muted("请待服务恢复后刷新并核对，暂不计算受影响币种的净资产。")
+            !canMerge -> Muted("当前无法合并，请核对时间、份额及账户权限。两份记录均保留。")
+            online.isNotEmpty() -> Muted("请核对重复项。追加会保留在线历史，分类和估值以最后一条为准。")
+        }
+        if (discarding) {
+            Text("永久删除本机这 ${draft.entries.size} 条？已同步的内容不变。")
+            Actions {
+                Action("取消", "asset.cancelDiscard") { discarding = false }
+                Action("确认删除", "asset.discard", !busy) { send(AssetIntent.Discard) }
+            }
+        } else {
+            if (canMerge) FluentButton("确认追加 · 双方可见", ButtonStyle.Primary,
+                Modifier.fillMaxWidth().testTag("asset.confirm"), enabled = !busy) { send(AssetIntent.Confirm) }
+            Action("删除本机副本", "asset.askDiscard", !busy) { discarding = true }
+        }
+    }
+}
+
+/** 交易总额、数量、费用分开呈现，不隐去零市值。 */
+private fun AssetEntry.description(): String = when (action) {
+    AssetAction.Classify -> "分类 · ${kind?.title}"
+    AssetAction.Buy, AssetAction.Sell -> "$date ${instrument?.title} $name · ${action.title} ${quantity(units)} 份，成交 ${money(amount)}，费用 ${money(fee)}"
+    AssetAction.Value, AssetAction.Dividend -> "$date ${instrument?.title} $name · ${action.title} ${money(amount)}"
+}
+
+@Preview @Composable
+private fun AssetSheetPreview(): Unit {
+    val member = Membership("me", Couple("pair", status = "active"))
+    val account = Account("bank", "pair", "me", "personal", "储蓄", 5000, "CNY")
+    val wallet = AssetWallet(CycleOwner(member, ""), listOf(account), false, emptyMap(), emptyMap())
+    FluentGlassTheme { AssetSheet(AssetState(member.key, wallet), {}, {}) }
+}

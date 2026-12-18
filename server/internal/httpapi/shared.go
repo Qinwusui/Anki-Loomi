@@ -30,7 +30,7 @@ func (a *API) shared(v *gin.RouterGroup) {
 	v.POST("/chat/media/cancel", route(a.cancelAttachments))
 	v.GET("/media/sign/:id", route(a.sign))
 	v.GET("/media/download/:id", route(a.download))
-	for _, path := range []string{"chat/messages", "plaza/posts", "plaza/posts/:id/reactions", "plaza/albums", "plaza/albums/:id/photos", "plaza/guestbook", "finance/accounts", "finance/transactions", "anniversaries", "ldr/daily", "ldr/capsules", "ldr/footprints", "ldr/wishes", "ldr/cowatch"} {
+	for _, path := range []string{"chat/messages", "plaza/posts", "plaza/posts/:id/reactions", "plaza/albums", "plaza/albums/:id/photos", "plaza/guestbook", "finance/accounts", "finance/assets", "finance/transactions", "anniversaries", "ldr/daily", "ldr/capsules", "ldr/footprints", "ldr/wishes", "ldr/cowatch"} {
 		v.GET("/"+path, route(a.data))
 		v.POST("/"+path, route(a.data))
 	}
@@ -319,6 +319,20 @@ func (a *API) data(c *gin.Context) (any, error) {
 		op = func(ctx context.Context, g store.Group) (any, error) {
 			return gin.H{"deleted": true, "id": param}, g.Social.DeleteGuestbook(ctx, param)
 		}
+	case "finance/assets":
+		var input *store.AssetChange
+		if write {
+			input = new(store.AssetChange)
+			if err := decodeLimit(c, input, 2<<20); err != nil {
+				return nil, err
+			}
+		}
+		op = func(ctx context.Context, g store.Group) (any, error) {
+			result, changed, err := g.Finance.Assets(ctx, input)
+			fresh = changed
+			return result, err
+		}
+		event = "finance.event"
 	case "finance/accounts":
 		x, e := body[store.Account](c, write)
 		if e != nil {
@@ -415,7 +429,12 @@ func (a *API) data(c *gin.Context) (any, error) {
 		}
 	}
 	if write && event != "" && fresh {
-		a.Hub.Publish(pair, uid, event, result)
+		// Only invalidate the ledger. Investment details belong on the authorized read path.
+		payload := result
+		if path == "finance/assets" {
+			payload = nil
+		}
+		a.Hub.Publish(pair, uid, event, payload)
 	}
 	switch path {
 	case "presence", "presence/partner", "presence/me":

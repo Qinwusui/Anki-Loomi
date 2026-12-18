@@ -88,6 +88,7 @@ fun FinanceScreen(
 internal fun LedgerContent(
     s: State, targetTransactionId: String?, targetTransactionTick: Int, onTransactionTargetConsumed: () -> Unit,
     onQuoteToChat: (QuotedTransaction) -> Unit, send: (Intent) -> Unit,
+    assets: @Composable (() -> Unit) -> Unit = { close -> AssetRoute(s, close) },
     recurring: @Composable (() -> Unit) -> Unit = { close -> CycleRoute(close) },
     budget: @Composable (() -> Unit) -> Unit,
 ): Unit {
@@ -101,6 +102,7 @@ internal fun LedgerContent(
     // 关闭或切换配对时销毁分析会话，明细授权不进入保存状态。
     var tools by remember(member.key, member.writable) { mutableStateOf(false) }
     var cycles by remember(member.key, member.writable) { mutableStateOf(false) }
+    var showingAssets by remember(member.key, member.writable) { mutableStateOf(false) }
     var budgeting by remember(member.key, member.writable) { mutableStateOf(false) }
     var importing by rememberSaveable(member.key, member.writable) { mutableStateOf(false) }
     var analysis by remember(member.key, member.writable) { mutableStateOf(false) }
@@ -188,11 +190,13 @@ internal fun LedgerContent(
         cycles = false
         send(Intent.Refresh)
     }
+    if (showingAssets && member.writable) assets { showingAssets = false }
     if (budgeting && member.writable) budget { budgeting = false }
     if (tools && member.writable) {
         FluentSheet("全部", { tools = false }, Modifier.testTag("finance.all")) {
             Action("周期账单", "cycle.open") { tools = false; cycles = true }
             Action("预算", "budget.open") { tools = false; budgeting = true }
+            Action("资产", "asset.open") { tools = false; showingAssets = true }
             if (life != null) {
                 Action("智能记账", "receipt.open") { tools = false; life.open("receipt") }
             }
@@ -433,7 +437,7 @@ internal fun LedgerContent(
                         editor = null
                     }
                 }
-                Muted("注：仅当账户无关联流水时支持直接删除。")
+                Muted("删除需无流水、无未清仓资产。删除会清除已同步持仓历史，请先核对本机待同步记录。")
             }
         }
         null -> Unit

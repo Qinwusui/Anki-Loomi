@@ -12,6 +12,30 @@ import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 读取不能携带本机内容，提交只使用打开时的登录会话。 */
+    @Test fun assetRequestsRequireSameSession(): Unit = runTest {
+        val patch = AssetChange("pair", "a", 0, listOf(AssetEntry("id", AssetAction.Classify, AccountKind.Bank)))
+        var calls = 0
+        val engine = MockEngine { request ->
+            calls++
+            assertEquals("/api/v1/finance/assets", request.url.encodedPath)
+            if (request.method == HttpMethod.Post)
+                assertEquals(patch, codec.decodeFromString<AssetChange>(request.body.toByteArray().decodeToString()))
+            else assertTrue(request.body.toByteArray().isEmpty())
+            respondOk("""{"couple":"pair","books":{"a":[{"id":"id","action":"Classify","kind":"Bank"}]}}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try {
+                api.assets("old", patch)
+                fail("跨会话提交")
+            } catch (e: RequestFailure) { assertEquals(401, e.status) }
+            assertEquals(patch.entries, api.assets("s").books["a"])
+            assertEquals(patch.entries, api.assets("s", patch).books["a"])
+        }
+        assertEquals(2, calls)
+    }
+
     /** 导入与撤销沿用旧路由，同账号其他会话也不能代为提交。 */
     @Test fun billImportAndUndoAreBoundToTheOpeningSession(): Unit = runTest {
         val input = TransactionInput(accountId = "own", txType = "expense", amountCents = 550,

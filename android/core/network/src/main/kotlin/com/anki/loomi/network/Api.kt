@@ -302,6 +302,10 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun billAnalysis(session: String, command: BillRequest? = null): BillSnapshot =
         call("finance/analysis", command?.let { codec.encodeToString(it) }, expectedSessionId = session)
 
+    /** 请求固定到当前会话。升级探测只读，确认后才携带本机资产。 */
+    suspend fun assets(session: String, change: AssetChange? = null): AssetBooks =
+        call("finance/assets", change?.let { codec.encodeToString(it) }, expectedSessionId = session)
+
     suspend fun accounts(): List<Account> = call("finance/accounts")
     suspend fun account(value: AccountInput): Account = call("finance/accounts", codec.encodeToString(value))
     suspend fun updateAccount(id: String, name: String): List<Account> =

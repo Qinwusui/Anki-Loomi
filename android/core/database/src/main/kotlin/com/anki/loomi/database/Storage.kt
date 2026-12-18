@@ -146,7 +146,7 @@ interface ArchiveDao {
     suspend fun billImports(key: String): List<String>
 
     /** 仅清理本账号已解除的配对，不影响其他用户和其他档案。 */
-    @Query("DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep AND (section GLOB 'bill-import/*' OR section IN ('accounts','transactions','bill-notices','budgets','recurring'))")
+    @Query("DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep AND (section GLOB 'bill-import/*' OR section IN ('accounts','transactions','bill-notices','budgets','recurring','assets'))")
     suspend fun clearOldFinance(uid: String, keep: String): Unit
 
     /** posts 的最近一次同步结果。 */

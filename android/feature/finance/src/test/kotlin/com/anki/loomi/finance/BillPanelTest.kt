@@ -75,6 +75,30 @@ class BillPanelTest {
         }
     }
 
+    @Test fun differenceRequiresPreviewThenConfirmation(): Unit {
+        val owner = Membership("me", Couple("pair", status = "active"))
+        val account = Account("mine", "pair", "me", "personal", "钱包", 900, "CNY")
+        val bill = readBills(csv.toByteArray(), zone).first()
+        val tx = Transaction("id1", "pair", "mine", operatorId = "me", txType = "expense",
+            amountCents = 125, category = "餐饮", note = "猫店", occurredAt = bill.seconds)
+        val base = BillState(owner, listOf(account), listOf(tx), account = "mine", reconciling = true)
+        var state by mutableStateOf(base.copy(comparisons = base.compare(listOf(bill), zone)))
+        var confirmed: Comparison? = null
+        ui.setContent {
+            FluentGlassTheme {
+                ComparisonPanel(state, {}, {}) { action ->
+                    if (action is ImportAction.Correct) confirmed = action.item
+                    if (action is ImportAction.Edit) state = state.edit(action)
+                }
+            }
+        }
+        ui.onNodeWithTag("reconcile.preview.0").performClick()
+        ui.runOnIdle { assertNull(confirmed) }
+        ui.onNodeWithTag("reconcile.balance").assertTextContains("8.00", substring = true)
+        ui.onNodeWithTag("reconcile.confirm").performClick()
+        ui.runOnIdle { assertEquals(100L, confirmed!!.posting!!.amount) }
+    }
+
     @Test fun linkingRequiresSelectingOnesOwnExactTransaction() {
         val owner = Membership("me", Couple("pair", status = "active"))
         val bill = readBills(csv.toByteArray(), zone).first()
@@ -107,7 +131,12 @@ class BillPanelTest {
                 dao.saveAccounts(row.owner, emptyList())
                 dao.saveTransactions(row.owner, emptyList())
             }
+            val repair = line.copy(batch = "reconcile-batch", repair = BillRepair(Transaction(id = "id"), line.bill))
+            dao.saveBillImports(listOf(repair.snapshot("me/one")))
+            assertEquals(repair, codec.decodeFromString<BillLine>(dao.corrections("me/one").single()))
+            assertTrue(dao.corrections("me/two").isEmpty())
             dao.clearOldFinance("me", "me/two")
+            assertTrue(dao.corrections("me/one").isEmpty())
             assertNull(dao.read("me/one", "recurring"))
             assertNull(dao.read("me/one", "assets"))
             assertEquals("holding", dao.read("me/two", "assets"))

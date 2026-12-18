@@ -50,13 +50,18 @@ fun FinanceRoute(
     val state by vm.state.collectAsStateWithLifecycle()
     Notices(vm.effects)
     MonitorLedger(state, LocalMember.current)
-    FinanceScreen(
+    // 与退款选择器共享同一份已校验快照。收支和明细仍读取原始流水。
+    val local by koinViewModel<BudgetModel>().state.collectAsStateWithLifecycle()
+    val sameLedger = local.key == LocalMember.current.key && local.key == state.ledgerKey && local.month == state.month
+    LedgerContent(
         s = state,
+        categories = local.categories.takeIf { sameLedger },
         targetTransactionId = targetTransactionId,
         targetTransactionTick = targetTransactionTick,
         onTransactionTargetConsumed = onTransactionTargetConsumed,
         onQuoteToChat = onQuoteToChat,
         send = vm::accept,
+        budget = { close -> BudgetRoute(close) },
     )
 }
 
@@ -88,8 +93,10 @@ fun FinanceScreen(
 internal fun LedgerContent(
     s: State, targetTransactionId: String?, targetTransactionTick: Int, onTransactionTargetConsumed: () -> Unit,
     onQuoteToChat: (QuotedTransaction) -> Unit, send: (Intent) -> Unit,
+    categories: Map<String, List<Pair<String, Long>>>? = null,
     assets: @Composable (() -> Unit) -> Unit = { close -> AssetRoute(s, close) },
     recurring: @Composable (() -> Unit) -> Unit = { close -> CycleRoute(close) },
+    reconcile: @Composable (() -> Unit, () -> Unit) -> Unit = { close, files -> ReconcileRoute(close, files) },
     budget: @Composable (() -> Unit) -> Unit,
 ): Unit {
     val member = LocalMember.current
@@ -103,6 +110,8 @@ internal fun LedgerContent(
     var tools by remember(member.key, member.writable) { mutableStateOf(false) }
     var cycles by remember(member.key, member.writable) { mutableStateOf(false) }
     var showingAssets by remember(member.key, member.writable) { mutableStateOf(false) }
+    var reconciling by remember(member.key, member.writable) { mutableStateOf(false) }
+    var comparing by rememberSaveable(member.key, member.writable) { mutableStateOf(false) }
     var budgeting by remember(member.key, member.writable) { mutableStateOf(false) }
     var importing by rememberSaveable(member.key, member.writable) { mutableStateOf(false) }
     var analysis by remember(member.key, member.writable) { mutableStateOf(false) }
@@ -191,11 +200,21 @@ internal fun LedgerContent(
         send(Intent.Refresh)
     }
     if (showingAssets && member.writable) assets { showingAssets = false }
+    if (comparing && member.writable) {
+        BillRoute(s, member, reconciling = true) {
+            comparing = false
+            reconciling = true
+            send(Intent.Refresh)
+        }
+    } else if (reconciling && member.writable) {
+        reconcile({ reconciling = false }, { comparing = true })
+    }
     if (budgeting && member.writable) budget { budgeting = false }
     if (tools && member.writable) {
         FluentSheet("全部", { tools = false }, Modifier.testTag("finance.all")) {
             Action("周期账单", "cycle.open") { tools = false; cycles = true }
             Action("预算", "budget.open") { tools = false; budgeting = true }
+            Action("对账", "reconcile.open") { tools = false; reconciling = true }
             Action("资产", "asset.open") { tools = false; showingAssets = true }
             if (life != null) {
                 Action("智能记账", "receipt.open") { tools = false; life.open("receipt") }
@@ -276,8 +295,10 @@ internal fun LedgerContent(
                     }
                     Text("全账本收入 ${money(summary.income)}  ·  支出 ${money(summary.expense)}", fontSize = 13.sp)
                 }
-                if (s.breakdown.isNotEmpty()) {
-                    CategoryBreakdownBar(s.breakdown)
+                if (categories != null) {
+                    categories.forEach { (unit, totals) -> CategoryBreakdownBar(totals, unit) }
+                } else if (s.breakdown.isNotEmpty()) {
+                    CategoryBreakdownBar(s.breakdown, s.accounts.firstOrNull()?.currency.orEmpty())
                 }
                 Muted("共同支出按操作人代付估算，转账不计入收支。")
             }
@@ -483,12 +504,12 @@ internal fun LedgerContent(
 }
 
 @Composable
-private fun CategoryBreakdownBar(items: List<Pair<String, Long>>) {
+private fun CategoryBreakdownBar(items: List<Pair<String, Long>>, currency: String) {
     val p = LocalFluentPalette.current
     val total = items.sumOf { it.second }.coerceAtLeast(1L)
     val palette = listOf(p.primary, p.loveAccent, p.secondary, p.warning, p.success)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Muted("本月支出分类占比")
+        Muted("$currency · 本月消费分类占比")
         Row(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             items.forEachIndexed { idx, (_, amt) ->
                 Box(Modifier.weight(amt.toFloat() / total.toFloat()).fillMaxHeight().background(palette[idx % palette.size]))
@@ -498,7 +519,7 @@ private fun CategoryBreakdownBar(items: List<Pair<String, Long>>) {
             items.forEachIndexed { idx, (cat, amt) ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Box(Modifier.size(8.dp).clip(CircleShape).background(palette[idx % palette.size]))
-                    Muted("$cat ¥${money(amt)}")
+                    Muted("$cat ${money(amt)}")
                 }
             }
         }

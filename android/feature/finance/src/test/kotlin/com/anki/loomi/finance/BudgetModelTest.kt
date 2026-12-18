@@ -11,6 +11,7 @@ import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.YearMonth
 import java.time.ZoneOffset
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +72,20 @@ class BudgetModelTest {
     private fun TestScope.refresh(state: State = ledger, owner: Membership = member) {
         model.accept(BudgetAction.Refresh(owner, state))
         runCurrent()
+    }
+
+    @Test fun categoriesStayInOriginalCurrencyAcrossRefundAndUnlink(): Unit = scenario {
+        val eur = accounts.first().copy(id = "euro", currency = "EUR")
+        val rows = listOf(expense, refund, expense.copy(id = "coffee", accountId = "euro"))
+        val current = ledger.copy(accounts = accounts + eur, transactions = rows,
+            month = YearMonth.from(LocalDate.now(clock)))
+        refresh(current)
+        model.accept(BudgetAction.Link("r", "e"))
+        runCurrent()
+        assertEquals(mapOf("CNY" to listOf("其他" to 70L), "EUR" to listOf("其他" to 100L)), model.state.value.categories)
+        model.accept(BudgetAction.Unlink("r"))
+        runCurrent()
+        assertEquals(mapOf("CNY" to listOf("其他" to 100L), "EUR" to listOf("其他" to 100L)), model.state.value.categories)
     }
 
     /** 业务快照已经保存，后续提醒标记写失败也不能回退金额或重新提示。 */

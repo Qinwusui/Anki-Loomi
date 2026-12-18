@@ -36,7 +36,7 @@ internal fun MonitorBudgets(ledger: State, member: Membership, onDateChange: () 
         model.accept(action)
         if (action == BudgetAction.Recheck || action is BudgetAction.Visible) onDateChange()
     }
-    LaunchedEffect(member.key, member.writable, ledger.accounts, ledger.transactions, ledger.loaded, ledger.ledgerKey) {
+    LaunchedEffect(member.key, member.writable, ledger.accounts, ledger.transactions, ledger.loaded, ledger.ledgerKey, ledger.month) {
         model.accept(BudgetAction.Refresh(member, ledger))
     }
     Notices(model.effects)
@@ -170,7 +170,7 @@ internal fun BudgetSheet(s: BudgetState, close: () -> Unit, send: (BudgetAction)
 
 /** 两笔都由本人挑选，确认前展示日期、原消费与到账金额。 */
 @Composable
-private fun RefundPicker(s: BudgetState, back: () -> Unit, send: (BudgetAction) -> Unit): Unit {
+internal fun RefundPicker(s: BudgetState, back: () -> Unit, send: (BudgetAction) -> Unit): Unit {
     var received by remember { mutableStateOf<Transaction?>(null) }
     var original by remember { mutableStateOf<Transaction?>(null) }
     val income = received
@@ -179,7 +179,7 @@ private fun RefundPicker(s: BudgetState, back: () -> Unit, send: (BudgetAction) 
         if (income != null && expense != null && s.refunds[income.id] == expense.id) back()
     }
     fun description(tx: Transaction): String =
-        "${tx.occurredAt.ledgerTime()} · ${tx.category} ${money(tx.amountCents)} ${tx.note}"
+        "${s.names[tx.accountId].orEmpty()} · ${tx.occurredAt.ledgerTime()} · ${tx.category} ${money(tx.amountCents)} ${tx.note} · 尾号 ${tx.id.takeLast(6)}"
     Muted("${s.scope?.label} · 退款冲回原消费期，到账流水不变。")
     key(income, expense) {
         LazyColumn(Modifier.fillMaxWidth().testTag("budget.refund.list"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -210,9 +210,12 @@ private fun RefundPicker(s: BudgetState, back: () -> Unit, send: (BudgetAction) 
                 item {
                     Text("原消费 ${description(expense)}")
                     Text("到账 ${description(income)}")
-                    Muted("确认后从原消费扣减 ${money(income.amountCents)}，重算分类和总额的后续结转。")
+                    val left = s.refundable[expense.id] ?: 0L
+                    val valid = income in s.incomes && expense in s.expenses && income.amountCents <= left
+                    if (valid) Muted("确认后从原消费扣减 ${money(income.amountCents)}，剩余可退 ${money(left - income.amountCents)}。")
+                    else Muted("原单或到账已变化，请重新选择。")
                     FluentButton("确认关联", ButtonStyle.Primary, Modifier.testTag("budget.confirm"),
-                        enabled = !s.busy) { send(BudgetAction.Link(income.id, expense.id)) }
+                        enabled = !s.busy && valid) { send(BudgetAction.Link(income.id, expense.id)) }
                     Action("重新选择", "budget.reselect", !s.busy) { original = null; received = null }
                 }
             }

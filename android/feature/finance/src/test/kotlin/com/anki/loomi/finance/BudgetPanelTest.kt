@@ -82,6 +82,36 @@ class BudgetPanelTest {
         ui.onNodeWithTag("budget.total").performTextInput("100")
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun reconcileOpensFromAllAndUsesSameRefundArchive(): Unit {
+        val model = BudgetModel(store, UnconfinedTestDispatcher(), clock)
+        var files = false
+        ui.setContent {
+            FluentGlassTheme {
+                CompositionLocalProvider(LocalMember provides member) {
+                    LedgerContent(state, null, 0, {}, {}, {}, reconcile = { close, _ ->
+                        ReconcileSheet(model.state.collectAsState().value, close, { files = true }, model::accept)
+                    }) { }
+                }
+            }
+        }
+        ui.runOnIdle { model.accept(BudgetAction.Refresh(member, state)) }
+        ui.onNodeWithTag("finance.list").performScrollToNode(hasTestTag("finance.tools"))
+        click("finance.tools")
+        click("reconcile.open")
+        click("reconcile.refunds")
+        click("budget.income.receive")
+        click("budget.expense.pay")
+        ui.runOnIdle { assertNull(snapshot) }
+        click("budget.confirm")
+        ui.runOnIdle {
+            assertEquals(7100L, model.state.value.refundable["pay"])
+            assertEquals("pay", codec.decodeFromString<BudgetBook>(snapshot!!.payload).refunds["receive"])
+        }
+        click("reconcile.files")
+        ui.runOnIdle { assertTrue(files) }
+    }
+
     @Test fun dateChangeAsksVisibleLedgerToRecheckEvenWithoutNewTransactions(): Unit {
         var rechecks = 0
         ui.setContent {

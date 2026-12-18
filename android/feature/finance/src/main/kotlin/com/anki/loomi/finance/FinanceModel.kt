@@ -109,11 +109,9 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
     private fun render(accounts: List<Account>, rows: List<Transaction>, month: YearMonth, key: String, complete: Boolean) {
         val zone = ZoneId.systemDefault()
         val summary = summarize(rows, accounts, sync.member.value.uid, month, zone)
-        val breakdown = rows.filter {
-            it.txType == "expense" && YearMonth.from(Instant.ofEpochSecond(it.occurredAt).atZone(zone)) == month
-        }.groupBy { it.category.ifBlank { "其他" } }
-            .mapValues { (_, list) -> list.sumOf { it.amountCents } }
-            .toList().sortedByDescending { it.second }.take(5)
+        // 预算归档尚未就绪时，仍按真实消费类型显示原始分类。
+        val breakdown = if (accounts.map { it.currency }.distinct().size == 1)
+            categoryTotals(rows, emptyMap(), month, zone) else emptyList()
         reduce { copy(accounts = accounts, transactions = rows, month = month, summary = summary, breakdown = breakdown,
             ledgerKey = key, loaded = complete) }
     }

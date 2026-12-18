@@ -145,6 +145,10 @@ interface ArchiveDao {
     @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section GLOB 'bill-import/*' ORDER BY rowid DESC")
     suspend fun billImports(key: String): List<String>
 
+    /** 同一导入批次内的对账补差，账本刷新无需反序列化所有文件与通知记录。 */
+    @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section GLOB 'bill-import/reconcile-*/*'")
+    suspend fun corrections(key: String): List<String>
+
     /** 仅清理本账号已解除的配对，不影响其他用户和其他档案。 */
     @Query("DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep AND (section GLOB 'bill-import/*' OR section IN ('accounts','transactions','bill-notices','budgets','recurring','assets'))")
     suspend fun clearOldFinance(uid: String, keep: String): Unit

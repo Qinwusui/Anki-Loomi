@@ -22,11 +22,11 @@ import org.koin.compose.viewmodel.koinViewModel
 
 /** 系统文件选择器授予临时读取权，预览结束不保留 URI。 */
 @Composable
-internal fun BillRoute(ledger: State, member: Membership, close: () -> Unit): Unit {
+internal fun BillRoute(ledger: State, member: Membership, reconciling: Boolean = false, close: () -> Unit): Unit {
     val vm = koinViewModel<BillImportModel>()
     val state by vm.state.collectAsStateWithLifecycle()
     DisposableEffect(vm, member.key) {
-        vm.accept(ImportAction.Open(member, ledger))
+        vm.accept(ImportAction.Open(member, ledger, reconciling))
         onDispose { vm.accept(ImportAction.Close) }
     }
     Notices(vm.effects)
@@ -34,12 +34,20 @@ internal fun BillRoute(ledger: State, member: Membership, close: () -> Unit): Un
         if (uris.isNotEmpty() && vm.state.value.owner.key == member.key) vm.accept(ImportAction.Files(uris))
     }
     if (state.owner.key != member.key) return
+    val pick = { picker.launch(arrayOf("*/*")) }
+    if (reconciling) {
+        val goBack = { if (state.correction == null || state.busy) close() else vm.accept(ImportAction.Back) }
+        FluentSheet("账单核对", goBack, Modifier.testTag("reconcile.statement"), sheetGesturesEnabled = false) {
+            ComparisonPanel(state, pick, close, vm::accept)
+        }
+        return
+    }
     val back = {
         if (state.busy || (state.rows.isEmpty() && state.batch.isEmpty() && !state.settings)) close()
         else vm.accept(ImportAction.Back)
     }
     FluentSheet("账单导入", back, Modifier.testTag("import.sheet"), sheetGesturesEnabled = false) {
-        BillPanel(state, { picker.launch(arrayOf("*/*")) }, close, vm::accept)
+        BillPanel(state, pick, close, vm::accept)
     }
 }
 
@@ -99,9 +107,11 @@ internal fun BillPanel(s: BillState, pick: () -> Unit, close: () -> Unit, send: 
                             Action("确认关联这笔流水", "import.link.$i", !s.busy) { send(ImportAction.Link(tx)) }
                         }
                         item {
-                            Action("已有该笔，跳过", "import.skip", !s.busy) { send(ImportAction.Resolve(false)) }
+                            Action(if (line.reconciled) "结束核对，不再发送" else "已有该笔，跳过", "import.skip", !s.busy) {
+                                send(ImportAction.Resolve(false))
+                            }
                             val keep = if (s.duplicate == null) "确认未入账，允许重试" else "保留两笔，立即入账"
-                            Action(keep, "import.missing", !s.busy) { send(ImportAction.Resolve(true)) }
+                            if (!line.reconciled) Action(keep, "import.missing", !s.busy) { send(ImportAction.Resolve(true)) }
                         }
                     }
                     s.batch.isNotEmpty() -> {
@@ -110,11 +120,18 @@ internal fun BillPanel(s: BillState, pick: () -> Unit, close: () -> Unit, send: 
                             Text(lines.resultSummary(), Modifier.testTag("import.result"))
                             if (lines.any { it.stage == Stage.Uncertain }) Muted("连接中断或结果不明，请核对后再处理。")
                             Actions {
-                                if (lines.any { it.pending }) Action("只重试未完成项", "import.retry", !s.busy) { send(ImportAction.Retry) }
+                                if (lines.singleOrNull()?.reconciled == true && lines.first().pending) {
+                                    Action("取消未完成修正，重新对账", "reconcile.drop", !s.busy) { send(ImportAction.DropPending) }
+                                } else if (lines.any { it.pending }) Action("只重试未完成项", "import.retry", !s.busy) { send(ImportAction.Retry) }
                                 if (lines.any { it.stage == Stage.Saved }) Action("预览撤销", "import.undo", !s.busy) { send(ImportAction.ReviewUndo) }
                             }
                         }
                         items(lines, key = { it.index }) { line ->
+                            line.repair?.let { repair ->
+                                val original = repair.original
+                                if (original.id.isNotBlank()) Muted("原单 ${original.note} · ${money(original.amountCents)} → ${money(repair.source.amount)}")
+                                if (original !in s.history) Muted("原单缺失或已变化，请核对是否撤销补差。")
+                            }
                             if (line.stage == Stage.Removed) Muted("第 ${line.index + 1} 笔已移除")
                             else Text("${line.stage.label} · ${line.bill.summary()}")
                             if (line.stage == Stage.Uncertain || line.stage == Stage.Conflict) Action("核对流水", "import.check.${line.index}", !s.busy) {

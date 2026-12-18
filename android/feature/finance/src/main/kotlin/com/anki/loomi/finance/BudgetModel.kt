@@ -9,6 +9,7 @@ import com.anki.loomi.model.codec
 import com.anki.loomi.sync.Sync
 import java.time.Clock
 import java.time.LocalDate
+import java.time.YearMonth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.sync.Mutex
@@ -20,6 +21,8 @@ internal interface BudgetStore {
     fun owns(key: String): Boolean
     suspend fun read(key: String): String?
     suspend fun write(row: Snapshot): Unit
+    /** 仅应用本人在本配对已保存的差额批次。 */
+    suspend fun corrections(key: String): List<BillLine> = emptyList()
 }
 
 /** 与导入记录共用配对锁，防止解除后在旧分区重新创建记录。 */
@@ -29,6 +32,13 @@ internal class LocalBudgetStore(private val sync: Sync) : BudgetStore {
     override suspend fun read(key: String): String? {
         require(owns(key))
         return sync.archive().read(key, "budgets")
+    }
+
+    override suspend fun corrections(key: String): List<BillLine> {
+        require(owns(key))
+        return sync.archive().corrections(key).mapNotNull {
+            codec.decodeFromString<BillLine>(it).takeIf { line -> line.repair != null }
+        }
     }
 
     override suspend fun write(row: Snapshot): Unit = sync.saveBillImports(row.owner, listOf(row))
@@ -60,6 +70,8 @@ internal data class BudgetState(
     val error: String = "", val refunds: Map<String, String> = emptyMap(),
     val incomes: List<Transaction> = emptyList(), val expenses: List<Transaction> = emptyList(),
     val refundable: Map<String, Long> = emptyMap(), val cached: Boolean = false,
+    val month: YearMonth? = null, val categories: Map<String, List<Pair<String, Long>>> = emptyMap(),
+    val names: Map<String, String> = emptyMap(),
 )
 
 /** 账本更新、表单修改及用户确认分开处理。 */
@@ -203,7 +215,8 @@ internal class BudgetModel(private val store: BudgetStore, private val worker: C
         val pair = input.member.pair.id
         val complete = input.ledger.loaded && input.ledger.ledgerKey == key &&
             input.ledger.accounts.all { it.coupleId == pair } && input.ledger.transactions.all { it.coupleId == pair }
-        val ledger = BudgetLedger(input.member, input.ledger.accounts, input.ledger.transactions, clock.zone)
+        val rows = adjustedLedger(input.ledger.transactions, store.corrections(key))
+        val ledger = BudgetLedger(input.member, input.ledger.accounts, rows, clock.zone)
         val book = store.read(key)?.let { codec.decodeFromString<BudgetBook>(it) } ?: BudgetBook()
         val preferred = (intent as? BudgetAction.Select)?.scope ?: current.scope
         val scope = preferred?.takeIf { it in ledger.choices } ?: ledger.choices.firstOrNull()
@@ -232,9 +245,17 @@ internal class BudgetModel(private val store: BudgetStore, private val worker: C
             val id = updated.refunds[income.id] ?: continue
             remaining[id]?.let { remaining[id] = it - income.amountCents }
         }
+        val currencies = input.ledger.accounts.associate { it.id to it.currency }
+        val byCurrency = rows.groupBy { currencies[it.accountId] }.mapNotNull { (unit, group) ->
+            if (unit.isNullOrBlank()) return@mapNotNull null
+            val totals = categoryTotals(group, report.returned, input.ledger.month, clock.zone)
+            if (totals.isEmpty()) null else unit to totals
+        }.toMap()
         val result = BudgetState(key, ledger.choices, scope, form, report.cards[scope],
             refunds = updated.refunds, incomes = incomes, expenses = expenses,
-            refundable = remaining, cached = !complete)
+            refundable = remaining, cached = !complete, month = input.ledger.month,
+            categories = byCurrency,
+            names = input.ledger.accounts.associate { it.id to it.name })
         if (updated != book) store.write(updated.snapshot(key))
         return BudgetResult(result, updated, if (complete) report.fresh else emptySet())
     }

@@ -31,8 +31,11 @@ internal fun BillLine.snapshot(key: String): Snapshot =
 
 /** 单向操作，异步动作都由同一屏幕模型串行接收。 */
 internal sealed interface ImportAction {
-    data class Open(val member: Membership, val ledger: State) : ImportAction
+    data class Open(val member: Membership, val ledger: State, val reconciling: Boolean = false) : ImportAction
     data object Close : ImportAction
+    data class Correct(val item: Comparison) : ImportAction
+    data class CompareAccount(val id: String) : ImportAction
+    data object DropPending : ImportAction
     data class Files(val uris: List<Uri>) : ImportAction
     data class SkipNotice(val digest: String) : ImportAction
     data class Start(val rules: PaymentRules) : ImportAction
@@ -46,6 +49,7 @@ internal sealed interface ImportAction {
     data class Link(val chosen: Transaction) : ImportAction
 
     sealed interface Edit : ImportAction
+    data class Preview(val item: Comparison) : Edit
     data object Settings : Edit
     data object ReviewNotices : Edit
     data class PairNotice(val index: Int) : Edit
@@ -69,6 +73,8 @@ internal data class BillState(
     val batch: String = "", val undo: List<UndoBill>? = null, val checked: Set<String> = emptySet(),
     val checking: BillLine? = null, val duplicate: BillMatch? = null, val busy: Boolean = false, val notice: String = "",
     val progress: Int = 0,
+    val reconciling: Boolean = false, val comparisons: List<Comparison> = emptyList(),
+    val correction: Comparison? = null, val refundIds: Set<String> = emptySet(),
     val inbox: PaymentInbox = PaymentInbox(), val settings: Boolean = false,
     val reviewingNotices: Boolean = false, val active: Boolean = false,
 ) {
@@ -76,6 +82,8 @@ internal data class BillState(
 
     /** 纯预览修改，确认前不会向服务端发送内容。 */
     fun edit(action: ImportAction.Edit): BillState = when (action) {
+        is ImportAction.Preview -> if (action.item in comparisons && action.item.posting != null)
+            copy(correction = action.item) else this
         ImportAction.Settings -> copy(settings = true)
         ImportAction.ReviewNotices -> copy(
             rows = reviewBills(inbox.pending, history, journal, ZoneId.systemDefault()), reviewingNotices = true,
@@ -98,6 +106,7 @@ internal data class BillState(
         is ImportAction.Batch -> copy(batch = action.id, notice = "")
         is ImportAction.Changed -> copy(checked = if (action.id in checked) checked - action.id else checked + action.id)
         ImportAction.Back -> when {
+            correction != null -> copy(correction = null)
             category != null -> copy(category = null)
             checking != null -> copy(checking = null, duplicate = null)
             undo != null -> copy(undo = null, checked = emptySet())
@@ -131,15 +140,17 @@ internal class BillImportModel(
             is ImportAction.Open -> {
                 val member = intent.member
                 val editable = intent.ledger.accounts.filter { it.canImport(member) }
-                reduce { BillState(member, editable, intent.ledger.transactions.filter { it.coupleId == member.pair.id }) }
+                reduce { BillState(member, editable, intent.ledger.transactions.filter { it.coupleId == member.pair.id },
+                    reconciling = intent.reconciling) }
                 work {
                     val auth = api.sessions.first()
                     require(auth != null && auth.user.id == member.uid && member.writable)
                     session = auth.sessionId
                     observeInbox(member)
                     val journal = load(member.key)
+                    val linked = if (intent.reconciling) refundIds(member.key) else emptySet()
                     require(valid(member))
-                    reduce { copy(journal = journal, account = editable.find { it.id == journal.firstOrNull()?.account }?.id
+                    reduce { copy(journal = journal, refundIds = linked, account = editable.find { it.id == journal.firstOrNull()?.account }?.id
                         ?: editable.firstOrNull()?.id.orEmpty()) }
                     if (journal.any { it.stage == Stage.Saved } || editable.isEmpty()) online()
                 }
@@ -161,12 +172,25 @@ internal class BillImportModel(
                         category = if (remaining.isEmpty()) null else category)
                 }
             }
+            is ImportAction.Correct -> work { correct(intent.item) }
+            is ImportAction.CompareAccount -> work {
+                val next = state.value.copy(account = intent.id, correction = null)
+                val compared = next.compare(next.comparisons.map { it.bill }, zone)
+                reduce { copy(account = intent.id, correction = null, comparisons = compared) }
+            }
+            ImportAction.DropPending -> work {
+                val current = online()
+                val line = current.lines.single()
+                require(line.reconciled && line.pending)
+                persist(current.owner, line.removed())
+                reloadJournal(current.owner)
+            }
             is ImportAction.Files -> work { preview(intent.uris) }
             ImportAction.Save -> work { save() }
             ImportAction.Retry -> work {
                 val latest = online()
                 val lines = latest.lines
-                require(lines.isNotEmpty() && latest.accounts.any { it.id == lines.first().account })
+                require(lines.isNotEmpty() && lines.none { it.reconciled } && latest.accounts.any { it.id == lines.first().account })
                 val reviewed = reviewRetry(lines, latest.history, latest.journal, zone)
                 val changed = reviewed.filterIndexed { i, row -> row.stage != lines[i].stage }
                 if (changed.isNotEmpty()) {
@@ -256,6 +280,13 @@ internal class BillImportModel(
     private suspend fun load(key: String): List<BillLine> =
         sync.archive().billImports(key).map { codec.decodeFromString<BillLine>(it) }
 
+    /** 改动已参与退款的金额可能使关联失效，必须先由本人解绑。 */
+    private suspend fun refundIds(key: String): Set<String> {
+        val stored = sync.archive().read(key, "budgets") ?: return emptySet()
+        val refunds = codec.decodeFromString<BudgetBook>(stored).refunds
+        return refunds.keys + refunds.values
+    }
+
     private suspend fun reloadJournal(owner: Membership) {
         val journal = load(owner.key)
         require(valid(owner))
@@ -293,10 +324,11 @@ internal class BillImportModel(
                 failed += i + 1
             }
         }
-        val reviewed = current.previewFiles(parsed, zone)
+        val comparisons = if (current.reconciling && parsed.isNotEmpty()) current.compare(parsed, zone) else current.comparisons
+        val reviewed = if (current.reconciling) emptyList() else current.previewFiles(parsed, zone)
         require(valid(current.owner))
         reduce {
-            copy(rows = reviewed.ifEmpty { rows }, category = null,
+            copy(rows = reviewed.ifEmpty { rows }, comparisons = comparisons, correction = null, category = null,
                 notice = if (failed.isEmpty()) "" else "第 ${failed.joinToString("、")} 份未导入。请检查空表、格式和大小，压缩包请先解压。")
         }
     }
@@ -309,20 +341,50 @@ internal class BillImportModel(
         require(valid(owner))
         val history = api.transactions().filter { it.coupleId == owner.pair.id }
         val saved = load(owner.key)
+        val linked = if (state.value.reconciling) refundIds(owner.key) else emptySet()
         require(valid(owner))
         val live = history.mapTo(mutableSetOf()) { it.id }
         // 仅信任完整在线查询，不根据离线快照判断已删除。
-        val removed = saved.filter { it.stage == Stage.Saved && it.transaction?.id !in live }
-            .map { it.removed().snapshot(owner.key) }
+        val removed = saved.mapNotNull { line ->
+            val refreshed = line.afterOnlineRefresh(live)
+            if (refreshed === line) null else refreshed.snapshot(owner.key)
+        }
         if (removed.isNotEmpty()) sync.saveBillImports(owner.key, removed)
         val journal = if (removed.isEmpty()) saved else load(owner.key)
         require(valid(owner))
         reduce {
             val selected = account.takeIf { old -> accounts.any { it.id == old } }
                 ?: if (rows.isEmpty()) accounts.firstOrNull()?.id.orEmpty() else ""
-            copy(accounts = accounts, history = history, journal = journal, account = selected)
+            copy(accounts = accounts, history = history, journal = journal, account = selected, refundIds = linked)
         }
         return state.value
+    }
+
+    /** 一次只授权一笔，服务端缺修改接口时追加差额。结果不明只能通过原批次核对。 */
+    private suspend fun correct(item: Comparison) {
+        val preview = state.value
+        require(preview.reconciling && preview.correction == item && item in preview.comparisons)
+        val latest = online()
+        val bills = preview.comparisons.map { it.bill }
+        if (!latest.stillCurrent(item, zone)) {
+            val fresh = latest.compare(bills, zone)
+            reduce { copy(comparisons = fresh, correction = null, notice = "流水或余额已变化，请重新预览。") }
+            return
+        }
+        val target = requireNotNull(item.account)
+        val line = item.line(messageKey(), now(), target, latest.owner)
+        persist(latest.owner, line)
+        // 先撤销旧授权再提交，连接或写盘失败也不允许从旧预览重新发送。
+        reduce { copy(correction = null, comparisons = emptyList()) }
+        submit(listOf(line))
+        val result = state.value.journal.single { it.batch == line.batch }
+        if (result.stage != Stage.Saved) {
+            reduce { copy(notice = "未确认入账，请在账本导入记录中核对本批次。") }
+            return
+        }
+        val refreshed = online()
+        val fresh = refreshed.compare(bills, zone)
+        reduce { copy(comparisons = fresh, notice = "已同步一笔，可在账本导入记录中预览撤销。") }
     }
 
     private suspend fun save() {
@@ -355,7 +417,7 @@ internal class BillImportModel(
     private suspend fun resolve(missing: Boolean) {
         val current = online()
         val line = requireNotNull(current.checking)
-        require(line in current.lines)
+        require(line in current.lines && !(line.reconciled && missing))
         val duplicate = current.matchFor(line)
         if (missing && current.duplicate != duplicate) {
             reduce { copy(duplicate = duplicate, notice = "匹配流水有变化，请重新核对。") }

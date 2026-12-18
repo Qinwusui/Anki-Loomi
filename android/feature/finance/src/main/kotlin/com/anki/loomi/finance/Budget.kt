@@ -76,7 +76,8 @@ internal data class BudgetLine(
 internal data class BudgetCard(val start: LocalDate, val end: LocalDate, val lines: List<BudgetLine>)
 
 /** 本轮新触发的阈值与待落盘的完整快照。 */
-internal data class BudgetReport(val cards: Map<BudgetScope, BudgetCard>, val fresh: Set<BudgetHit>, val updated: BudgetBook)
+internal data class BudgetReport(val cards: Map<BudgetScope, BudgetCard>, val fresh: Set<BudgetHit>, val updated: BudgetBook,
+    val returned: Map<String, Long>)
 
 /** 合并同一额度的连续版本，用相隔月数计算历史额，分类停用后重新启用从零开始。 */
 internal fun BudgetPlan.card(today: LocalDate, expenses: List<Consumption>): BudgetCard? {

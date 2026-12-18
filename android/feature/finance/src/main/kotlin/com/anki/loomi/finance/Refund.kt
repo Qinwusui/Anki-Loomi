@@ -19,7 +19,7 @@ internal class BudgetLedger(member: Membership, accounts: List<Account>, rows: L
     val choices: List<BudgetScope> = scopes.values.distinct().sortedWith(compareBy({ it.shared }, { it.currency }))
     private val transactions = rows.filter {
         it.coupleId == member.pair.id && it.accountId in scopes && it.amountCents > 0 &&
-            it.category.trim() !in exclusions && (it.txType == "expense" || it.txType == "income")
+            it.category.trim() !in nonConsumption && (it.txType == "expense" || it.txType == "income")
     }.associateBy { it.id }
 
     /** 选择器只包含本范围内至今已经发生的流水。 */
@@ -80,10 +80,6 @@ internal class BudgetLedger(member: Membership, accounts: List<Account>, rows: L
                 }
             }
         }
-        return BudgetReport(cards, fresh, book.copy(refunds = valid))
-    }
-
-    private companion object {
-        val exclusions = setOf("opening", "期初", "分摊结清", "还款本金")
+        return BudgetReport(cards, fresh, book.copy(refunds = valid), refunds)
     }
 }

@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 /** 同意与打卡携带所见计划，投入带有唯一操作 ID 和账本版本。 */
 sealed interface HabitIntent {
     data object Refresh : HabitIntent
+    data object Reviewed : HabitIntent
     data class Add(val rule: HabitRule) : HabitIntent
     data class Invite(val id: String, val row: Habit, val points: Int) : HabitIntent
     data class Change(val row: Habit, val action: HabitAction, val date: LocalDate? = null) : HabitIntent
@@ -24,8 +25,11 @@ sealed interface HabitIntent {
 data class HabitState(
     val ready: Boolean = false, val busy: Boolean = false, val local: List<Habit> = emptyList(),
     val book: HabitBook? = null, val problem: String = "", val now: Instant = Instant.now(),
-    val saved: Long = 0,
+    val saved: Long = 0, val failure: String = "",
 ) {
+    /** 冲突等待本人核对，网络错误可在重新读取后单独消除。 */
+    val issue: String get() = problem.ifEmpty { failure }
+
     /** 只展示发给本人的邀请。 */
     fun inbox(uid: String): List<Habit> = book?.items.orEmpty().filter { it.start.isEmpty() && it.owner != uid }
 
@@ -50,6 +54,13 @@ internal class HabitController(
     private var connected = false
     private var remote = false
     private var pending = false
+    // 前台切换只保留同一登录下的待核对标记，不保留积分或共享内容。
+    private var reviewSession: String? = null
+
+    private fun requireReview(): Unit {
+        reviewSession = session
+        update { copy(problem = "记录或积分已变化，请核对最新明细") }
+    }
 
     private fun active(): Boolean = session.isNotBlank() && sync.member.value.key == member.key && sync.member.value.writable
 
@@ -58,6 +69,7 @@ internal class HabitController(
         stop()
         session = id
         if (!active()) return
+        if (reviewSession == id) requireReview() else reviewSession = null
         watcher = task {
             launch {
                 api.events.collect {
@@ -115,7 +127,7 @@ internal class HabitController(
                     val next = intent.row.localChange(intent.action, intent.date ?: today, today, now.epochSecond)
                     old.map { if (it == intent.row) next else it }
                 }
-                is HabitIntent.Give, is HabitIntent.Invite -> error("需要联网")
+                HabitIntent.Reviewed, is HabitIntent.Give, is HabitIntent.Invite -> error("不支持本机写入")
             }
         }
         currentCoroutineContext().ensureActive()
@@ -132,7 +144,9 @@ internal class HabitController(
             if (change == null) api.habits(session) else api.changeHabit(change, session)
         } catch (e: RequestFailure) {
             if (change == null || e.status != 409) throw e
+            currentCoroutineContext().ensureActive()
             conflict = true
+            requireReview()
             api.habits(session)
         }
         currentCoroutineContext().ensureActive()
@@ -141,7 +155,7 @@ internal class HabitController(
         val savedChange = change != null && !conflict
         update {
             copy(book = result, now = clock(), saved = if (savedChange) saved + 1 else saved,
-                problem = if (conflict) "记录或积分已变化，请核对最新明细" else "")
+                failure = "")
         }
         if (savedChange) notice("已同步，可查看记录")
     }
@@ -157,6 +171,13 @@ internal class HabitController(
         if (!s.ready && intent != HabitIntent.Refresh) return
         val pair = member.pair.id
         val cmd = when (intent) {
+            HabitIntent.Reviewed -> {
+                if (s.book != null && connected) {
+                    reviewSession = null
+                    update { copy(problem = "") }
+                }
+                return
+            }
             HabitIntent.Refresh, is HabitIntent.Add -> null
             is HabitIntent.Give -> {
                 if (s.book?.revision != intent.revision || intent.amount !in 1L..s.book.available) return
@@ -178,7 +199,7 @@ internal class HabitController(
             }
         }
         if (cmd != null && (s.book == null || !connected)) return
-        update { copy(busy = true, problem = "") }
+        update { copy(busy = true, failure = "") }
         remote = cmd != null
         work = task {
             try {
@@ -189,7 +210,7 @@ internal class HabitController(
                 currentCoroutineContext().ensureActive()
                 val missing = e is RequestFailure && e.status == 404 && intent == HabitIntent.Refresh
                 update {
-                    copy(book = if (remote) null else book, problem = if (missing) "" else "未能核对打卡，请刷新并查看记录")
+                    copy(book = if (remote) null else book, failure = if (missing) "" else "未能核对打卡，请刷新并查看记录")
                 }
             } finally {
                 if (isActive) {

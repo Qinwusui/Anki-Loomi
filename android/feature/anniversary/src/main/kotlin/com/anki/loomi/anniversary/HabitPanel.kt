@@ -21,6 +21,12 @@ internal class HabitDrafts {
     val offers = mutableStateMapOf<String, String>()
     val ids = mutableStateMapOf<String, String>()
 
+    /** 本人放弃这次邀请或已看到已发邀请后，才允许同一目标创建新操作。 */
+    fun discard(id: String): Unit {
+        offers.remove(id)
+        ids.remove(id)
+    }
+
     /** 等实际记录出现才清除输入，避免响应丢失导致重复投入。 */
     fun reconcile(book: HabitBook): Unit {
         if (book.gifts.any { it.id == operation }) {
@@ -28,10 +34,7 @@ internal class HabitDrafts {
             operation = messageKey()
         }
         val sent = book.items.map { it.id }.toSet()
-        ids.filterValues { it in sent }.keys.forEach {
-            offers.remove(it)
-            ids.remove(it)
-        }
+        ids.filterValues { it in sent }.keys.forEach(::discard)
     }
 }
 
@@ -183,7 +186,13 @@ private fun HabitWeek(row: Habit, today: LocalDate, enabled: Boolean, send: (Hab
         if (date > today || date.toString() < row.start || !row.rule.due(date)) continue
         val marks = row.marks.filter { it.date == date.toString() }
         val mine = marks.firstOrNull { it.actor == uid }
-        val partner = if (marks.any { it.actor != uid }) " · 伴侣已签" else ""
+        // 已签后当天暂停的记录仍计入进度，同时显示两种事实。
+        val paused = row.pauses.filter { date.toString() >= it.from && (it.until.isEmpty() || date.toString() < it.until) }
+        val partner = buildString {
+            if (mine != null && paused.any { it.actor == uid }) append(" · 我已暂停")
+            if (marks.any { it.actor != uid }) append(" · 伴侣已签")
+            if (paused.any { it.actor != uid }) append(" · 伴侣暂停")
+        }
         if (mine != null) Text("$date · 我已签$partner" + if (mine.delta > 0) " · +${mine.delta} 分" else "")
         else if (row.canMark(uid, date, today)) {
             LifeButton("$date · " + (if (date < today) "补签" else "打卡") + partner, "habit.makeup.${row.id}.$date",
@@ -208,7 +217,10 @@ private fun InviteHabit(row: Habit, drafts: HabitDrafts, enabled: Boolean, send:
     LifeButton("确认分享规则并邀请", "habit.send.$id", enabled = enabled && points != null) {
         if (points != null) send(HabitIntent.Invite(drafts.ids.getOrPut(id) { messageKey() }, row, points))
     }
-    LifeButton("取消", "habit.dismiss.$id", enabled = enabled) { drafts.offers.remove(id) }
+    if (id in drafts.ids) Muted("重试会沿用本次邀请。若对方已拒绝，请先放弃本次尝试，再重新邀请。")
+    LifeButton(if (id in drafts.ids) "放弃本次尝试" else "取消", "habit.dismiss.$id", enabled = enabled) {
+        drafts.discard(id)
+    }
 }
 
 /** 每个目标默认只显示今天进度、打卡和记录入口。 */
@@ -263,8 +275,14 @@ internal fun HabitPanel(s: HabitState, drafts: HabitDrafts, send: (HabitIntent) 
     var adding by remember(s.saved) { mutableStateOf(false) }
     LaunchedEffect(book) { if (book != null) drafts.reconcile(book) }
     if (book == null) Muted("仅本机 · 联网且服务支持后可邀请和查看积分")
-    if (s.problem.isNotEmpty()) Muted(s.problem)
-    if (s.problem.isNotEmpty() || book == null) {
+    if (s.problem.isNotEmpty()) {
+        Muted(s.problem)
+        if (book != null) LifeButton("已核对最新记录", "habit.reviewed", enabled = enabled) {
+            send(HabitIntent.Reviewed)
+        }
+    }
+    if (s.failure.isNotEmpty()) Muted(s.failure)
+    if (s.failure.isNotEmpty() || book == null) {
         LifeButton("刷新", "habit.retry", enabled = !s.busy) { send(HabitIntent.Refresh) }
     }
     if (adding) {

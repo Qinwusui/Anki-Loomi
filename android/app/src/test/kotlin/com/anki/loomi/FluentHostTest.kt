@@ -553,6 +553,63 @@ class FluentHostTest {
         ui.runOnIdle { assertEquals(LifeAction.CheckIn(HabitIntent.Change(invite, HabitAction.Join)), seen) }
     }
 
+    /** 丢失回执且对方已拒绝时，普通重试沿用原 ID，明确放弃后才允许新邀请。 */
+    @Test fun habitInviteAbandonAndRetry(): Unit {
+        val local = Habit("mine", "mine", HabitRule("晨读", "UTC"), "2026-12-20")
+        val book = HabitBook("pair", 1, emptyList(), 0, 0, 0, 0)
+        var state by mutableStateOf(HabitState(ready = true, local = listOf(local), book = book))
+        val actions = mutableListOf<LifeAction>()
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), habits = state), { actions.add(it) }, {}, {}, {}) }
+        node("life.all").performScrollTo().performClick()
+        node("life.open.Habit").performScrollTo().performClick()
+        node("habit.invite.mine").performScrollTo().performClick()
+        node("habit.points.mine").performScrollTo().performTextReplacement("6")
+        node("habit.send.mine").performScrollTo().performClick()
+        fun sent(): List<HabitIntent.Invite> = actions.filterIsInstance<LifeAction.CheckIn>()
+            .map { it.intent }.filterIsInstance<HabitIntent.Invite>()
+        ui.runOnIdle { state = state.copy(book = null) }
+        node("habit.send.mine").assertDoesNotExist()
+        ui.runOnIdle { state = state.copy(book = book.copy(revision = 3)) }
+        node("habit.points.mine").assertTextContains("6")
+        ui.runOnIdle { assertEquals(1, sent().size) }
+        node("habit.send.mine").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(sent().first(), sent().last()) }
+        node("habit.dismiss.mine").performScrollTo().performClick()
+        node("habit.invite.mine").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(2, sent().size) }
+        node("habit.send.mine").performScrollTo().performClick()
+        ui.runOnIdle { assertNotEquals(sent().first().id, sent().last().id) }
+    }
+
+    /** 恢复后仍能在周记录看出冻结连续的日期，恢复日不属于暂停区间。 */
+    @Test fun habitWeekShowsPastPartnerPause(): Unit {
+        val day = LocalDate.parse("2026-12-30")
+        val plan = Habit("id", "mine", HabitRule("读书", "UTC"), "2026-12-28", revision = 4,
+            pauses = listOf(HabitPause("other", "2026-12-29", "2026-12-30")))
+        val book = HabitBook("pair", 4, listOf(plan), 0, 0, 0, 0)
+        val s = HabitState(ready = true, book = book, now = day.atStartOfDay().toInstant(ZoneOffset.UTC))
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), habits = s), {}, {}, {}, {}) }
+        node("life.all").performScrollTo().performClick()
+        node("life.open.Habit").performScrollTo().performClick()
+        node("habit.details.id").performScrollTo().performClick()
+        node("habit.makeup.id.2026-12-29").assertTextContains("伴侣暂停", substring = true)
+        node("habit.makeup.id.2026-12-30").assertTextEquals("2026-12-30 · 打卡")
+    }
+
+    /** 冲突和网络错误并存时仍可由待处理进入，账本重读后手动核对。 */
+    @Test fun habitConflictInPendingAndPanel(): Unit {
+        var state by mutableStateOf(HabitState(ready = true, problem = "待核对", failure = "断线"))
+        var seen: LifeAction? = null
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), habits = state), { seen = it }, {}, {}, {}) }
+        node("life.pending").performScrollTo().performClick()
+        node("life.habit.issue").assertTextContains("待核对", substring = true).performScrollTo().performClick()
+        node("habit.reviewed").assertDoesNotExist()
+        node("habit.retry").assertExists()
+        ui.runOnIdle { state = state.copy(book = HabitBook("pair", 3, emptyList(), 0, 0, 0, 0), failure = "") }
+        node("habit.reviewed").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(LifeAction.CheckIn(HabitIntent.Reviewed), seen) }
+    }
+
     /** 旧版家务可记录，待处理接受操作只对应所见的邀请版本。 */
     @Test fun choreSheetAndPendingInvitation(): Unit {
         val plan = Chore("id", "mine", "洗碗", "UTC", 1, "2026-12-27")

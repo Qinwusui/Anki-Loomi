@@ -79,7 +79,7 @@ fun LifeHomeScreen(
     val choreInbox = chores.inbox(uid)
     val habitInbox = habits.inbox(uid)
     val habitDue = remember(habits, uid) { habits.due(uid) }
-    val pending = habitInbox.size + (if (habits.problem.isNotEmpty()) 1 else 0) +
+    val pending = habitInbox.size + (if (habits.issue.isNotEmpty()) 1 else 0) +
         choreInbox.size + (if (chores.problem.isNotEmpty()) 1 else 0) + tasks.inbox(uid).size + (if (tasks.problem.isNotEmpty()) 1 else 0) + devicePending + calendar.inbox.size + (if (calendar.failed) 1 else 0) + state.failedMessages + (if (next != null) 1 else 0) +
         (if (state.datesFailed || state.localFailed) 1 else 0)
     var panel by rememberSaveable(member.key) { mutableStateOf<Panel?>(null) }
@@ -192,8 +192,8 @@ fun LifeHomeScreen(
             if (chores.problem.isNotEmpty()) {
                 LifeButton("家务 · ${chores.problem}", "life.chore.issue") { panel = Panel.Chores }
             }
-            if (habits.problem.isNotEmpty()) {
-                LifeButton("打卡 · ${habits.problem}", "life.habit.issue") { panel = Panel.Habits }
+            if (habits.issue.isNotEmpty()) {
+                LifeButton("打卡 · ${habits.issue}", "life.habit.issue") { panel = Panel.Habits }
             }
             habitInbox.forEach { row ->
                 HabitOffer(row, habits.now, !habits.busy) { send(LifeAction.CheckIn(it)) }

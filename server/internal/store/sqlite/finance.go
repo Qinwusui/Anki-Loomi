@@ -169,6 +169,14 @@ func (s *scope) DeleteTransaction(ctx context.Context, tid string) error {
 	if !s.write {
 		return store.Forbidden
 	}
+	// A linked transfer must be explicitly unlinked before rolling back either balance.
+	var linked bool
+	if e := s.t.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM finance_jars WHERE couple=? AND transfer=?)", s.cid, tid).Scan(&linked); e != nil {
+		return e
+	}
+	if linked {
+		return store.Conflict
+	}
 	var aid, toID, txType, opID string
 	var amount int64
 	if e := s.t.QueryRowContext(ctx, "SELECT account_id,coalesce(to_account_id,''),tx_type,amount_cents,operator_id FROM finance_transactions WHERE couple_id=? AND id=?", s.cid, tid).Scan(&aid, &toID, &txType, &amount, &opID); e != nil {

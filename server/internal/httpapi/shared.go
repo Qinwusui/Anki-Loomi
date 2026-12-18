@@ -30,7 +30,7 @@ func (a *API) shared(v *gin.RouterGroup) {
 	v.POST("/chat/media/cancel", route(a.cancelAttachments))
 	v.GET("/media/sign/:id", route(a.sign))
 	v.GET("/media/download/:id", route(a.download))
-	for _, path := range []string{"chat/messages", "plaza/posts", "plaza/posts/:id/reactions", "plaza/albums", "plaza/albums/:id/photos", "plaza/guestbook", "finance/accounts", "finance/assets", "finance/transactions", "anniversaries", "ldr/daily", "ldr/capsules", "ldr/footprints", "ldr/wishes", "ldr/cowatch"} {
+	for _, path := range []string{"chat/messages", "plaza/posts", "plaza/posts/:id/reactions", "plaza/albums", "plaza/albums/:id/photos", "plaza/guestbook", "finance/accounts", "finance/assets", "finance/jars", "finance/transactions", "anniversaries", "ldr/daily", "ldr/capsules", "ldr/footprints", "ldr/wishes", "ldr/cowatch"} {
 		v.GET("/"+path, route(a.data))
 		v.POST("/"+path, route(a.data))
 	}
@@ -319,6 +319,20 @@ func (a *API) data(c *gin.Context) (any, error) {
 		op = func(ctx context.Context, g store.Group) (any, error) {
 			return gin.H{"deleted": true, "id": param}, g.Social.DeleteGuestbook(ctx, param)
 		}
+	case "finance/jars":
+		var input *store.JarPatch
+		if write {
+			input = new(store.JarPatch)
+			if err := decodeLimit(c, input, 2<<20); err != nil {
+				return nil, err
+			}
+		}
+		op = func(ctx context.Context, g store.Group) (any, error) {
+			result, changed, err := g.Finance.Jars(ctx, input)
+			fresh = changed
+			return result, err
+		}
+		event = "finance.event"
 	case "finance/assets":
 		var input *store.AssetChange
 		if write {
@@ -431,7 +445,7 @@ func (a *API) data(c *gin.Context) (any, error) {
 	if write && event != "" && fresh {
 		// Only invalidate the ledger. Investment details belong on the authorized read path.
 		payload := result
-		if path == "finance/assets" {
+		if path == "finance/assets" || path == "finance/jars" {
 			payload = nil
 		}
 		a.Hub.Publish(pair, uid, event, payload)

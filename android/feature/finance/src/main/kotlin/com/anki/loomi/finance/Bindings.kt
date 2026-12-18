@@ -8,6 +8,8 @@ import org.koin.core.module.dsl.viewModel
 /** 注册本模块的构造器及作用域。 */
 class FinanceBindings : KoinModuleProvider {
     override val bindings: Module = module {
+        single { JarRepository(LocalJarStore(get(), get())) }
+        viewModel { JarModel(get(), get(), Clock.systemDefaultZone()) }
         single { AssetRepository(LocalAssetStore(get(), get())) }
         viewModel { AssetModel(get(), get(), Clock.systemDefaultZone()) }
         single { CycleRepository(LocalCycleStore(get(), get())) { Clock.systemDefaultZone() } }

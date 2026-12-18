@@ -250,6 +250,7 @@ type Transaction struct {
 }
 
 type Finance interface {
+	Jars(context.Context, *JarPatch) (JarBook, bool, error)
 	Assets(context.Context, *AssetChange) (AssetBooks, bool, error)
 	Accounts(context.Context, *Account) (Rows, error)
 	UpdateAccount(context.Context, string, string) (Rows, error)

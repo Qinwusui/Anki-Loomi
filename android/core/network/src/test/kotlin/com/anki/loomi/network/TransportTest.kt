@@ -13,6 +13,30 @@ import kotlinx.serialization.json.*
 
 class TransportTest {
     /** 读取不能携带本机内容，提交只使用打开时的登录会话。 */
+    @Test fun jarRequestsRequireSameSession(): Unit = runTest {
+        val patch = JarPatch("pair", 0, listOf(JarItem("id", "me", JarKind.Open, name = "计划", amount = 1, currency = "CNY")))
+        var calls = 0
+        val engine = MockEngine { request ->
+            calls++
+            assertEquals("/api/v1/finance/jars", request.url.encodedPath)
+            if (request.method == HttpMethod.Post)
+                assertEquals(patch, codec.decodeFromString<JarPatch>(request.body.toByteArray().decodeToString()))
+            else assertTrue(request.body.toByteArray().isEmpty())
+            respondOk("""{"couple":"pair","history":["id"],"items":[{"id":"id","user":"me","kind":"Open","name":"计划","amount":1,"currency":"CNY"}]}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try {
+                api.jars("old", patch)
+                fail("跨会话提交")
+            } catch (e: RequestFailure) { assertEquals(401, e.status) }
+            assertEquals(patch.items, api.jars("s").items)
+            assertEquals(patch.items, api.jars("s", patch).items)
+        }
+        assertEquals(2, calls)
+    }
+
+    /** 读取不能携带本机内容，提交只使用打开时的登录会话。 */
     @Test fun assetRequestsRequireSameSession(): Unit = runTest {
         val patch = AssetChange("pair", "a", 0, listOf(AssetEntry("id", AssetAction.Classify, AccountKind.Bank)))
         var calls = 0

@@ -9,7 +9,7 @@ import java.time.format.DateTimeParseException
 import java.util.UUID
 
 /** 金额和数量严格校验精度，不接受指数、隐式舍入或超出协议的值。 */
-private fun exactNumber(input: String, places: Int): Long {
+internal fun exactNumber(input: String, places: Int): Long {
     require(input.matches(Regex("[0-9]{1,19}(\\.[0-9]{1,$places})?")))
     val scaled = input.toBigDecimal().movePointRight(places)
     require(scaled <= Long.MAX_VALUE.toBigDecimal())

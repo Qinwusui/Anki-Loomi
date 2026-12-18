@@ -9,6 +9,7 @@ import (
 )
 
 type scope struct {
+	db       *DB
 	t        *sql.Tx
 	uid, cid string
 	now      int64
@@ -188,7 +189,7 @@ func (d *DB) Within(ctx context.Context, uid string, write bool, fn func(store.G
 		if p.Status == "cooling_off" && write {
 			return store.Cooling
 		}
-		s := &scope{t, uid, p.ID, now, write}
+		s := &scope{d, t, uid, p.ID, now, write}
 		return fn(store.Group{Pair: p, Chat: s, Attachments: s, Social: s, Finance: s, Location: s})
 	})
 	if err != nil {

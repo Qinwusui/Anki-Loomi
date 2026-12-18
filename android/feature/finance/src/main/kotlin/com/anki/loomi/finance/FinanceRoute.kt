@@ -94,6 +94,7 @@ internal fun LedgerContent(
     s: State, targetTransactionId: String?, targetTransactionTick: Int, onTransactionTargetConsumed: () -> Unit,
     onQuoteToChat: (QuotedTransaction) -> Unit, send: (Intent) -> Unit,
     categories: Map<String, List<Pair<String, Long>>>? = null,
+    jars: @Composable (() -> Unit) -> Unit = { close -> JarRoute(s, close) },
     assets: @Composable (() -> Unit) -> Unit = { close -> AssetRoute(s, close) },
     recurring: @Composable (() -> Unit) -> Unit = { close -> CycleRoute(close) },
     reconcile: @Composable (() -> Unit, () -> Unit) -> Unit = { close, files -> ReconcileRoute(close, files) },
@@ -109,6 +110,7 @@ internal fun LedgerContent(
     // 关闭或切换配对时销毁分析会话，明细授权不进入保存状态。
     var tools by remember(member.key, member.writable) { mutableStateOf(false) }
     var cycles by remember(member.key, member.writable) { mutableStateOf(false) }
+    var showingJars by remember(member.key, member.writable) { mutableStateOf(false) }
     var showingAssets by remember(member.key, member.writable) { mutableStateOf(false) }
     var reconciling by remember(member.key, member.writable) { mutableStateOf(false) }
     var comparing by rememberSaveable(member.key, member.writable) { mutableStateOf(false) }
@@ -199,6 +201,7 @@ internal fun LedgerContent(
         cycles = false
         send(Intent.Refresh)
     }
+    if (showingJars && member.writable) jars { showingJars = false }
     if (showingAssets && member.writable) assets { showingAssets = false }
     if (comparing && member.writable) {
         BillRoute(s, member, reconciling = true) {
@@ -215,6 +218,7 @@ internal fun LedgerContent(
             Action("周期账单", "cycle.open") { tools = false; cycles = true }
             Action("预算", "budget.open") { tools = false; budgeting = true }
             Action("对账", "reconcile.open") { tools = false; reconciling = true }
+            Action("共同存钱罐", "jar.open") { tools = false; showingJars = true }
             Action("资产", "asset.open") { tools = false; showingAssets = true }
             if (life != null) {
                 Action("智能记账", "receipt.open") { tools = false; life.open("receipt") }

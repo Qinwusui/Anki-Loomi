@@ -6,6 +6,7 @@ import com.anki.loomi.model.Couple
 import com.anki.loomi.model.Membership
 import com.anki.loomi.model.Transaction
 import com.anki.loomi.model.codec
+import java.io.IOException
 import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
@@ -42,11 +43,14 @@ class BudgetModelTest {
     private val store = object : BudgetStore {
         override fun owns(key: String): Boolean = key == member.key
         var block: CompletableDeferred<Unit>? = null
+        var failMark = false
         val books = mutableMapOf(member.key to initial)
         override suspend fun read(key: String): String? = books[key]?.snapshot(key)?.payload
         override suspend fun write(row: Snapshot): Unit {
             block?.await()
-            books[row.owner] = codec.decodeFromString(row.payload)
+            val book = codec.decodeFromString<BudgetBook>(row.payload)
+            if (failMark && book.notified.isNotEmpty()) throw IOException()
+            books[row.owner] = book
         }
     }
     private lateinit var model: BudgetModel
@@ -67,6 +71,31 @@ class BudgetModelTest {
     private fun TestScope.refresh(state: State = ledger, owner: Membership = member) {
         model.accept(BudgetAction.Refresh(owner, state))
         runCurrent()
+    }
+
+    /** 业务快照已经保存，后续提醒标记写失败也不能回退金额或重新提示。 */
+    @Test fun failedReminderWritePreservesSavedUnlinkAndRetriesWithoutRepeating(): Unit = scenario {
+        store.books[member.key] = initial.copy(refunds = mapOf("r" to "e"))
+        val rows = ledger.copy(transactions = listOf(expense, refund))
+        refresh(rows)
+        assertEquals("70", model.state.value.card!!.lines.single().spent.toString())
+        store.failMark = true
+        model.accept(BudgetAction.Unlink("r"))
+        runCurrent()
+        assertTrue(store.books.getValue(member.key).refunds.isEmpty())
+        assertTrue(store.books.getValue(member.key).notified.isEmpty())
+        assertEquals("100", model.state.value.card!!.lines.single().spent.toString())
+        assertTrue(model.state.value.refunds.isEmpty())
+        assertFalse(model.state.value.busy)
+        assertTrue(model.state.value.error.isNotEmpty())
+        assertEquals(1, alerts.size)
+        refresh(rows)
+        assertEquals(1, alerts.size)
+        store.failMark = false
+        refresh(rows)
+        assertEquals(1, alerts.size)
+        assertTrue(model.state.value.error.isEmpty())
+        assertEquals(2, store.books.getValue(member.key).notified.size)
     }
 
     @Test fun replacingCacheDuringWriteKeepsSingleAlert(): Unit = scenario {

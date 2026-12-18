@@ -88,6 +88,8 @@ internal class BudgetModel(private val store: BudgetStore, private val worker: C
     private var generation = 0L
     private var source: BudgetAction.Refresh? = null
     private var visible: BudgetAction.Visible? = null
+    /** 本宿主已展示、尚未成功落盘的阈值，严禁带入另一账号或配对。 */
+    private var unmarked = emptySet<BudgetHit>()
 
     override fun accept(intent: BudgetAction): Unit {
         when (intent) {
@@ -103,6 +105,7 @@ internal class BudgetModel(private val store: BudgetStore, private val worker: C
             BudgetAction.Recheck -> Unit
             BudgetAction.Close -> {
                 generation++
+                unmarked = emptySet()
                 source = null
                 visible = null
                 reduce { BudgetState() }
@@ -112,6 +115,7 @@ internal class BudgetModel(private val store: BudgetStore, private val worker: C
                 if (!intent.member.writable || intent.member.pair.id.isBlank()) return accept(BudgetAction.Close)
                 if (state.value.key != intent.member.key) {
                     generation++
+                    unmarked = emptySet()
                     reduce { BudgetState(key = intent.member.key) }
                 }
                 // 空账本不能从行内容推断归属，来源不一致时等待当前配对自己的快照。
@@ -135,20 +139,8 @@ internal class BudgetModel(private val store: BudgetStore, private val worker: C
                 if (source !== input) return@withLock
                 val current = state.value
                 reduce { copy(busy = true, error = "") }
-                try {
-                    val (next, book, hits) = withContext(worker) { calculate(input, current, intent) }
-                    if (session != generation || source !== input) return@withLock
-                    val host = visible
-                    if (hits.isNotEmpty() && host?.key == next.key && store.owns(next.key)) {
-                        // 主线程同步提交给当前前台宿主，未交付就关页时下次仍能从流水重算。
-                        host.show(hits.joinToString("、", prefix = "预算提醒 · ") {
-                            "${it.scope.label} ${it.category.ifBlank { "总额" }} ${it.percent}%"
-                        })
-                        withContext(worker) {
-                            store.write(book.delivered(hits).snapshot(next.key))
-                        }
-                    } else if (intent == BudgetAction.Save) emit("预算已保存到本机")
-                    if (session == generation && source === input) reduce { next }
+                val result = try {
+                    withContext(worker) { calculate(input, current, intent) }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
@@ -161,9 +153,46 @@ internal class BudgetModel(private val store: BudgetStore, private val worker: C
                         }
                         copy(busy = false, error = message)
                     }
+                    return@withLock
+                }
+                if (session != generation || source !== input) return@withLock
+                // 业务写入已完成，后续展示或记录提醒失败也不能撤销已发布的金额和关联。
+                reduce { result.state.copy(busy = true) }
+                try {
+                    val shown = deliver(result)
+                    if (!shown && intent == BudgetAction.Save && session == generation) emit("预算已保存到本机")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    if (session == generation && source === input) reduce {
+                        copy(error = "预算已更新，提醒记录暂未保存，下次核对时自动重试")
+                    }
+                } finally {
+                    if (session == generation && source === input) reduce { copy(busy = false) }
                 }
             }
         }
+    }
+
+    /** 只展示本宿主还未提示的阈值。标记失败后重试写盘，使用下一次读取的最新业务快照。 */
+    private suspend fun deliver(result: BudgetResult): Boolean {
+        val (next, book, hits) = result
+        val host = visible ?: return false
+        if (next.cached || host.key != next.key || !store.owns(next.key)) return false
+        val fresh = hits - unmarked
+        if (fresh.isNotEmpty()) {
+            host.show(fresh.joinToString("、", prefix = "预算提醒 · ") {
+                "${it.scope.label} ${it.category.ifBlank { "总额" }} ${it.percent}%"
+            })
+            unmarked = unmarked + fresh
+        }
+        val pending = unmarked
+        if (pending.isNotEmpty()) {
+            val session = generation
+            withContext(worker) { store.write(book.delivered(pending).snapshot(next.key)) }
+            if (session == generation) unmarked = emptySet()
+        }
+        return fresh.isNotEmpty()
     }
 
     /** 先落盘再发布新状态，缓存不完整时不清除历史关联。 */

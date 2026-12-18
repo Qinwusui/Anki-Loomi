@@ -118,6 +118,9 @@ data class DraftInlineImage(
 
 @Immutable
 data class State(
+    val schedules: ScheduleView = ScheduleView(),
+    val scheduleBusy: Boolean = false,
+    val scheduleSaved: Int = 0,
     val items: List<ChatListItem> = emptyList(),
     val quote: BubbleItem? = null,
     val quoteQuestion: QuotedQuestion? = null,
@@ -180,6 +183,7 @@ data class State(
 )
 
 sealed interface Intent {
+    data class Schedule(val action: ScheduleAction) : Intent
     /** 接收日历选择，不触发实际发送。 */
     data class AttachCycle(val pending: PendingCycleCard) : Intent
     /** 只允许发送用户刚刚确认过的那张卡。 */
@@ -583,6 +587,7 @@ class ChatViewModel(
     private val transfers: MediaTransfers,
 ) : ScreenModel<State, Intent>(State()) {
     private val member = sync.member.value
+    private var scheduleSession: String? = null
     private val cache = File(context.cacheDir, "session-media/" + member.uid + "/" + member.pair.id)
     private val prefetching = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val thumbnailSlots = Semaphore(3)
@@ -650,7 +655,14 @@ class ChatViewModel(
         perform {
             combine(api.sessions, sync.member) { session, current ->
                 session?.takeIf { it.user.id == member.uid }?.sessionId to current
-            }.collect { (sessionId, current) -> bots.bind(sessionId, current) }
+            }.collect { (sessionId, current) ->
+                bots.bind(sessionId, current)
+                val active = sessionId?.takeIf { current.writable && current.key == member.key }
+                if (active != scheduleSession) {
+                    scheduleSession = active
+                    reduce { copy(schedules = ScheduleView(), scheduleBusy = false) }
+                }
+            }
         }
         perform { api.cardOnline.collect(cycles::connected) }
         perform {
@@ -1252,6 +1264,29 @@ class ChatViewModel(
             return
         }
         when (intent) {
+            is Intent.Schedule -> {
+                if (s.scheduleBusy) return
+                val sid = scheduleSession ?: return
+                reduce { copy(scheduleBusy = true) }
+                perform {
+                    try {
+                        val view = sync.scheduled.update(member.key, sid, intent.action)
+                        if (sid == scheduleSession) reduce {
+                            val done = intent.action is ScheduleAction.Create || intent.action is ScheduleAction.Move
+                            copy(schedules = view, scheduleSaved = scheduleSaved + if (done) 1 else 0)
+                        }
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (failure: Exception) {
+                        if (sid == scheduleSession) {
+                            reduce { copy(schedules = schedules.copy(warning = "操作未确认，请刷新计划后重试")) }
+                            emit("操作未确认，请刷新计划后重试")
+                        }
+                    } finally {
+                        if (sid == scheduleSession) reduce { copy(scheduleBusy = false) }
+                    }
+                }
+            }
             is Intent.Bot -> bots.event(intent.event)
             is Intent.AttachCycle -> {
                 if (s.preparingImages) emit("图片正在处理，请稍后重新选择卡片")

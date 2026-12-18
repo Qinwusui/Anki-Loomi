@@ -44,6 +44,10 @@ func (s *scope) send(ctx context.Context, m store.Message, attachments string) (
 	if !errors.Is(e, store.Missing) {
 		return nil, false, e
 	}
+	// 新消息需同时检查计划与取消记录。已提交的重试仍走上方幂等回执。
+	if e := s.checkReserved(ctx, m.ClientMsgID, true); e != nil {
+		return nil, false, e
+	}
 	switch m.MsgType {
 	case "text", "markdown":
 		if m.ContentMD == "" {

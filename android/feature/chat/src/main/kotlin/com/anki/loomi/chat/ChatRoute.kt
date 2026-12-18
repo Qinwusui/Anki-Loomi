@@ -1,6 +1,7 @@
 package com.anki.loomi.chat
 
 import com.anki.loomi.designsystem.LocalDecisions
+import com.anki.loomi.sync.ScheduleAction
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -213,6 +214,12 @@ fun ChatScreen(
 ): Unit {
     val member = LocalMember.current
     var sheet by rememberSaveable { mutableStateOf<Sheet?>(null) }
+    var scheduleOpen by remember(member.key) { mutableStateOf(false) }
+    if (scheduleOpen && member.writable) {
+        ChatSchedules(s.schedules, s.scheduleBusy, s.scheduleSaved, { send(Intent.Schedule(it)) }) {
+            if (!s.scheduleBusy) scheduleOpen = false
+        }
+    }
     var confirm by rememberSaveable { mutableStateOf(false) }
     var moreOpen by rememberSaveable { mutableStateOf(false) }
     var emojiOpen by rememberSaveable { mutableStateOf(false) }
@@ -440,6 +447,10 @@ fun ChatScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                    if (canAct) IconPill(Icons.Rounded.Schedule, "定时发送", "chat.scheduled") {
+                        scheduleOpen = true
+                        send(Intent.Schedule(ScheduleAction.Refresh))
                     }
                     if (canAct) IconPill(Icons.Rounded.Call, "通话", "dial") { sheet = Sheet.Dial }
                     Box {

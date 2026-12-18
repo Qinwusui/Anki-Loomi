@@ -1,0 +1,169 @@
+package com.anki.loomi.chat
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.anki.loomi.designsystem.*
+import com.anki.loomi.model.ScheduledChat
+import com.anki.loomi.model.now
+import com.anki.loomi.sync.ScheduleAction
+import com.anki.loomi.sync.ScheduleView
+import java.io.File
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
+import java.time.format.ResolverStyle
+
+/** 使用本地时间预览，落盘前转为绝对时刻，拒绝夏令时跳过的时段。 */
+private val scheduleFormat = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withResolverStyle(ResolverStyle.STRICT)
+
+internal fun parseSchedule(value: String, zone: ZoneId, at: Long): Long? = try {
+    val local = LocalDateTime.parse(value.trim(), scheduleFormat)
+    val offset = zone.rules.getValidOffsets(local).singleOrNull()
+    offset?.let { local.toEpochSecond(it) }?.takeIf { it > at }
+} catch (_: DateTimeParseException) {
+    null
+}
+
+private fun scheduleTime(value: Long): String = Instant.ofEpochSecond(value).atZone(ZoneId.systemDefault()).format(scheduleFormat)
+
+/** 对私密计划使用独立输入，关闭后释放尚未提交的录音，不复制或改写聊天草稿。 */
+@Composable
+internal fun ChatSchedules(
+    view: ScheduleView,
+    busy: Boolean,
+    saved: Int,
+    submit: (ScheduleAction) -> Unit,
+    close: () -> Unit,
+): Unit {
+    val context = LocalContext.current
+    var editing by remember(saved) { mutableStateOf<ScheduledChat?>(null) }
+    var text by remember(saved) { mutableStateOf("") }
+    var time by remember(saved) { mutableStateOf(scheduleTime(now() + 600)) }
+    var pick by remember(saved) { mutableStateOf<Uri?>(null) }
+    var voice by remember(saved) { mutableStateOf<File?>(null) }
+    var recording by remember(saved) { mutableStateOf<VoiceRecorderSession?>(null) }
+    var error by remember(saved) { mutableStateOf("") }
+    var preview by remember(saved) { mutableStateOf<ScheduledChat?>(null) }
+    // 切到后台立即停止录音，不把中断的片段当作已确认附件。
+    LifecycleResumeEffect(Unit) {
+        onPauseOrDispose {
+            recording?.finish(false)
+            recording = null
+        }
+    }
+    DisposableEffect(voice) {
+        val file = voice
+        onDispose { file?.delete() }
+    }
+    fun start(): Unit {
+        try {
+            recording = startVoiceSession(context)
+            error = ""
+        } catch (_: Exception) {
+            error = "录音不可用，可以选择文件或输入文字"
+        }
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) start() else error = "未允许录音，可以选择文件或输入文字"
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) pick = uri
+    }
+    FluentSheet("定时发送", close, Modifier.testTag("scheduled.sheet")) {
+        Text(if (view.supported) "保存后上传至服务端，仅自己可见，到时发给对方。"
+            else "仅本机排队，需保持登录。断网或省电模式可能延迟。")
+        Text("晚到超过 30 分钟会暂停，确认改期后再发。解除配对将取消计划。")
+        if (view.warning.isNotEmpty()) Text(view.warning)
+        val target = editing
+        if (target != null) {
+            Text("改期 · ${target.body}", maxLines = 3)
+            FluentButton("退出改期", ButtonStyle.Ghost, Modifier.testTag("scheduled.back")) { editing = null }
+        } else if (pick != null || voice != null) {
+            Text(if (voice != null) "已录制语音" else "已选择图片或文件 · ${pick?.lastPathSegment?.substringAfterLast('/')}")
+            FluentButton("移除附件", ButtonStyle.Ghost, Modifier.testTag("scheduled.remove"), enabled = !busy) {
+                voice = null
+                pick = null
+            }
+        } else {
+            if (recording == null) FluentInput("要发送的文字", text, Modifier.testTag("scheduled.text"), lines = 3) { if (!busy) text = it }
+            if (text.isBlank()) {
+                if (recording == null) FluentButton("图片或文件", ButtonStyle.Tonal,
+                    Modifier.testTag("scheduled.pick"), enabled = !busy) { picker.launch(arrayOf("*/*")) }
+                FluentButton(if (recording == null) "录制语音" else "完成录音", ButtonStyle.Tonal,
+                    Modifier.testTag("scheduled.record"), enabled = !busy) {
+                    val active = recording
+                    when {
+                        active != null -> {
+                            recording = null
+                            voice = active.finish(true)
+                            if (voice == null) error = "录音太短，请重录"
+                        }
+                        context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> start()
+                        else -> permission.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+            }
+        }
+        FluentInput("当地时间 · 年-月-日 时:分", time, Modifier.testTag("scheduled.time")) { if (!busy) time = it }
+        if (error.isNotBlank()) Text(error)
+        FluentButton(if (target == null) "保存计划" else "确认改期", ButtonStyle.Primary,
+            Modifier.fillMaxWidth().testTag("scheduled.save"),
+            enabled = !busy && recording == null && (target != null || text.isNotBlank() || pick != null || voice != null)) {
+            val due = parseSchedule(time, ZoneId.systemDefault(), now())
+            if (due == null) error = "请输入有效的未来时间，例如 ${scheduleTime(now() + 600)}"
+            else if (target != null) submit(ScheduleAction.Move(target, due))
+            else submit(ScheduleAction.Create(due, text, voice?.let(Uri::fromFile) ?: pick, voice != null, view.supported))
+        }
+        FluentButton(if (busy) "处理中…" else "刷新计划", ButtonStyle.Ghost,
+            Modifier.testTag("scheduled.refresh"), enabled = !busy) { submit(ScheduleAction.Refresh) }
+        for (row in view.rows) key(row.id) {
+            val scope = when {
+                row.delegating -> "移交待核对 · 本机已停发"
+                row.revision > 0 -> "已同步 · 服务端"
+                row.attempted -> "仅本机 · 待核对发送结果"
+                else -> "仅本机 · 可能延迟"
+            }
+            val late = if (now() - row.due > 1800) " · 已暂停，待确认" else ""
+            Heading(scheduleTime(row.due), Modifier.testTag("scheduled.item.${row.id}"))
+            Text(scope + late)
+            Text(row.body, maxLines = if (preview == row) Int.MAX_VALUE else 5)
+            if (!row.delegating) FluentButton(if (late.isEmpty()) "改期" else "确认新时间", ButtonStyle.Tonal,
+                Modifier.testTag("scheduled.move.${row.id}"), enabled = !busy && recording == null) {
+                editing = row
+                time = scheduleTime(maxOf(now() + 600, row.due))
+            }
+            if (row.revision == 0L && view.supported && !row.attempted && row.due > now()) {
+                if (preview == row) {
+                    Text("将此条内容及发送时间上传至服务端。确认后本机即停发，其他计划不变。")
+                    FluentButton("确认移交", ButtonStyle.Primary, Modifier.testTag("scheduled.confirm.${row.id}"),
+                        enabled = !busy) { submit(ScheduleAction.Delegate(row)) }
+                } else FluentButton(if (row.delegating) "重试移交" else "预览移交", ButtonStyle.Tonal,
+                    Modifier.testTag("scheduled.preview.${row.id}"), enabled = !busy) { preview = row }
+            }
+            FluentButton("取消发送", ButtonStyle.Danger, Modifier.testTag("scheduled.cancel.${row.id}"),
+                enabled = !busy) { submit(ScheduleAction.Cancel(row)) }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+/** 预览只含示例，不读取登录或持久化数据。 */
+@Preview
+@Composable
+private fun ChatSchedulesPreview(): Unit {
+    ChatSchedules(ScheduleView(listOf(ScheduledChat("demo", now() + 300, "text", "晚安"))), false, 0, {}, {})
+}

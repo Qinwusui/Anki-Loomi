@@ -314,6 +314,14 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun focus(value: EntryInput?): List<Entry> =
         if (value == null) call("focus/stop", "{}") else call("focus/start", codec.encodeToString(value))
     suspend fun history(after: Long): List<Message> = call("chat/messages?after_seq=$after")
+    /** 探测新接口只读本人计划，旧服务 404 时可在设备上排队。 */
+    suspend fun schedules(session: String, change: ScheduleChange? = null): ScheduledBook =
+        call("chat/scheduled", change?.let { codec.encodeToString(it) }, expectedSessionId = session)
+
+    /** 延时任务必须绑定创建本次请求的登录。新服务还会检查目标配对。 */
+    suspend fun scheduledSend(session: String, couple: String, value: Outgoing): Message =
+        call("chat/messages?couple_id=${couple.encodeURLParameter()}", codec.encodeToString(value), expectedSessionId = session)
+
     suspend fun send(value: Outgoing): Message = call("chat/messages", codec.encodeToString(value))
     suspend fun recall(id: String): Accepted = call("chat/messages/$id/recall", "{}")
     suspend fun read(seq: Long): ReadReceipt = call("chat/read", codec.encodeToString(ReadReceipt(seq)))
@@ -460,9 +468,12 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     }
 
     /** 使用可重新打开的流，避免把 64 MiB 文件整块读入内存。 */
-    suspend fun upload(file: File): Media = withContext(io) {
+    suspend fun upload(file: File): Media = uploadForSession(file, null)
+
+    /** 旧服务语音只能在到期、再次确认配对后上传。 */
+    suspend fun uploadForSession(file: File, session: String?): Media = withContext(io) {
         require(file.length() in 1..67108864L)
-        decode<Media>(authorized { token ->
+        decode<Media>(authorized(session) { token ->
             client.post("$base/api/v1/media/upload") {
                 bearerAuth(token)
                 timeout { requestTimeoutMillis = 180000 }

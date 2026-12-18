@@ -12,6 +12,27 @@ import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 只读探测与任务修改绑定登录会话，不将设备路径发送至服务端。 */
+    @Test fun scheduledProtocol(): Unit = runTest {
+        val patch = ScheduleChange("pair", "id", "create", due = 3600, kind = "text", body = "hello")
+        var calls = 0
+        val engine = MockEngine { request ->
+            calls++
+            assertEquals("/api/v1/chat/scheduled", request.url.encodedPath)
+            if (request.method == HttpMethod.Post)
+                assertEquals(patch, codec.decodeFromString<ScheduleChange>(request.body.toByteArray().decodeToString()))
+            else assertTrue(request.body.toByteArray().isEmpty())
+            respondOk("""{"couple":"pair","items":[{"id":"id","due":3600,"kind":"text","body":"hello","revision":1}]}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try { api.schedules("other", patch); fail() } catch (e: RequestFailure) { assertEquals(401, e.status) }
+            assertEquals(1L, api.schedules("s").items.single().revision)
+            assertEquals("id", api.schedules("s", patch).items.single().id)
+        }
+        assertEquals(2, calls)
+    }
+
     /** 仅一次请求携带两点，不附带本站身份。时间向上取整，服务失败不猜测。 */
     @Test fun routeIsAnonymousAndScoped(): Unit = runTest {
         var calls = 0

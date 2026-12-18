@@ -1,6 +1,10 @@
 package com.anki.loomi.database
 
 import android.content.Context
+import java.io.File
+import java.util.Base64
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import androidx.room.*
 import androidx.room.Transaction as Atomic
 import com.anki.loomi.model.Transaction
@@ -137,6 +141,34 @@ interface ArchiveDao {
     @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section=:section")
     suspend fun read(key: String, section: String): String?
 
+    /** 内容按行加密，单个附件以 192 KiB 分块，避免超出 CursorWindow。 */
+    @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section GLOB 'scheduled/*'")
+    suspend fun scheduledRows(key: String): List<String>
+
+    /** 正文和附件一起删除。 */
+    @Query("DELETE FROM Snapshot WHERE owner=:key AND (section='scheduled/' || :id OR section GLOB 'scheduled-part/' || :id || '/*')")
+    suspend fun deleteScheduled(key: String, id: String): Unit
+
+    /** 在 SQLCipher 事务中先写附件后写索引，中断时不会留下半份计划。 */
+    @Atomic
+    suspend fun saveScheduled(key: String, row: ScheduledChat, file: File?): Unit {
+        if (file != null) {
+            check(file.length() == row.prepared?.sizeBytes)
+            file.inputStream().buffered().use { input ->
+                val buffer = ByteArray(192 * 1024)
+                var index = 0
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    val chunk = Base64.getEncoder().encodeToString(buffer.copyOf(n))
+                    put(Snapshot(key, "scheduled-part/${row.id}/${index++}", chunk))
+                }
+            }
+        }
+        put(Snapshot(key, "scheduled/${row.id}", codec.encodeToString(row)))
+    }
+
     /** 只观察本人当前配对的通知草稿，供导入卡片展示待核对总数。 */
     @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section='bill-notices'")
     fun observePaymentInbox(key: String): Flow<String?>
@@ -167,7 +199,7 @@ interface ArchiveDao {
     suspend fun deleteFavoritePhoto(key: String, id: String): Unit
 
     /** 删除当前用户已解除配对的生活档案及分行保存的收藏图片。 */
-    @Query("DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep AND (section GLOB 'favorite-photo/*' OR section IN ('favorites','life-home','anniversaries','calendar','device-calendar','todos','chores','habits','travel'))")
+    @Query("DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep AND (section GLOB 'scheduled/*' OR section GLOB 'scheduled-part/*' OR section GLOB 'favorite-photo/*' OR section IN ('favorites','life-home','anniversaries','calendar','device-calendar','todos','chores','habits','travel'))")
     suspend fun clearOldLife(uid: String, keep: String): Unit
 
     /** posts 的最近一次同步结果。 */

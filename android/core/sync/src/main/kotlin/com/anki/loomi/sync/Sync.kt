@@ -68,6 +68,18 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     private val latestCity = MutableStateFlow<Presence?>(null)
     val widgetCity: StateFlow<Presence?> = latestCity.asStateFlow()
     private val gate = Mutex()
+    /** 定时任务不进入普通发件箱。 */
+    val scheduled: ScheduledQueue = ScheduledQueue(this, api, context, io)
+
+    /** 与 refresh 共用身份锁，防止解除配对清理后旧任务再次落盘。 */
+    internal suspend fun scheduleWrite(who: MediaSession, block: suspend (ArchiveDao) -> Unit): Unit =
+        gate.withLock {
+            val session = api.sessions.first()
+            check(current.value.writable && who.member.key == current.value.key &&
+                session?.sessionId == who.sessionId && session.user.id == who.member.uid)
+            block(archive())
+        }
+
     private val flushing = Mutex()
     private val historyLock = Mutex()
 
@@ -148,6 +160,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     /** 在应用进程作用域中启动。轮询弥补配对状态没有 WS 事件的问题。 */
     suspend fun run(): Unit = coroutineScope {
         launch { readings() }
+        launch { safely { scheduled.clearStaging() } }
         launch { safely { archive().clearPresence() } }
         launch {
             latestCity.collectLatest { status ->
@@ -859,6 +872,8 @@ fun requestFlush(context: Context) {
 fun schedule(context: Context) {
     requestFlush(context)
     val manager = WorkManager.getInstance(context)
+    manager.enqueueUniquePeriodicWork("loomi.scheduled", ExistingPeriodicWorkPolicy.KEEP,
+        PeriodicWorkRequestBuilder<ScheduledChatWorker>(15, TimeUnit.MINUTES).setConstraints(connected).build())
     manager.enqueueUniquePeriodicWork("loomi.report", ExistingPeriodicWorkPolicy.KEEP,
         PeriodicWorkRequestBuilder<PresenceWorker>(15, TimeUnit.MINUTES).setConstraints(connected).build())
     manager.enqueueUniquePeriodicWork("loomi.calendar.check", ExistingPeriodicWorkPolicy.KEEP,

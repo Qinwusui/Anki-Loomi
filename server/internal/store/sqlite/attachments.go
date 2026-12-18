@@ -70,6 +70,11 @@ func (s *scope) Stage(ctx context.Context, client string, index int, a store.Att
 	if blocked {
 		return a, store.Conflict
 	}
+	if !exists {
+		if e = s.checkReserved(ctx, client, false); e != nil {
+			return a, e
+		}
+	}
 	if exists {
 		if old.Name != a.Name || old.Kind != a.Kind || old.SizeBytes != a.SizeBytes || old.Mime != a.Mime || old.DurationMS != a.DurationMS {
 			return a, store.Conflict
@@ -146,6 +151,11 @@ func (s *scope) SendAttachments(ctx context.Context, m store.Message, ids []stri
 		parts[i] = a
 	}
 	switch m.MsgType {
+	case "voice":
+		if len(parts) != 1 || parts[0].Kind != store.File || parts[0].Mime != "audio/mp4" || parts[0].MediaID != m.MediaID {
+			return nil, false, store.Bad
+		}
+		parts[0].Kind = "voice"
 	case "image", "video", "file":
 		if len(parts) != 1 || m.MediaID != parts[0].MediaID || m.MsgType != string(parts[0].Kind) {
 			return nil, false, store.Bad
@@ -188,6 +198,9 @@ func (s *scope) CancelAttachments(ctx context.Context, client string) ([]string,
 	}
 	if !validClient(client) {
 		return nil, store.Bad
+	}
+	if e := s.checkReserved(ctx, client, false); e != nil {
+		return nil, e
 	}
 	var committed bool
 	e := s.t.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chat_parts WHERE couple_id=? AND sender_id=? AND client_msg_id=? AND message_id IS NOT NULL)`, s.cid, s.uid, client).Scan(&committed)

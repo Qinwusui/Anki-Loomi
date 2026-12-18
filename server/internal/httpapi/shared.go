@@ -26,6 +26,8 @@ func (a *API) shared(v *gin.RouterGroup) {
 			return nil, limited
 		}
 	}))
+	v.GET("/chat/scheduled", route(a.scheduled))
+	v.POST("/chat/scheduled", route(a.scheduled))
 	v.POST("/chat/media/send", route(a.sendAttachments))
 	v.POST("/chat/media/cancel", route(a.cancelAttachments))
 	v.GET("/media/sign/:id", route(a.sign))
@@ -184,6 +186,9 @@ func (a *API) data(c *gin.Context) (any, error) {
 			event = "chat.message"
 			op = func(ctx context.Context, g store.Group) (any, error) {
 				var row store.Row
+				if expected := c.Query("couple_id"); expected != "" && expected != g.Pair.ID {
+					return nil, store.Forbidden
+				}
 				row, fresh, e = g.Chat.Send(ctx, *m)
 				return row, e
 			}

@@ -61,7 +61,7 @@ func run(ctx context.Context) error {
 	workers, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan struct{})
-	errCh := make(chan error, 6)
+	errCh := make(chan error, 8)
 	var tasks sync.WaitGroup
 	// Card delivery must stay responsive while periodic reports or reviews wait for a provider.
 	start := func(interval time.Duration, task func(context.Context) error) {
@@ -89,6 +89,8 @@ func run(ctx context.Context) error {
 	}
 	start(time.Second, func(ctx context.Context) error { return db.FlushBotCards(ctx, hub.Publish) })
 	start(2*time.Second, func(ctx context.Context) error { return db.ReviewDecision(ctx, api.DecisionComment) })
+	start(5*time.Second, func(ctx context.Context) error { return db.FlushScheduled(ctx, hub.Publish) })
+	start(time.Minute, func(ctx context.Context) error { return db.ClearArchivedParts(ctx, api.RemoveArchivedPart) })
 	start(time.Minute, db.ReleaseDaily)
 	start(time.Minute, api.RunBotJobs)
 	go func() {

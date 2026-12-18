@@ -122,7 +122,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         }
     }
 
-    private var lastFinanceScope: Pair<String, String>? = null
+    private var lastArchiveScope: Pair<String, String>? = null
 
     suspend fun refresh(): Membership = gate.withLock {
         val session = api.sessions.first()
@@ -132,9 +132,10 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             saveWidgetMeta(next)
             // 只处理本次登录已完成的在线查询，404 由 Api.couple 映射为默认 Couple。
             val keep = next.financeRetention(confirmedAbsent = session?.user?.hasGender == true)
-            if (keep != null && lastFinanceScope != (next.uid to keep)) safely {
+            if (keep != null && lastArchiveScope != (next.uid to keep)) safely {
                 archive().clearOldFinance(next.uid, keep)
-                lastFinanceScope = next.uid to keep
+                archive().clearOldLife(next.uid, keep)
+                lastArchiveScope = next.uid to keep
             }
         }
         current.value
@@ -359,6 +360,20 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     suspend fun saveBillImports(key: String, rows: List<Snapshot>): Unit = gate.withLock {
         require(current.value.writable && current.value.acceptsFinance(key) && rows.all { it.owner == key })
         archive().saveBillImports(rows)
+    }
+
+    /** 生活偏好只写入当前可写配对的加密档案，与解绑共用同一把锁。 */
+    suspend fun saveLifeHome(key: String, payload: String): Unit = gate.withLock {
+        val active = current.value
+        require(active.writable && active.key == key && active.pair.id.isNotBlank())
+        archive().put(Snapshot(key, "life-home", payload))
+    }
+
+    /** 只读期可刷新纪念缓存，解绑后的迟到响应不得恢复已清理的数据。 */
+    suspend fun saveDates(key: String, entries: List<Entry>): Unit = gate.withLock {
+        val active = current.value
+        require(active.paired && active.key == key && active.pair.id.isNotBlank())
+        archive().saveAnniversaries(key, entries)
     }
 
     suspend fun archive(): ArchiveDao = storage.open().archive()

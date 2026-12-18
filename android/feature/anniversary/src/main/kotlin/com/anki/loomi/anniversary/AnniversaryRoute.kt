@@ -36,11 +36,11 @@ import androidx.core.app.NotificationManagerCompat
 
 /** 仅路由层依赖 ViewModel。 */
 @Composable
-fun AnniversaryRoute(): Unit {
+fun AnniversaryRoute(onBack: (() -> Unit)? = null): Unit {
     val vm = koinViewModel<AnniversaryViewModel>()
     val state by vm.state.collectAsStateWithLifecycle()
     Notices(vm.effects)
-    AnniversaryScreen(state, vm::accept)
+    AnniversaryScreen(state, onBack, vm::accept)
 }
 
 /** 与首页相同，起始日计作第一天。 */
@@ -57,7 +57,11 @@ internal fun reminderLabel(json: String): String {
 }
 
 @Composable
-fun AnniversaryScreen(s: State, send: (Intent) -> Unit): Unit {
+fun AnniversaryScreen(s: State, send: (Intent) -> Unit): Unit = AnniversaryScreen(s, null, send)
+
+/** 保留原展示入口，生活导航额外提供显式返回键。 */
+@Composable
+private fun AnniversaryScreen(s: State, onBack: (() -> Unit)?, send: (Intent) -> Unit): Unit {
     val member = LocalMember.current
     val start = member.pair.loveStartDate
     val context = LocalContext.current
@@ -74,7 +78,9 @@ fun AnniversaryScreen(s: State, send: (Intent) -> Unit): Unit {
     var editingLoveStart by rememberSaveable { mutableStateOf<String?>(null) }
     fun edit(value: State) = send(Intent.Edit(value))
     FluentPage("dates", top = {
-        FluentTopBar("纪念日", "公历与农历提醒") {
+        FluentTopBar("纪念日", "公历与农历提醒", leading = {
+            if (onBack != null) IconPill(Icons.Rounded.ArrowBack, "返回生活", "dates.back", onClick = onBack)
+        }) {
             IconPill(Icons.Rounded.Refresh, "刷新", "dates.refresh") { send(Intent.Refresh) }
             if (member.writable) FluentButton("新增", ButtonStyle.Primary, modifier = Modifier.testTag("dates.open"), icon = Icons.Rounded.Add) {
                 edit(s.copy(editingId = "", title = "", lunar = false, date = "", selected = offsets))

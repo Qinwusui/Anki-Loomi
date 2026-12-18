@@ -1,0 +1,201 @@
+package com.anki.loomi.anniversary
+
+import androidx.compose.runtime.Immutable
+import com.anki.loomi.model.*
+import com.anki.loomi.network.Api
+import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.anniversaryDays
+import com.anki.loomi.sync.loveDate
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import java.time.DateTimeException
+import java.time.LocalDate
+
+/** 持久化稳定名称，待开放项可以排序，但不占用首页位置。 */
+enum class LifeShortcut(val label: String, val available: Boolean = true) {
+    Calendar("日历"), Chat("聊天"), Decision("一起决定"), Finance("账本"),
+    Todo("待办", false), Shopping("购物", false), Chores("家务", false),
+    Habit("打卡", false), Travel("旅行", false), Collection("收藏", false)
+}
+
+/** 生活首页的宿主事件、刷新及偏好操作。 */
+sealed interface LifeAction {
+    data object Start : LifeAction
+    data object Stop : LifeAction
+    data object Refresh : LifeAction
+    data object Skip : LifeAction
+    data class Pin(val item: LifeShortcut) : LifeAction
+    data class Move(val item: LifeShortcut, val delta: Int) : LifeAction
+}
+
+/** 只存本机顺序与示例状态。新版本追加功能时保留原有相对顺序。 */
+@Immutable
+@Serializable
+data class LifePreferences(
+    val order: List<String> = LifeShortcut.entries.map { it.name },
+    val seen: Boolean = false,
+) {
+    val sorted: List<LifeShortcut> get() = LifeShortcut.entries.sortedBy {
+        order.indexOf(it.name).takeIf { index -> index >= 0 } ?: Int.MAX_VALUE
+    }
+
+    /** 过滤暂不可用的服务后再取前三项。 */
+    fun quick(decision: Boolean): List<LifeShortcut> =
+        sorted.filter { it.available && (decision || it != LifeShortcut.Decision) }.take(3)
+
+    /** 移动到首位即可固定，越界输入不改变顺序。 */
+    fun applyAction(action: LifeAction): LifePreferences = when (action) {
+        LifeAction.Skip -> copy(seen = true)
+        is LifeAction.Pin -> move(action.item, 0)
+        is LifeAction.Move -> move(action.item, sorted.indexOf(action.item) + action.delta)
+        LifeAction.Refresh, LifeAction.Start, LifeAction.Stop -> this
+    }
+
+    private fun move(item: LifeShortcut, position: Int): LifePreferences {
+        val items = sorted.toMutableList()
+        if (position !in items.indices) return this
+        items.remove(item)
+        items.add(position, item)
+        return copy(order = items.map { it.name }, seen = true)
+    }
+}
+
+/** 仅展示日期与标题，见面备注留在原页面。 */
+@Immutable
+data class AgendaDate(val date: LocalDate, val title: String)
+
+/** 见面日是单次约定，不能当作每年重复的纪念日。 */
+internal fun agenda(today: LocalDate, pair: Couple, entries: List<Entry>): List<AgendaDate> {
+    val dates = (listOfNotNull(loveDate(pair)) + entries).mapNotNull { entry ->
+        try {
+            anniversaryDays(entry, today)?.let { AgendaDate(today.plusDays(it), entry.title) }
+        } catch (_: DateTimeException) { null }
+        catch (_: IllegalArgumentException) { null }
+    }
+    val meeting = try {
+        LocalDate.parse(pair.nextMeetingDate).takeUnless { it < today }?.let { AgendaDate(it, "下次见面") }
+    } catch (_: DateTimeException) { null }
+    return (dates + listOfNotNull(meeting)).sortedBy { it.date }
+}
+
+/** 未读取偏好之前不显示示例，防止在每次进页时闪现。 */
+@Immutable
+data class LifeHomeState(
+    val preferences: LifePreferences? = null,
+    val today: LocalDate? = null,
+    val dates: List<AgendaDate> = emptyList(),
+    val failedMessages: Int = 0,
+    val datesFailed: Boolean = false,
+    val localFailed: Boolean = false,
+    val saving: Boolean = false,
+)
+
+/** 页面只读取当前配对数据。离开时取消请求和订阅，回来后重读纪念页修改。 */
+internal class LifeHomeModel(
+    private val api: Api,
+    private val sync: Sync,
+    private val io: CoroutineDispatcher,
+    private val day: () -> LocalDate = { LocalDate.now() },
+) : ScreenModel<LifeHomeState, LifeAction>(LifeHomeState()) {
+    private val owner = sync.member.value.key
+    private var active: Job? = null
+    private var refresh: Job? = null
+    private var rows = emptyList<Entry>()
+
+    override fun accept(intent: LifeAction): Unit {
+        when (intent) {
+            LifeAction.Stop -> {
+                active?.cancel()
+                refresh?.cancel()
+            }
+            LifeAction.Start, LifeAction.Refresh -> {
+                if (sync.member.value.key != owner) return
+                if (active?.isActive != true) observe()
+                load()
+            }
+            LifeAction.Skip, is LifeAction.Pin, is LifeAction.Move -> save(intent)
+        }
+    }
+
+    /** 日期跨日或双方约定改变时仅重算本地日期，聊天只观察发送失败数。 */
+    private fun observe(): Unit {
+        active = perform {
+            val timeline = sync.timeline()
+            this.launch {
+                timeline.failedCount(owner).collect { count -> reduce { copy(failedMessages = count) } }
+            }
+            var last = sync.member.value.pair
+            while (isActive) {
+                val pair = sync.member.value.pair
+                if (last != pair || day() != state.value.today) render()
+                last = pair
+                delay(60_000)
+            }
+        }
+    }
+
+    /** 先展示本机档案。断网时保留日期并在待处理中给出明确重试入口。 */
+    private fun load(): Unit {
+        if (refresh?.isActive == true) return
+        refresh = perform {
+            render()
+            try {
+                val archive = sync.archive()
+                if (state.value.preferences == null) {
+                    val saved = archive.read(owner, "life-home")
+                    val prefs = saved?.let { codec.decodeFromString<LifePreferences>(it) } ?: LifePreferences()
+                    reduce { copy(preferences = prefs) }
+                }
+                rows = archive.anniversaries(owner).orEmpty()
+                render()
+                reduce { copy(localFailed = false) }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                LoomiLogger.warn(e)
+                reduce { copy(localFailed = true) }
+            }
+            try {
+                val fresh = api.anniversaries()
+                sync.saveDates(owner, fresh)
+                rows = fresh
+                render()
+                reduce { copy(datesFailed = false) }
+            } catch (e: CancellationException) { throw e }
+            catch (_: RequestFailure) { reduce { copy(datesFailed = true) } }
+            catch (e: Exception) {
+                LoomiLogger.warn(e)
+                reduce { copy(datesFailed = true) }
+            }
+        }
+    }
+
+    /** 农历换算离开主线程，过期快照不得覆盖新数据。 */
+    private suspend fun render(): Unit {
+        val pair = sync.member.value.pair
+        val today = day()
+        val entries = rows
+        val list = withContext(io) { agenda(today, pair, entries) }
+        if (entries === rows && sync.member.value.key == owner) reduce { copy(today = today, dates = list) }
+    }
+
+    /** 保持排序与落盘一致，失败时原位置仍可重试。 */
+    private fun save(intent: LifeAction): Unit {
+        val prefs = state.value.preferences ?: return
+        if (state.value.saving || !sync.member.value.writable || sync.member.value.key != owner) return
+        val next = prefs.applyAction(intent)
+        if (prefs == next) return
+        reduce { copy(saving = true) }
+        perform {
+            try {
+                sync.saveLifeHome(owner, codec.encodeToString(next))
+                reduce { copy(preferences = next) }
+            } finally { reduce { copy(saving = false) } }
+        }
+    }
+}

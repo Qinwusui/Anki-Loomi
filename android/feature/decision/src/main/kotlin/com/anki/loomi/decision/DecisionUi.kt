@@ -63,6 +63,8 @@ fun DecisionHost(session: String, member: Membership, hidden: Boolean, content: 
                 send(Event.Show(Page.Topics))
             } },
             invitations = cards.keys,
+            pendingAction = current?.pendingAction(),
+            openDecision = { send(Event.Show(if (current == null || current.done) Page.Topics else Page.Current)) },
             invitation = { message ->
                 cards[message]?.let { round ->
                     DecisionStyle {
@@ -94,6 +96,10 @@ private fun DecisionStyle(content: @Composable () -> Unit) {
         LocalFluentPalette provides palette.copy(primary = accent),
     ) { GlassPillButtons(content) }
 }
+
+/** 已确认、等待另一方或已完成的轮次不打扰用户。 */
+internal fun DecisionRound.pendingAction(): String? =
+    if (done || confirmed || (mine != null && !other_submitted)) null else actionLabel()
 
 internal fun DecisionRound.actionLabel(): String = when {
     done -> "查看共同决定"

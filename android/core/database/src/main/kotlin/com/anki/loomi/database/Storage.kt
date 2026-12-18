@@ -33,6 +33,9 @@ interface TimelineDao {
     suspend fun next(key: String): Outbox?
     @Query("SELECT * FROM Outbox WHERE owner=:key ORDER BY queued, rowid")
     fun pending(key: String): Flow<List<Outbox>>
+    /** 生活页只读取计数，避免收集消息正文。 */
+    @Query("SELECT COUNT(*) FROM Outbox WHERE owner=:key AND failed=1")
+    fun failedCount(key: String): Flow<Int>
     @Query("UPDATE Outbox SET failed=:failed WHERE clientId=:id")
     suspend fun setFailed(id: String, failed: Boolean)
     @Query("DELETE FROM Outbox WHERE clientId=:id")
@@ -152,6 +155,10 @@ interface ArchiveDao {
     /** 仅清理本账号已解除的配对，不影响其他用户和其他档案。 */
     @Query("DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep AND (section GLOB 'bill-import/*' OR section IN ('accounts','transactions','bill-notices','budgets','recurring','assets','jars','places'))")
     suspend fun clearOldFinance(uid: String, keep: String): Unit
+
+    /** 仅删除当前用户已解除配对的生活偏好和纪念缓存。 */
+    @Query("DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep AND section IN ('life-home','anniversaries')")
+    suspend fun clearOldLife(uid: String, keep: String): Unit
 
     /** posts 的最近一次同步结果。 */
     suspend fun posts(key: String): List<Post>? =

@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.room.Room
 import com.anki.loomi.database.LoomiDatabase
 import com.anki.loomi.database.Storage
+import com.anki.loomi.database.Snapshot
+import com.anki.loomi.database.Outbox
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.ChatNotice
@@ -30,6 +32,41 @@ import org.robolectric.annotation.SQLiteMode
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class ReadingDatabaseTest {
+    /** 冷静期只读，换配对时清理本人的设置、纪念缓存，不影响其他账号。 */
+    @Test fun lifeHomeHonorsPairLockAndOnlyCountsOwnFailures(): Unit = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(app, LoomiDatabase::class.java).build()
+        try {
+            val api = mock(Api::class.java)
+            val storage = mock(Storage::class.java)
+            `when`(storage.open()).thenReturn(db)
+            `when`(api.sessions).thenReturn(flowOf(Session(User("me", gender = "female"), "sid", "", "", 0)))
+            val pair = Couple("pair", status = "active", partnerId = "other")
+            `when`(api.couple()).thenReturn(pair, pair.copy(status = "cooling_off"), pair.copy(id = "new"))
+            val sync = Sync(api, storage, app, StandardTestDispatcher(testScheduler))
+            val owner = sync.refresh().key
+            val dao = db.archive()
+            dao.put(Snapshot("other/pair", "life-home", "other"))
+            sync.saveLifeHome(owner, "mine")
+            sync.saveDates(owner, listOf(Entry("date")))
+            db.timeline().enqueue(Outbox("1", owner, "", failed = true))
+            db.timeline().enqueue(Outbox("2", owner, ""))
+            db.timeline().enqueue(Outbox("3", "other/pair", "", failed = true))
+            assertEquals(1, db.timeline().failedCount(owner).first())
+            sync.refresh()
+            try { sync.saveLifeHome(owner, "denied"); fail() } catch (_: IllegalArgumentException) { }
+            assertEquals("mine", dao.read(owner, "life-home"))
+            sync.refresh()
+            try { sync.saveLifeHome(owner, "late"); fail() } catch (_: IllegalArgumentException) { }
+            try { sync.saveDates(owner, emptyList()); fail() } catch (_: IllegalArgumentException) { }
+            assertNull(dao.read(owner, "life-home"))
+            assertNull(dao.anniversaries(owner))
+            assertEquals("other", dao.read("other/pair", "life-home"))
+        } finally {
+            db.close()
+        }
+    }
+
     /** 两页未读中仅末条在离线期间撤回，没有新消息也必须清除正文、未读和通知。 */
     @Test fun reconnectReconcilesCachedUnreadBeyondFirstPage() = runTest {
         val app = RuntimeEnvironment.getApplication()

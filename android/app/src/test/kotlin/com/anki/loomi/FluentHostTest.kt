@@ -15,14 +15,24 @@ import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import android.app.Application
+import android.content.Intent as ActivityIntent
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import androidx.compose.ui.platform.LocalInspectionMode
 import com.anki.loomi.anniversary.AnniversaryScreen
+import com.anki.loomi.anniversary.LifeHomeScreen
+import com.anki.loomi.anniversary.LifeHomeState
+import com.anki.loomi.anniversary.LifeAction
+import com.anki.loomi.anniversary.LifePreferences
+import com.anki.loomi.sync.DATE_TARGET
+import com.anki.loomi.sync.dateIntent
+import org.robolectric.RuntimeEnvironment
 import com.anki.loomi.anniversary.State as Dates
 import com.anki.loomi.auth.AuthScreen
 import com.anki.loomi.auth.State as Auth
@@ -154,15 +164,86 @@ class FluentHostTest {
         MyScreen(User("mine", gender = "male"), MyState(loading = false), LocalOpenSettings.current, null) {}
     }
 
+    /** 冷启动消费提醒一次，旧配对点击不改变当前页，已打开时可重新跳入。 */
+    @Test fun anniversaryJumpRespectsOwnerAndReturnsToLife() {
+        val app = RuntimeEnvironment.getApplication()
+        val intent = dateIntent(ActivityIntent(app, MainActivity::class.java), member.key)
+        var target by mutableStateOf(intent.getStringExtra(DATE_TARGET))
+        paired {
+            Dashboard(dateTarget = target, onDateHandled = { target = null }) { tab, back, _, _, links ->
+                when (tab) {
+                    Tab.Anniversary -> Action("返回", "dates.return", onClick = back)
+                    Tab.Life -> LifeHomeScreen(LifeHomeState(preferences = LifePreferences()), {}, links.openAnniversary, links.openChat, links.openFinance)
+                    Tab.Home, Tab.Chat, Tab.Settings, Tab.Me, Tab.Finance, Tab.Plaza -> FluentTopBar(tab.label, "")
+                }
+            }
+        }
+        node("dates.return").performClick()
+        node("nav.Life").assertIsSelected()
+        node("life.today").assertIsDisplayed()
+        ui.runOnIdle { assertNull(target); target = "other/pair" }
+        node("life.today").assertIsDisplayed()
+        ui.runOnIdle { assertNull(target); target = member.key }
+        node("dates.return").assertIsDisplayed()
+    }
+
+    /** 调整排序、跳过示例、进入日历与待处理走相同真实回调。 */
+    @Test fun lifeControlsAreActionable() {
+        var s by mutableStateOf(LifeHomeState(preferences = LifePreferences(), failedMessages = 2, datesFailed = true))
+        var chat = 0
+        var retried = false
+        paired {
+            LifeHomeScreen(s, { action ->
+                if (action == LifeAction.Refresh) retried = true
+                else s = s.copy(preferences = s.preferences!!.applyAction(action))
+            }, {}, { chat++ }, {})
+        }
+        node("life.skip").performScrollTo().performClick()
+        node("life.skip").assertDoesNotExist()
+        node("life.all").performClick()
+        node("life.up.Chat").performClick()
+        ui.runOnIdle { assertEquals("Chat", s.preferences!!.order.first()) }
+        node("life.open.Shopping").assertDoesNotExist()
+        node("sheet.close").performClick()
+        node("life.quick.Calendar").performClick()
+        node("life.calendar").assertIsDisplayed()
+        node("sheet.close").performClick()
+        node("life.pending").performClick()
+        node("life.retry").performClick()
+        ui.runOnIdle { assertTrue(retried) }
+        node("life.pending").performClick()
+        node("life.failed").performClick()
+        ui.runOnIdle { assertEquals(1, chat) }
+    }
+
+    /** 大字下可见的邀请从待处理直接返回原生「一起决定」流程。 */
+    @Test fun lifePendingDecisionRemainsReachableWithLargeText(): Unit {
+        var opened = 0
+        val decision = DecisionSlots({}, {}, {}, {}, emptySet(), "调整选择") { opened++ }
+        paired {
+            val scale = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(scale, 1.8f), LocalDecisions provides decision) {
+                LifeHomeScreen(LifeHomeState(preferences = LifePreferences()), {}, {}, {}, {})
+            }
+        }
+        node("nav.Anniversary").assertIsDisplayed()
+        node("life.pending").performScrollTo().performClick()
+        node("life.invite").performClick()
+        ui.runOnIdle { assertEquals(1, opened) }
+        node("life.all").performScrollTo().performClick()
+        node("life.up.Chat").assertIsDisplayed().assertIsEnabled()
+    }
+
     @Test fun settingsReturnsToSelectedTabAndFormsStartClosed() {
         paired {
-            Dashboard { tab, back, _, _, _ ->
+            Dashboard { tab, back, _, _, links ->
                 when (tab) {
                     Tab.Home -> FluentTopBar("此刻", "异地空间站")
                     Tab.Me -> personalPage()
                     Tab.Chat -> ChatScreen(Chat(), "", false, {}, back) {}
                     Tab.Plaza -> PlazaScreen(Plaza()) {}
                     Tab.Finance -> FinanceScreen(Finance()) {}
+                    Tab.Life -> LifeHomeScreen(LifeHomeState(preferences = LifePreferences()), {}, links.openAnniversary, links.openChat, links.openFinance)
                     Tab.Anniversary -> AnniversaryScreen(Dates()) {}
                     Tab.Settings -> SettingsScreen(Settings(), back) {}
                 }
@@ -181,6 +262,7 @@ class FluentHostTest {
         node("privacy").assertIsDisplayed()
         node("settings.back").performClick()
         node("nav.Me").assertIsSelected()
+        node("nav.Life").performClick()
         node("nav.Anniversary").performClick()
         node("dates.open").performClick()
         node("date.title").assertIsDisplayed()
@@ -199,7 +281,7 @@ class FluentHostTest {
                         Tab.Me -> personalPage()
                         Tab.Chat -> ChatScreen(chat, "", false, {}, back) {}
                         Tab.Plaza -> PlazaScreen(Plaza()) {}
-                        Tab.Settings, Tab.Finance, Tab.Anniversary -> FluentTopBar(tab.label, "")
+                        Tab.Settings, Tab.Finance, Tab.Life, Tab.Anniversary -> FluentTopBar(tab.label, "")
                     }
                 }
             }
@@ -597,13 +679,18 @@ class FluentHostTest {
             Account(id = "b", name = "旅行", currency = "CNY", poolType = "shared", balanceCents = 850000)
         ))
         paired {
-            Dashboard { tab, back, _, _, _ ->
+            Dashboard { tab, back, _, _, links ->
                 if (tab == Tab.Settings) SettingsScreen(Settings(), back) {}
                 else if (tab == Tab.Me) personalPage()
+                else if (tab == Tab.Life) LifeHomeScreen(LifeHomeState(preferences = LifePreferences()), {}, links.openAnniversary, links.openChat, links.openFinance)
                 else if (tab == Tab.Finance) FinanceScreen(data) {} else FluentTopBar("此刻", "异地空间站")
             }
         }
         node("nav.rail").assertIsDisplayed().assertWidthIsEqualTo(80.dp)
+        node("nav.Life").performClick()
+        node("life.master").assertIsDisplayed()
+        node("life.detail").assertIsDisplayed()
+        node("nav.Anniversary").assertIsDisplayed()
         node("nav.Finance").performClick()
         node("nav.capsule").assertDoesNotExist()
         node("finance.master").assertIsDisplayed()

@@ -71,6 +71,8 @@ import com.anki.loomi.chat.LocalStartCompanion
 import com.anki.loomi.plaza.PlazaRoute
 import com.anki.loomi.finance.FinanceRoute
 import com.anki.loomi.anniversary.AnniversaryRoute
+import com.anki.loomi.anniversary.LifeHomeRoute
+import com.anki.loomi.sync.DATE_TARGET
 import com.anki.loomi.settings.SettingsRoute
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.Sync
@@ -91,6 +93,7 @@ class MainActivity : ComponentActivity() {
     private val calls: Calls by inject()
 
     private val chatAlerts: ChatAlerts by inject()
+    private var dateTarget by mutableStateOf<String?>(null)
     private var chatTarget by mutableStateOf<String?>(null)
     private var noticeSeq by mutableLongStateOf(0L)
     private var noticeOwner by mutableStateOf<String?>(null)
@@ -98,7 +101,15 @@ class MainActivity : ComponentActivity() {
     /** 已运行的页面直接接收点击，新建页面则等配对恢复后再消费目标。 */
     override fun onNewIntent(intent: Intent): Unit {
         super.onNewIntent(intent)
+        intent.getStringExtra(DATE_TARGET)?.let {
+            chatTarget = null
+            noticeSeq = 0L
+            noticeOwner = null
+            dateTarget = it
+            return
+        }
         intent.getStringExtra(CHAT_TARGET)?.let {
+            dateTarget = null
             noticeOwner = it
             noticeSeq = intent.getLongExtra(CHAT_SEQ, 0L)
             chatTarget = it
@@ -107,6 +118,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle): Unit {
         super.onSaveInstanceState(outState)
+        outState.putString(DATE_TARGET, dateTarget)
         outState.putString(CHAT_TARGET, chatTarget)
         outState.putLong(CHAT_SEQ, noticeSeq)
         outState.putString("noticeOwner", noticeOwner)
@@ -114,6 +126,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        dateTarget = if (savedInstanceState == null) intent.getStringExtra(DATE_TARGET)
+            else savedInstanceState.getString(DATE_TARGET)
         chatTarget = if (savedInstanceState == null) intent.getStringExtra(CHAT_TARGET)
             else savedInstanceState.getString(CHAT_TARGET)
         noticeSeq = savedInstanceState?.getLong(CHAT_SEQ) ?: intent.getLongExtra(CHAT_SEQ, 0L)
@@ -278,6 +292,8 @@ class MainActivity : ComponentActivity() {
                                             member.writable && !(call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle)
                                         },
                                         onInChatChanged = chatAlerts::chatVisible,
+                                        dateTarget = dateTarget,
+                                        onDateHandled = { dateTarget = null },
                                         notificationTarget = chatTarget,
                                         onNotificationHandled = { chatTarget = null },
                                     ) { tab, back, dial, consumed, links ->
@@ -329,7 +345,8 @@ class MainActivity : ComponentActivity() {
                                                 references?.quoteOrLegacy("transaction", tx.id, legacy) ?: legacy()
                                             },
                                         )
-                                        Tab.Anniversary -> AnniversaryRoute()
+                                        Tab.Life -> LifeHomeRoute(links.openAnniversary, links.openChat, links.openFinance)
+                                        Tab.Anniversary -> AnniversaryRoute(back)
                                         Tab.Me -> {
                                             // 一起看可以最小化，投屏发起方不能把私人日历和编辑弹窗投给对方。
                                             if (call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle) {
@@ -414,15 +431,16 @@ private fun Connecting(logout: suspend () -> Unit) {
 internal enum class Tab(val label: String, val icon: ImageVector) {
     Home("此刻", Icons.Rounded.Home), Chat("聊天", Icons.Rounded.ChatBubble),
     Plaza("广场", Icons.Rounded.AutoAwesome), Finance("账本", Icons.Rounded.AccountBalanceWallet),
-    Anniversary("纪念", Icons.Rounded.Favorite), Me("我的", Icons.Rounded.Person),
+    Life("生活", Icons.Rounded.CalendarMonth), Anniversary("纪念", Icons.Rounded.Favorite), Me("我的", Icons.Rounded.Person),
     Settings("设置", Icons.Rounded.Settings)
 }
 
 /** 手机底栏与平板侧栏共用五项，聊天和设置仍为独立页面。 */
-internal val mainTabs = listOf(Tab.Home, Tab.Plaza, Tab.Finance, Tab.Anniversary, Tab.Me)
+internal val mainTabs = listOf(Tab.Home, Tab.Plaza, Tab.Finance, Tab.Life, Tab.Me)
 
 internal fun destinations(active: Tab, settings: Boolean): List<Tab> = buildList {
     add(Tab.Home)
+    if (active == Tab.Anniversary) add(Tab.Life)
     if (active != Tab.Home) add(active)
     if (settings) add(Tab.Settings)
 }
@@ -430,6 +448,8 @@ internal fun destinations(active: Tab, settings: Boolean): List<Tab> = buildList
 /** [openChat] 直接进入聊天，各引用入口另行传递引用内容和回跳位置。 */
 internal data class CrossTabLinks(
     val openChat: () -> Unit,
+    val openAnniversary: () -> Unit,
+    val openFinance: () -> Unit,
     val pendingCycle: PendingCycleCard? = null,
     val consumeCycle: () -> Unit,
     val openCycle: (PendingCycleCard) -> Unit,
@@ -465,6 +485,8 @@ internal fun Dashboard(
     notificationTarget: String? = null,
     onNotificationHandled: () -> Unit = {},
     lifeSession: String? = null,
+    dateTarget: String? = null,
+    onDateHandled: () -> Unit = {},
     content: @Composable (Tab, () -> Unit, Boolean, () -> Unit, CrossTabLinks) -> Unit,
 ) {
     val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
@@ -494,6 +516,7 @@ internal fun Dashboard(
         }
     }
     val stack = destinations(current, settings)
+    val activeTab = if (current == Tab.Anniversary) Tab.Life else current
     val floating = !tablet && !settings && current != Tab.Chat && !WindowInsets.isImeVisible
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -522,8 +545,16 @@ internal fun Dashboard(
             onNotificationHandled()
         }
     }
+    // 外部入口只能选中已配对的同一账号。失效请求也要消费，切号后不能重放。
+    LaunchedEffect(dateTarget) {
+        if (dateTarget != null) {
+            if (dateTarget == owner && dateTarget.isNotBlank()) select(Tab.Anniversary)
+            onDateHandled()
+        }
+    }
     fun back() {
         if (settings) select(current)
+        else if (current == Tab.Anniversary) select(Tab.Life)
         else if (current == Tab.Chat) select(previousTab)
         else select(Tab.Home)
     }
@@ -562,6 +593,8 @@ internal fun Dashboard(
     }
     val links = CrossTabLinks(
         openChat = { select(Tab.Chat) },
+        openAnniversary = { select(Tab.Anniversary) },
+        openFinance = { select(Tab.Finance) },
         pendingCycle = pendingCycle,
         consumeCycle = { pendingCycle = null },
         openCycle = { card ->
@@ -599,7 +632,7 @@ internal fun Dashboard(
     }) {
     CompositionLocalProvider(LocalTablet provides tablet, LocalOpenSettings provides { select(Tab.Settings) }) {
         Row(Modifier.fillMaxSize()) {
-            if (tablet) TabletRail(stack.last(), ::select) { select(Tab.Chat); dial = true }
+            if (tablet) TabletRail(if (settings) Tab.Settings else activeTab, ::select) { select(Tab.Chat); dial = true }
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 NavDisplay(backStack = stack, onBack = { back() },
                     // 普通切页不交叉淡化，预测返回只移动上层，不改变其透明度。
@@ -633,7 +666,7 @@ internal fun Dashboard(
                     .fillMaxWidth().height(61.dp).testTag("nav.capsule"), pill = true) {
                     Row(Modifier.fillMaxSize().padding(6.dp)) {
                         mainTabs.forEach { tab ->
-                            Destination(tab, tab == current, Modifier.weight(1f).fillMaxHeight()) { select(tab) }
+                            Destination(tab, tab == activeTab, Modifier.weight(1f).fillMaxHeight()) { select(tab) }
                         }
                     }
                 }

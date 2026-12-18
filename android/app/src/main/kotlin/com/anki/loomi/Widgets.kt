@@ -1,6 +1,9 @@
 package com.anki.loomi
 
 import android.content.Context
+import android.content.Intent
+import androidx.glance.appwidget.action.actionStartActivity
+import com.anki.loomi.sync.dateIntent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -22,12 +25,15 @@ class IslandWidget(private val wide: Boolean) : GlanceAppWidget(), KoinComponent
     private val sync: Sync by inject()
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val sp = context.getSharedPreferences("loomi_widget", Context.MODE_PRIVATE)
-        val pair = sync.member.value.pair
+        val member = sync.member.value
+        val pair = member.pair
+        // 进程冷启动时配对可能尚未恢复，旧组件点击也必须绑定原配对。
+        val owner = if (member.paired) member.key else sp.getString("owner", "").orEmpty()
         val loveStart = pair.loveStartDate.ifBlank { sp.getString("love_start_date", "").orEmpty() }
         val nextMeet = pair.nextMeetingDate.ifBlank { sp.getString("next_meeting_date", "").orEmpty() }
         val meetNote = pair.nextMeetingNote.ifBlank { sp.getString("next_meeting_note", "").orEmpty() }
         val partnerName = pair.partnerNickname.ifBlank { sp.getString("partner_name", "伴侣").orEmpty() }
-        val status = sync.widgetCity.value?.takeIf { sync.member.value.writable && it.coupleId == pair.id }
+        val status = sync.widgetCity.value?.takeIf { member.writable && it.coupleId == pair.id }
         val partnerCity = status?.city.orEmpty()
         val partnerWeather = status?.weatherSummary.orEmpty()
         val partnerTemp = status?.tempC ?: 0.0
@@ -53,6 +59,9 @@ class IslandWidget(private val wide: Boolean) : GlanceAppWidget(), KoinComponent
                     Spacer(GlanceModifier.height(4.dp))
                     Text(
                         days?.let { "相恋 $it 天" } ?: "打开小岛",
+                        modifier = if (days == null || owner.isBlank()) GlanceModifier else GlanceModifier.clickable(
+                            actionStartActivity(dateIntent(Intent(context, MainActivity::class.java), owner))
+                        ),
                         style = TextStyle(color = ColorProvider(Color(0xFF1B1E24)), fontSize = 22.sp, fontWeight = FontWeight.Bold),
                     )
                     Spacer(GlanceModifier.height(4.dp))

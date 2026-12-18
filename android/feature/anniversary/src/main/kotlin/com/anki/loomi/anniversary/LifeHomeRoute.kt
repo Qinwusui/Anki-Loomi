@@ -1,0 +1,203 @@
+package com.anki.loomi.anniversary
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.anki.loomi.designsystem.*
+import java.time.LocalDate
+import org.koin.compose.viewmodel.koinViewModel
+
+/** 路由持有模型，导航由宿主完成，避免直接依赖聊天和账本模块。 */
+@Composable
+fun LifeHomeRoute(anniversary: () -> Unit, chat: () -> Unit, finance: () -> Unit): Unit {
+    val vm = koinViewModel<LifeHomeModel>()
+    val state by vm.state.collectAsStateWithLifecycle()
+    LifecycleResumeEffect(vm) {
+        vm.accept(LifeAction.Start)
+        onPauseOrDispose { vm.accept(LifeAction.Stop) }
+    }
+    Notices(vm.effects)
+    LifeHomeScreen(state, vm::accept, anniversary, chat, finance)
+}
+
+private enum class Panel { Calendar, All, Pending }
+
+/** 首页保留常驻纪念和待处理，手机单栏、平板双栏复用同一内容。 */
+@Composable
+fun LifeHomeScreen(
+    state: LifeHomeState,
+    send: (LifeAction) -> Unit,
+    anniversary: () -> Unit,
+    chat: () -> Unit,
+    finance: () -> Unit,
+): Unit {
+    val member = LocalMember.current
+    val decisions = LocalDecisions.current
+    val prefs = state.preferences
+    val enabled = member.writable && !state.saving
+    val decision = decisions?.openDecision
+    val next = decisions?.pendingAction
+    val quick = remember(prefs, decision != null) { prefs?.quick(decision != null).orEmpty() }
+    val pending = state.failedMessages + (if (next != null) 1 else 0) +
+        (if (state.datesFailed || state.localFailed) 1 else 0)
+    var panel by rememberSaveable(member.key) { mutableStateOf<Panel?>(null) }
+    fun close() { panel = null }
+    fun open(item: LifeShortcut) {
+        close()
+        when (item) {
+            LifeShortcut.Calendar -> panel = Panel.Calendar
+            LifeShortcut.Chat -> chat()
+            LifeShortcut.Decision -> decision?.invoke()
+            LifeShortcut.Finance -> finance()
+            LifeShortcut.Todo, LifeShortcut.Shopping, LifeShortcut.Chores,
+            LifeShortcut.Habit, LifeShortcut.Travel, LifeShortcut.Collection -> Unit
+        }
+    }
+    FluentPage("life", top = {
+        FluentTopBar("生活", state.today?.let { "${it.monthValue}月${it.dayOfMonth}日" }.orEmpty()) {
+            FluentButton("纪念", ButtonStyle.Love, Modifier.heightIn(min = 48.dp).testTag("nav.Anniversary"),
+                icon = Icons.Rounded.Favorite, onClick = anniversary)
+        }
+    }, master = {
+        item {
+            HeroGlassCard("life.today") {
+                val today = state.today
+                val current = remember(state.dates, today) { state.dates.takeWhile { it.date == today } }
+                val soon = remember(state.dates, today) { state.dates.drop(current.size) }
+                Heading("今天")
+                if (current.isEmpty()) Muted(if (today == null) "正在读取安排…" else "暂无安排")
+                current.take(2).forEach { Text(it.title) }
+                if (soon.isNotEmpty()) {
+                    Heading("近期")
+                    soon.take(2).forEach { DateLine(it) }
+                }
+                if (state.datesFailed) Muted("纪念日未能刷新，当前仅显示本机记录")
+                if (current.size > 2 || soon.size > 2) {
+                    LifeButton("查看全部日期", "life.more") { panel = Panel.Calendar }
+                }
+            }
+        }
+        item {
+            LifeButton(if (pending == 0) "待处理 · 暂无" else "待处理 · $pending", "life.pending",
+                Modifier.fillMaxWidth()) { panel = Panel.Pending }
+        }
+    }, detail = {
+        item {
+            GlassCard("", "life.shortcuts") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Heading("常用", Modifier.weight(1f))
+                    LifeButton("全部", "life.all") { panel = Panel.All }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    quick.forEach { item -> LifeButton(item.label, "life.quick.$item") { open(item) } }
+                }
+                if (state.localFailed) {
+                    LifeButton("重新读取本机记录", "life.local.retry") { send(LifeAction.Refresh) }
+                }
+            }
+        }
+        if (prefs?.seen == false && member.writable) item {
+            GlassCard("试一试", "life.example") {
+                Muted("在「全部」里把聊天置顶，下次打开生活就能直接进入聊天。排序仅存本机。")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LifeButton("置顶聊天", "life.try", enabled = enabled) { send(LifeAction.Pin(LifeShortcut.Chat)) }
+                    LifeButton("跳过", "life.skip", enabled = enabled) { send(LifeAction.Skip) }
+                }
+            }
+        }
+    })
+    when (panel) {
+        Panel.Calendar -> FluentSheet("日历", ::close, Modifier.testTag("life.calendar"), sheetGesturesEnabled = false) {
+            Muted("纪念日与下次见面")
+            if (state.dates.isEmpty()) Muted("暂无安排")
+            if (state.datesFailed) Muted("仅显示本机记录，可在待处理中重试")
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(state.dates) { DateLine(it) }
+            }
+        }
+        Panel.Pending -> FluentSheet("待处理", ::close, Modifier.testTag("life.inbox")) {
+            if (pending == 0) Muted("暂时没有需要你处理的事项")
+            if (next != null && decision != null) {
+                LifeButton("一起决定 · $next", "life.invite") { close(); decision() }
+            }
+            if (state.failedMessages > 0) {
+                LifeButton("聊天 · ${state.failedMessages} 条发送失败，去重试", "life.failed") { close(); chat() }
+            }
+            if (state.datesFailed || state.localFailed) {
+                val label = if (state.localFailed) "本机记录读取失败" else "纪念日刷新失败"
+                LifeButton("$label · 重试", "life.retry") { close(); send(LifeAction.Refresh) }
+            }
+        }
+        Panel.All -> FluentSheet("全部", ::close, Modifier.testTag("life.order")) {
+            Muted("可用功能的前三项显示在首页。顺序仅存本机。")
+            val sorted = remember(prefs) { (prefs ?: LifePreferences()).sorted }
+            sorted.forEachIndexed { index, item ->
+                key(item) {
+                    val available = item.available && (item != LifeShortcut.Decision || decision != null)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            if (available) LifeButton(item.label, "life.open.$item") { open(item) }
+                            else {
+                                Text(item.label)
+                                Muted(if (item.available) "暂不可用" else "尚未开放")
+                            }
+                            if (item in quick) Muted("已固定")
+                        }
+                        if (member.writable && prefs != null) {
+                            if (available && item !in quick) {
+                                LifeButton("置顶", "life.pin.$item", enabled = enabled, subject = item.label) {
+                                    send(LifeAction.Pin(item))
+                                }
+                            }
+                            LifeButton("上移", "life.up.$item", enabled = enabled && index > 0, subject = item.label) {
+                                send(LifeAction.Move(item, -1))
+                            }
+                            LifeButton("下移", "life.down.$item", enabled = enabled && index < sorted.lastIndex, subject = item.label) {
+                                send(LifeAction.Move(item, 1))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        null -> Unit
+    }
+}
+
+/** 统一最小触控高度，重复排序操作带上对应功能的读屏名称。 */
+@Composable
+private fun LifeButton(label: String, tag: String, modifier: Modifier = Modifier, enabled: Boolean = true,
+    subject: String? = null, click: () -> Unit): Unit {
+    FluentButton(label, ButtonStyle.Tonal, modifier.heightIn(min = 48.dp).testTag(tag).semantics {
+        if (subject != null) contentDescription = "$label$subject"
+    }, enabled = enabled, onClick = click)
+}
+
+/** 跨年时保留完整年份，避免闰日显示成下一年。 */
+@Composable
+private fun DateLine(row: AgendaDate): Unit {
+    Text("${row.date}  ${row.title}")
+}
+
+@Preview
+@Composable
+private fun LifePreview(): Unit {
+    FluentGlassTheme {
+        LifeHomeScreen(LifeHomeState(LifePreferences(), LocalDate.of(2026, 12, 18),
+            listOf(AgendaDate(LocalDate.of(2026, 12, 20), "下次见面"))), {}, {}, {}, {})
+    }
+}

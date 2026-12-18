@@ -231,6 +231,52 @@ class FluentHostTest {
         }
     }
 
+    /** 旧服务只允许本机购物，跨入口不得把私人草稿作为共享商品认领。 */
+    @Test fun shoppingUsesUserSelectionAndRechecksAfterChanges(): Unit {
+        val task = Todo("牛奶", shopping = Product("早餐", "2", "瓶"))
+        val item = TodoItem("a", member.uid, 0, task)
+        var tasks by mutableStateOf(TodoState(ready = true, online = true, rows = listOf(item)))
+        val sent = mutableListOf<LifeAction>()
+        paired {
+            LifeHomeScreen(LifeHomeState(preferences = LifePreferences(listOf("Shopping")), todos = tasks),
+                { sent.add(it) }, {}, {}, {}, checkout = { selected, back ->
+                    Action("核对", "review.cart", selected == listOf(item), back)
+                })
+        }
+        node("life.quick.Shopping").performClick()
+        node("shop.sync.a").assertIsNotEnabled()
+        node("shop.pick.a").performScrollTo().performClick()
+        node("shop.checkout").performScrollTo().performClick()
+        node("review.cart").assertIsEnabled()
+        ui.runOnIdle { tasks = tasks.copy(rows = emptyList()) }
+        node("review.cart").assertIsNotEnabled()
+        ui.runOnIdle { assertTrue(sent.isEmpty()) }
+    }
+
+    /** 只保存手填清单，不提交账单或隐式认领。 */
+    @Test fun shoppingFormCreatesLocalItemWithExactPrice(): Unit {
+        val sent = mutableListOf<LifeAction>()
+        paired {
+            LifeHomeScreen(LifeHomeState(preferences = LifePreferences(listOf("Shopping")), todos = TodoState(ready = true)),
+                { sent.add(it) }, {}, {}, {}, checkout = { _, _ -> })
+        }
+        node("life.quick.Shopping").performClick()
+        node("shop.add").performClick()
+        node("shop.title").performTextReplacement("米")
+        node("shop.list").performTextReplacement("早市")
+        node("shop.unit").performTextReplacement("斤")
+        node("shop.quantity").performTextReplacement("1.25")
+        node("shop.estimate").performTextReplacement("5.006")
+        node("shop.save").assertIsNotEnabled()
+        node("shop.estimate").performTextReplacement("5.06")
+        node("shop.save").performScrollTo().performClick()
+        ui.runOnIdle {
+            val action = (sent.single() as LifeAction.Tasks).intent as TodoIntent.Save
+            assertNull(action.before)
+            assertEquals(Product("早市", "1.25", "斤", 506), action.task.shopping)
+        }
+    }
+
     /** 重编冲突标题须保留已改过的截止、时间、时区、重复、提醒。 */
     @Test fun todoConflictRecheckPreservesDeadlineAndRhythm(): Unit {
         val remote = Todo("新标题", date = "2027-02-01", time = "10:00", zone = "UTC", repeat = Rhythm.Monthly)
@@ -456,7 +502,8 @@ class FluentHostTest {
         node("life.all").performClick()
         node("life.up.Chat").performClick()
         ui.runOnIdle { assertEquals("Chat", s.preferences!!.order.first()) }
-        node("life.open.Shopping").assertDoesNotExist()
+        node("life.open.Shopping").assertIsEnabled()
+        node("life.open.Chores").assertDoesNotExist()
         node("sheet.close").performClick()
         node("life.quick.Calendar").performClick()
         node("life.calendar").assertIsDisplayed()

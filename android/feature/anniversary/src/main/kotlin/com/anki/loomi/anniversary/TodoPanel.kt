@@ -34,6 +34,7 @@ internal fun TodoState.upcoming(uid: String, day: LocalDate, zone: ZoneId): List
 @Composable
 internal fun TodoSummary(task: Todo, modifier: Modifier = Modifier): Unit {
     Heading(if (task.done) "已完成 · ${task.title}" else task.title)
+    task.shopping?.let { Muted(it.summary(), modifier) }
     if (task.date.isNotEmpty()) Muted(task.deadlineLabel(), modifier)
     task.steps.forEach { Text((if (it.done) "完成 · " else "未完成 · ") + it.title) }
 }
@@ -51,7 +52,7 @@ private fun Todo.deadlineLabel(): String {
 @Composable
 internal fun TodoInbox(s: TodoState, send: (TodoIntent) -> Unit): Unit {
     s.inbox(LocalMember.current.uid).forEach { item ->
-        Heading("待办 · 伴侣希望你负责")
+        Heading(if (item.task.shopping == null) "待办 · 伴侣希望你负责" else "购物 · 伴侣希望你负责")
         TodoSummary(item.task)
         Muted("接受后由你负责，不会自动开启提醒")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -21,7 +21,7 @@ import java.time.LocalDate
 /** 持久化稳定名称，待开放项可以排序，但不占用首页位置。 */
 enum class LifeShortcut(val label: String, val available: Boolean = true) {
     Calendar("日历"), Chat("聊天"), Decision("一起决定"), Finance("账本"),
-    Todo("待办"), Shopping("购物", false), Chores("家务", false),
+    Todo("待办"), Shopping("购物"), Chores("家务", false),
     Habit("打卡", false), Travel("旅行", false), Collection("收藏", false)
 }
 

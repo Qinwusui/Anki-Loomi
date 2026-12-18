@@ -22,6 +22,10 @@ import com.anki.loomi.model.Account
 import com.anki.loomi.model.Couple
 import com.anki.loomi.model.Membership
 import com.anki.loomi.model.Transaction
+import com.anki.loomi.model.TodoItem
+import com.anki.loomi.model.Todo
+import com.anki.loomi.model.Product
+import androidx.compose.foundation.layout.Column
 import com.anki.loomi.model.codec
 import java.time.ZoneId
 import kotlinx.coroutines.test.runTest
@@ -46,6 +50,48 @@ class BillPanelTest {
         "2026-12-01,餐饮,猫店,支出,2.25,支付成功,000a\n" +
         "2026-12-01,餐饮,猫店,支出,2.25,支付成功,000a"
     private val zone = ZoneId.of("Asia/Shanghai")
+
+    /** 预览选图、关联和解绑都不会提交。实付与拆分类差一分必须阻断。 */
+    @Test fun shoppingReviewIsExplicitAndCancelNeverConfirms(): Unit {
+        val owner = Membership("me", Couple("pair", status = "active"))
+        val account = Account("mine", "pair", "me", "personal", "钱包", 0, "CNY")
+        val row = TodoItem("a", "me", 0, Todo("米", shopping = Product("日常","1","袋")))
+        val notice = readBills(csv.toByteArray(), zone).first().copy(time = "2026-12-01 20:00:00")
+        var s by mutableStateOf(CheckoutState(CheckoutForm(time = notice.time, account = "mine"),
+            listOf(account), listOf(notice), scanned = listOf(225L)))
+        val events = mutableListOf<CheckoutIntent>()
+        var cancelled = false
+        ui.setContent {
+            FluentGlassTheme { Column {
+                CheckoutPanel(s, owner, listOf(row), {}, {}, { cancelled = true }, {}) {
+                    if (it is CheckoutIntent.Edit) s = s.copy(form = it.form) else events.add(it)
+                }
+            } }
+        }
+        fun click(tag: String) { ui.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.OnClick) }
+        ui.onNodeWithTag("pay.confirm").assertIsNotEnabled()
+        click("pay.ocr.225")
+        click("pay.notices")
+        click("pay.link.0")
+        ui.runOnIdle { assertEquals(notice, s.form.notice) }
+        click("pay.unlink")
+        click("pay.cancel")
+        ui.runOnIdle {
+            assertNull(s.form.notice)
+            assertTrue(cancelled)
+            assertTrue(events.isEmpty())
+            assertEquals(listOf(notice), s.notices)
+        }
+        click("pay.split")
+        ui.onNodeWithTag("pay.amount.0").performTextReplacement("1.25")
+        ui.onNodeWithTag("pay.category.1").performTextReplacement("日用")
+        ui.onNodeWithTag("pay.amount.1").performTextReplacement("0.99")
+        ui.onNodeWithTag("pay.confirm").assertIsNotEnabled()
+        ui.onNodeWithTag("pay.amount.1").performTextReplacement("1.00")
+        ui.onNodeWithTag("pay.confirm").assertIsEnabled()
+        click("pay.confirm")
+        ui.runOnIdle { assertEquals(CheckoutIntent.Confirm(listOf(row), s.form), events.single()) }
+    }
 
     @Test fun selectingNormalOnlySavesOneAndCategoryIsApplied() {
         val account = Account("mine", "pair", "me", "personal", "钱包", 0, "CNY")

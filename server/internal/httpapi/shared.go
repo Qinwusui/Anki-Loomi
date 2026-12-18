@@ -172,6 +172,7 @@ func (a *API) data(c *gin.Context) (any, error) {
 	var op func(context.Context, store.Group) (any, error)
 	var event string
 	fresh := true
+	purchase := false
 	param := c.Param("id")
 	switch path {
 	case "chat/messages":
@@ -365,6 +366,7 @@ func (a *API) data(c *gin.Context) (any, error) {
 		}
 		op = func(ctx context.Context, g store.Group) (any, error) {
 			result, changed, err := g.Todos.Todos(ctx, input)
+			purchase = len(result.Posted) > 0
 			fresh = changed
 			return result, err
 		}
@@ -485,6 +487,9 @@ func (a *API) data(c *gin.Context) (any, error) {
 			payload = nil
 		}
 		a.Hub.Publish(pair, uid, event, payload)
+		if purchase {
+			a.Hub.Publish(pair, uid, "finance.event", nil)
+		}
 	}
 	switch path {
 	case "presence", "presence/partner", "presence/me":

@@ -60,3 +60,70 @@ func TestTodoConsent(t *testing.T) {
 	s.request("POST", "/couple/unbind", a, nil, 200)
 	post(b, "Save", 0, 409)
 }
+
+// TestShoppingCheckout covers old clients, stale carts, rejection, lost replies and unlinking.
+func TestShoppingCheckout(t *testing.T) {
+	s := setup(t)
+	a, b := token(s.login("a")), token(s.login("b"))
+	s.pair(a, b)
+	pair := s.request("GET", "/location/share", a, nil, 200)["couple_id"]
+	if s.request("GET", "/todos", a, nil, 200)["shopping"] != true {
+		t.Fatal("missing capability")
+	}
+	account := func(user, currency string) any {
+		return s.request("POST", "/finance/accounts", user, obj{"pool_type": "personal", "name": "wallet", "currency": currency}, 200)["id"]
+	}
+	mine, other, usd := account(a, "CNY"), account(b, "CNY"), account(a, "USD")
+	post := func(user string, v obj, status int) obj { return s.request("POST", "/todos", user, v, status) }
+	add := func(name string) obj {
+		id := uuid.NewString()
+		product := obj{"list": "market", "quantity": "0", "unit": "kg", "estimate": 250}
+		task := obj{"title": name, "shopping": product}
+		change := obj{"id": id, "couple": pair, "action": "Save", "task": task}
+		post(a, change, 400)
+		product["quantity"] = "1.25"
+		post(a, change, 200)
+		change["revision"] = 1
+		delete(task, "shopping")
+		post(b, change, 409)
+		post(a, obj{"id": id, "couple": pair, "action": "Claim", "revision": 1}, 200)
+		return obj{"id": id, "revision": 2}
+	}
+	x, y := add("apple"), add("pear")
+	parts := []obj{{"amount": 100, "category": "fruit"}, {"amount": 101, "category": "food"}}
+	checkout := obj{"order": uuid.NewString(), "items": []obj{x, y}, "account": mine, "seconds": 1797580000, "total": 202, "parts": parts}
+	change := obj{"couple": pair, "action": "Checkout", "checkout": checkout}
+	post(a, change, 400)
+	checkout["total"] = 201
+	post(b, change, 403)
+	checkout["account"] = other
+	post(a, change, 403)
+	checkout["account"] = usd
+	post(a, change, 400)
+	checkout["account"] = mine
+	y["revision"] = 1
+	post(a, change, 409)
+	y["revision"] = 2
+	read := func() []any { return s.request("GET", "/finance/transactions", a, nil, 200)["rows"].([]any) }
+	if len(read()) != 0 {
+		t.Fatal("partial charge")
+	}
+	result := post(a, change, 200)
+	post(a, change, 409)
+	if len(read()) != 2 {
+		t.Fatal("duplicate charge")
+	}
+	for _, raw := range result["items"].([]any) {
+		item := raw.(map[string]any)
+		if item["task"].(map[string]any)["done"] != true || len(item["transactions"].([]any)) != 2 || item["order"] != checkout["order"] {
+			t.Fatal("missing receipt")
+		}
+	}
+	post(a, obj{"id": x["id"], "revision": 3, "couple": pair, "action": "Release"}, 409)
+	s.request("DELETE", "/finance/transactions/"+read()[0].(map[string]any)["id"].(string), a, nil, 200)
+	for _, raw := range s.request("GET", "/todos", b, nil, 200)["items"].([]any) {
+		if len(raw.(map[string]any)["transactions"].([]any)) != 1 {
+			t.Fatal("stale receipt")
+		}
+	}
+}

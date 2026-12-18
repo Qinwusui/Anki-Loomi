@@ -74,3 +74,65 @@ func TestTodoMigrationFrom21(t *testing.T) {
 		return err
 	}))
 }
+
+// TestCheckoutRace simulates two tabs confirming the same cart, including a stale replay.
+func TestCheckoutRace(t *testing.T) {
+	d := fixture(t)
+	ctx := t.Context()
+	product := store.Product{List: "groceries", Unit: "kg", Quantity: "0.1"}
+	ref := store.CartItem{ID: uuid.NewString(), Revision: 2}
+	order := store.Checkout{Order: uuid.NewString(), Items: []store.CartItem{ref}, Seconds: 1800000000, Total: 11, Parts: []store.ExpensePart{{Amount: 11, Category: "x"}}}
+	must(t, d.Within(ctx, "a", true, func(g store.Group) error {
+		rows, e := g.Finance.Accounts(ctx, &store.Account{Name: "wallet", PoolType: "shared"})
+		if e != nil {
+			return e
+		}
+		order.Account = rows[0]["id"].(string)
+		_, _, e = g.Todos.Todos(ctx, &store.TodoChange{ID: ref.ID, Couple: g.Pair.ID, Action: "Save", Task: &store.Todo{Title: "x", Shopping: &product}})
+		if e != nil {
+			return e
+		}
+		_, _, e = g.Todos.Todos(ctx, &store.TodoChange{ID: ref.ID, Couple: g.Pair.ID, Action: "Claim", Revision: 1})
+		return e
+	}))
+	// A failure after the first split must leave both the cart and balance unchanged.
+	_, err := d.db.ExecContext(ctx, `CREATE TRIGGER interrupt_split BEFORE INSERT ON finance_transactions
+        WHEN NEW.category='reject' BEGIN SELECT RAISE(ABORT,'stop'); END`)
+	must(t, err)
+	broken := order
+	broken.Parts = []store.ExpensePart{{Amount: 10, Category: "first"}, {Amount: 1, Category: "reject"}}
+	err = d.Within(ctx, "a", true, func(g store.Group) error {
+		_, _, e := g.Todos.Todos(ctx, &store.TodoChange{Couple: g.Pair.ID, Action: "Checkout", Checkout: &broken})
+		return e
+	})
+	if err == nil {
+		t.Fatal("expected failure on second split")
+	}
+	var balance int64
+	must(t, d.db.QueryRowContext(ctx, "SELECT balance_cents FROM finance_accounts WHERE id=?", order.Account).Scan(&balance))
+	if balance != 0 {
+		t.Fatal("partial split committed")
+	}
+
+	var wg sync.WaitGroup
+	var results [2]error
+	for i := range results {
+		wg.Go(func() {
+			results[i] = d.Within(ctx, "a", true, func(g store.Group) error {
+				_, _, err := g.Todos.Todos(ctx, &store.TodoChange{Couple: g.Pair.ID, Action: "Checkout", Checkout: &order})
+				return err
+			})
+		})
+	}
+	wg.Wait()
+	if (results[0] == nil) == (results[1] == nil) || !errors.Is(errors.Join(results[:]...), store.Conflict) {
+		t.Fatal(results)
+	}
+	must(t, d.Within(ctx, "b", false, func(g store.Group) error {
+		rows, e := g.Finance.Transactions(ctx, nil)
+		if e == nil && len(rows) != 1 {
+			t.Fatal("duplicate charge")
+		}
+		return e
+	}))
+}

@@ -31,7 +31,7 @@ internal fun ExchangePanel(s: TodoState, calendar: CalendarState, send: (TodoInt
     val uri = input ?: output
     val file = s.preview
     val exporting = output != null
-    Muted("仅交换所选待办、子任务、完成情况、日程、时间和重复规则。口令请另传，丢失无法恢复。")
+    Muted("仅交换所选待办、购物商品（含数量、单位、预估价）、子任务、完成情况、日程、时间和重复规则。口令请另传，丢失无法恢复。")
     Muted("每份上限 200 项、1.5 MB。副本仅本机，不含指派、提醒、授权、共享或系统日历链接。")
     if (s.problem.isNotEmpty()) Muted(s.problem)
     if (uri == null && file == null) {

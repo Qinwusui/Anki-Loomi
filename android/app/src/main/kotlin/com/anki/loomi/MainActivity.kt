@@ -72,6 +72,7 @@ import com.anki.loomi.plaza.PlazaRoute
 import com.anki.loomi.finance.FinanceRoute
 import com.anki.loomi.anniversary.AnniversaryRoute
 import com.anki.loomi.anniversary.LifeHomeRoute
+import com.anki.loomi.finance.CheckoutRoute
 import com.anki.loomi.sync.DATE_TARGET
 import com.anki.loomi.settings.SettingsRoute
 import com.anki.loomi.network.Api
@@ -350,7 +351,9 @@ class MainActivity : ComponentActivity() {
                                                 Muted("正在共享屏幕，结束共享后可查看生活日历")
                                             }
                                         } else LifeHomeRoute(links.openAnniversary, links.openChat, links.openFinance,
-                                            active.sessionId, active.user.gender == "female")
+                                            active.sessionId, active.user.gender == "female",
+                                            checkout = { rows, back -> CheckoutRoute(rows, active.sessionId, back, links.openFinanceTransaction) },
+                                            openTransaction = links.openFinanceTransaction)
                                         Tab.Anniversary -> AnniversaryRoute(back)
                                         Tab.Me -> {
                                             // 一起看可以最小化，投屏发起方不能把私人日历和编辑弹窗投给对方。

@@ -24,7 +24,8 @@ import org.koin.compose.viewmodel.koinViewModel
 /** 路由持有模型，导航由宿主完成，避免直接依赖聊天和账本模块。 */
 @Composable
 fun LifeHomeRoute(anniversary: () -> Unit, chat: () -> Unit, finance: () -> Unit,
-    session: String = "", female: Boolean = false): Unit {
+    session: String = "", female: Boolean = false, checkout: CheckoutContent? = null,
+    openTransaction: ((String) -> Unit)? = null): Unit {
     val vm = koinViewModel<LifeHomeModel>()
     val state by vm.state.collectAsStateWithLifecycle()
     val member = LocalMember.current
@@ -35,11 +36,11 @@ fun LifeHomeRoute(anniversary: () -> Unit, chat: () -> Unit, finance: () -> Unit
     }
     Notices(vm.effects)
     key(member.key, session, member.writable) {
-        LifeHomeScreen(state, vm::accept, anniversary, chat, finance)
+        LifeHomeScreen(state, vm::accept, anniversary, chat, finance, checkout, openTransaction)
     }
 }
 
-private enum class Panel { Tasks, Exchange, Calendar, All, Pending, Device }
+private enum class Panel { Shopping, Tasks, Exchange, Calendar, All, Pending, Device }
 
 /** 首页保留常驻纪念和待处理，手机单栏、平板双栏复用同一内容。 */
 @Composable
@@ -49,6 +50,7 @@ fun LifeHomeScreen(
     anniversary: () -> Unit,
     chat: () -> Unit,
     finance: () -> Unit,
+    checkout: CheckoutContent? = null, openTransaction: ((String) -> Unit)? = null,
 ): Unit {
     val member = LocalMember.current
     val decisions = LocalDecisions.current
@@ -84,7 +86,8 @@ fun LifeHomeScreen(
             LifeShortcut.Decision -> decision?.invoke()
             LifeShortcut.Finance -> finance()
             LifeShortcut.Todo -> panel = Panel.Tasks
-            LifeShortcut.Shopping, LifeShortcut.Chores,
+            LifeShortcut.Shopping -> panel = Panel.Shopping
+            LifeShortcut.Chores,
             LifeShortcut.Habit, LifeShortcut.Travel, LifeShortcut.Collection -> Unit
         }
     }
@@ -143,8 +146,13 @@ fun LifeHomeScreen(
         }
     })
     when (panel) {
+        Panel.Shopping -> FluentSheet("购物", ::close, Modifier.imePadding().testTag("life.shopping")) {
+            if (checkout == null) Muted("当前版本不支持购后记账")
+            else ShoppingPanel(tasks, { panel = Panel.Exchange }, checkout,
+                { id -> close(); openTransaction?.invoke(id) ?: finance() }) { send(LifeAction.Tasks(it)) }
+        }
         Panel.Tasks -> FluentSheet("待办", ::close, Modifier.imePadding().testTag("life.todos")) {
-            TodoPanel(tasks, { panel = Panel.Exchange }) { send(LifeAction.Tasks(it)) }
+            TodoPanel(tasks.copy(rows = tasks.rows.filter { it.task.shopping == null }), { panel = Panel.Exchange }) { send(LifeAction.Tasks(it)) }
         }
         Panel.Exchange -> FluentSheet("清单与日程加密交换", ::close, Modifier.imePadding().testTag("life.exchange")) {
             ExchangePanel(tasks, calendar) { send(LifeAction.Tasks(it)) }

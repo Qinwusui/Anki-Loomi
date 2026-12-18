@@ -18,6 +18,7 @@ class FinanceBindings : KoinModuleProvider {
         single { CycleRepository(LocalCycleStore(get(), get())) { Clock.systemDefaultZone() } }
         viewModel { CycleModel(get(), get()) }
         viewModel { BudgetModel(LocalBudgetStore(get()), get(), Clock.systemDefaultZone()) }
+        viewModel { CheckoutModel(get(), get(), get(), get(), Clock.systemDefaultZone()) }
         viewModel { BillImportModel(get(), get(), get(), get()) }
         viewModel { AnalysisModel(get(), get(), LocalBudgetStore(get())) { Clock.systemDefaultZone() } }
         viewModel { FinanceViewModel(get(), get(), get(), get()) }

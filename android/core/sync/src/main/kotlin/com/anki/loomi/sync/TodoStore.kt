@@ -40,3 +40,12 @@ data class TodoStore(val drafts: List<TodoItem> = emptyList(), val alarms: Map<S
         WorkManager.getInstance(context).enqueueUniqueWork("loomi.todos.next", ExistingWorkPolicy.REPLACE, work)
     }
 }
+
+/** 在配对锁内核对完整本机快照，重复点击和旧预览均不能生成第二批。 */
+internal fun TodoStore.purchase(products: List<TodoItem>, uid: String, order: String): TodoStore {
+    val ids = products.map { it.id }.toSet()
+    require(order.isNotBlank() && ids.size == products.size && products.size in 1..50 &&
+        products.all { it.revision == 0L && it.purchasable(uid) && it in drafts } &&
+        products.map { it.task.shopping?.list }.distinct().size == 1)
+    return copy(drafts = drafts.map { if (it.id in ids) it.copy(task = it.task.copy(done = true), order = order) else it })
+}

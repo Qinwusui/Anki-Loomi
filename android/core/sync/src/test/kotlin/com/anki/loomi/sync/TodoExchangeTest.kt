@@ -12,6 +12,23 @@ class TodoExchangeTest {
     private val task = Todo("工作", date = plan.date, time = plan.start, zone = "UTC")
     private val data = Exchange(listOf(task), listOf(plan))
 
+    /** 私人批次在配对锁内比对完整快照，旧预览不会产生第二批。 */
+    @Test fun purchaseReservesOnlyOnceAndExchangeNeverCopiesReceipt(): Unit {
+        val row = TodoItem("a", "me", 0, Todo("茶", shopping = Product("小店", "1", "包")))
+        val store = TodoStore(listOf(row))
+        val next = store.purchase(listOf(row), "me", "order")
+        val bought = next.drafts.single()
+        assertTrue(bought.task.done)
+        assertEquals("order", bought.order)
+        assertThrows(IllegalArgumentException::class.java) { next.purchase(listOf(row), "me", "again") }
+        assertThrows(IllegalArgumentException::class.java) { store.purchase(listOf(row), "other", "again") }
+        assertThrows(IllegalArgumentException::class.java) { store.purchase(listOf(row, row), "me", "again") }
+        val file = Exchange(listOf(bought.task), emptyList())
+        val password = messageKey().toCharArray()
+        assertEquals(file, decryptExchange(file.encrypt(password).inputStream(), password))
+        assertFalse(codec.encodeToString(file).contains("order"))
+    }
+
     @Test fun authenticatedBoundedAndRandomized(): Unit {
         val password = messageKey().toCharArray()
         val bytes = data.encrypt(password)

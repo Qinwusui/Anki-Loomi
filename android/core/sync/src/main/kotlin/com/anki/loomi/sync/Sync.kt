@@ -366,6 +366,19 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         archive().saveBillImports(rows)
     }
 
+    /** 本地购物、已选支付通知和导入批次同一事务落盘。必须先持有通知锁。 */
+    suspend fun reservePurchase(key: String, session: String, products: List<TodoItem>, order: String,
+        rows: List<Snapshot>): Unit = gate.withLock {
+        val member = current.value
+        require(member.writable && member.acceptsFinance(key) && order.isNotBlank() && rows.isNotEmpty())
+        require(rows.all { it.owner == key && (it.section == "bill-notices" || it.section.startsWith("bill-import/$order/")) })
+        val dao = archive()
+        val old = codec.decodeFromString<TodoStore>(requireNotNull(dao.read(key, "todos")))
+        val next = old.purchase(products, member.uid, order)
+        require(api.sessions.first()?.sessionId == session)
+        dao.saveBillImports(rows + lifeSnapshot(key, "todos", codec.encodeToString(next)))
+    }
+
     /** 待办与日历共用配对锁，隔离会话和冷静期。 */
     suspend fun editTodos(key: String, session: String, edit: (TodoStore) -> TodoStore): TodoStore =
         withContext(io) {

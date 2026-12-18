@@ -17,11 +17,13 @@ data class Todo(
     val title: String, val steps: List<TodoStep> = emptyList(),
     val date: String = "", val time: String = "", val zone: String = "",
     val repeat: Rhythm = Rhythm.Once, val anchor: Int = 0, val done: Boolean = false,
+    val shopping: Product? = null,
 ) {
     /** 与自建日程复用相同的日期、时区与标题边界。 */
     fun valid(): Boolean {
         fun label(s: String): Boolean = s.isNotBlank() && s == s.trim() && s.length <= 80 && s.none(Char::isISOControl)
         if (!label(title) || steps.size > 50 || steps.any { !label(it.title) }) return false
+        if (shopping != null && (!shopping.valid() || date.isNotEmpty() || steps.isNotEmpty())) return false
         if (date.isEmpty()) return time.isEmpty() && zone.isEmpty() && repeat == Rhythm.Once && anchor == 0
         return repeat != Rhythm.Rotation && (anchor == 0 || (repeat == Rhythm.Monthly && anchor in 1..31)) &&
             Plan(title, date, time, time, zone).valid()
@@ -52,6 +54,7 @@ data class Todo(
 data class TodoItem(
     val id: String, val owner: String, val revision: Long, val task: Todo,
     val requestedBy: String = "", val assignee: String = "",
+    val order: String = "", val transactions: List<String> = emptyList(),
 ) {
     /** 未接受的指派和对方负责的事项不进入我的安排。 */
     fun personal(uid: String): Boolean = assignee == uid || (assignee.isEmpty() &&
@@ -60,7 +63,8 @@ data class TodoItem(
 
 /** 同一配对的完整可见清单。 */
 @Immutable @Serializable
-data class TodoBook(val couple: String, val items: List<TodoItem>)
+data class TodoBook(val couple: String, val items: List<TodoItem>,
+    val shopping: Boolean = false, val posted: List<Transaction> = emptyList())
 
 /** 取回指派与放弃认领分别授权。 */
 @Serializable enum class TodoAction { Save, Claim, Release, Assign, Cancel, Accept, Decline, Delete }

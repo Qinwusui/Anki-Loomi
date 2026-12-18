@@ -215,6 +215,10 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     /** 待办协作只通过当前登录，不排队重试指派。 */
     suspend fun todos(sessionId: String): TodoBook = call("todos", expectedSessionId = sessionId)
 
+    /** 共享购物在服务端校验认领与版本后一次性记账。 */
+    suspend fun checkout(request: CheckoutRequest, sessionId: String): TodoBook =
+        call("todos", codec.encodeToString(request), expectedSessionId = sessionId)
+
     /** 服务器决定认领和邀请对象。 */
     suspend fun changeTodo(change: TodoChange, sessionId: String): TodoBook =
         call("todos", codec.encodeToString(change), expectedSessionId = sessionId)

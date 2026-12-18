@@ -30,6 +30,7 @@ data class TodoState(
     val saved: Int = 0, val problem: String = "", val conflict: TodoIntent.Save? = null,
     val preview: Exchange? = null, val checking: Boolean = false, val scope: Long = 0,
     val reselect: Boolean = false, val unresolved: String = "",
+    val shopping: Boolean = false,
 ) {
     /** 已发布事项每次重读，不显示待确认的指派为已认领。 */
     fun inbox(uid: String): List<TodoItem> = rows.filter { it.requestedBy.isNotEmpty() && it.requestedBy != uid }
@@ -77,7 +78,7 @@ internal class TodoController(
         watcher = launchTask {
             launch {
                 api.events.collect {
-                    if (it.type == "todos.changed" && (it.couple_id.isBlank() || it.couple_id == member.pair.id)) refresh()
+                    if ((it.type == "todos.changed" || (it.type == "finance.event" && state().rows.any { row -> row.transactions.isNotEmpty() })) && (it.couple_id.isBlank() || it.couple_id == member.pair.id)) refresh()
                 }
             }
             api.cardOnline.distinctUntilChanged().collect {
@@ -100,7 +101,7 @@ internal class TodoController(
     }
 
     private fun clearShared(): Unit = update {
-        copy(rows = rows.filter { it.revision == 0L }, online = false, checking = false, conflict = null, reselect = false, unresolved = "")
+        copy(rows = rows.filter { it.revision == 0L }, online = false, shopping = false, checking = false, conflict = null, reselect = false, unresolved = "")
     }
 
     private fun refresh(): Unit {
@@ -163,7 +164,8 @@ internal class TodoController(
         var alarms = this.alarms
         val kept = drafts.mapNotNull { draft ->
             val other = remoteById[draft.id] ?: return@mapNotNull draft
-            if (draft.owner == other.owner && other.task == draft.task) return@mapNotNull null
+            if (draft.owner == other.owner && (other.task == draft.task ||
+                (other.order.isNotEmpty() && other.task.copy(done = false) == draft.task))) return@mapNotNull null
             val fresh = messageKey()
             alarms[draft.id]?.let { alarms = alarms - draft.id + (fresh to it) }
             draft.copy(id = fresh)
@@ -180,6 +182,7 @@ internal class TodoController(
                 (it.requestedBy.isEmpty() || (it.requestedBy in users && it.assignee.isEmpty())) &&
                 (it.assignee.isEmpty() || it.assignee in users)
         })
+        update { copy(shopping = book.shopping) }
     }
 
     private fun show(store: TodoStore, items: List<TodoItem>?): Unit = update {
@@ -233,7 +236,7 @@ internal class TodoController(
         }
         remote = (before != null && before.revision > 0) ||
             (intent is TodoIntent.Change && intent.action != TodoAction.Delete)
-        if (remote && !state().online) { remote = false; return }
+        if (remote && (!state().online || (before?.task?.shopping != null && !state().shopping))) { remote = false; return }
         reading = intent is TodoIntent.File && intent.export == null
         val started = generation
         if (work?.isActive == true) pending = true
@@ -305,6 +308,9 @@ internal class TodoController(
         val action = (intent as? TodoIntent.Change)?.action ?: TodoAction.Save
         val id = before?.id ?: messageKey()
         val task = save?.task ?: requireNotNull(before).task
+        if (task.shopping != null && action != TodoAction.Delete) {
+            require(!task.done && before?.order.isNullOrEmpty())
+        }
         val remoteRows = if (remote && (save == null || task != before?.task)) {
             val request = TodoChange(member.pair.id, id, requireNotNull(before).revision, action,
                 task.takeIf { action == TodoAction.Save })

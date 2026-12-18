@@ -30,6 +30,9 @@ func validTodo(t *store.Todo) bool {
 			return false
 		}
 	}
+	if t.Shopping != nil && (!validProduct(t.Shopping) || t.Date != "" || len(t.Steps) != 0) {
+		return false
+	}
 	if len(t.Steps) == 0 {
 		t.Steps = nil
 	}
@@ -67,6 +70,17 @@ func (s *scope) openTodo(id string, rev int64, data []byte) (store.TodoItem, err
 
 // applyTodo guards the assignment separately from the editable checklist.
 func (s *scope) applyTodo(v *store.TodoItem, in *store.TodoChange) error {
+	if v.Order != "" && in.Action != "Delete" {
+		return store.Conflict
+	}
+	if in.Action == "Save" {
+		if v.Task.Title != "" && (v.Task.Shopping == nil) != (in.Task.Shopping == nil) {
+			return store.Conflict
+		}
+		if in.Task.Shopping != nil && in.Task.Done {
+			return store.Bad
+		}
+	}
 	switch in.Action {
 	case "Save":
 		v.Task = *in.Task
@@ -154,9 +168,15 @@ func (s *scope) changeTodo(ctx context.Context, in *store.TodoChange) (bool, err
 	if err = s.applyTodo(&v, in); err != nil {
 		return false, err
 	}
-	v.Revision = rev + 1
-	payload = nil
-	if in.Action != "Delete" {
+	return s.storeTodo(ctx, v, rev+1, in.Action)
+}
+
+// storeTodo writes an authenticated version, including the buyer's immutable receipt.
+func (s *scope) storeTodo(ctx context.Context, v store.TodoItem, revision int64, action string) (bool, error) {
+	v.Revision = revision
+	var payload []byte
+	var err error
+	if action != "Delete" {
 		raw, e := json.Marshal(v)
 		if e != nil {
 			return false, e
@@ -168,19 +188,29 @@ func (s *scope) changeTodo(ctx context.Context, in *store.TodoChange) (bool, err
 	}
 	err = exec(ctx, s.t, `INSERT INTO todos(couple,id,revision,payload,last_actor,last_action) VALUES(?,?,?,?,?,?)
  ON CONFLICT(couple,id) DO UPDATE SET revision=excluded.revision,payload=excluded.payload,
- last_actor=excluded.last_actor,last_action=excluded.last_action`, s.cid, v.ID, v.Revision, payload, s.uid, in.Action)
+ last_actor=excluded.last_actor,last_action=excluded.last_action`, s.cid, v.ID, v.Revision, payload, s.uid, action)
 	return err == nil, err
 }
 
 // Todos resolves the current pair after each write. Events carry no task data.
 func (s *scope) Todos(ctx context.Context, in *store.TodoChange) (book store.TodoBook, changed bool, err error) {
-	if in != nil {
+	book = store.TodoBook{Couple: s.cid, Items: []store.TodoItem{}, Shopping: true}
+	if in != nil && in.Action == "Checkout" {
+		book.Posted, err = s.checkout(ctx, in)
+		if err != nil {
+			return book, false, err
+		}
+		changed = true
+	} else if in != nil {
+		if in.Checkout != nil {
+			return book, false, store.Bad
+		}
 		changed, err = s.changeTodo(ctx, in)
 		if err != nil {
 			return book, false, err
 		}
 	}
-	book = store.TodoBook{Couple: s.cid, Items: []store.TodoItem{}}
+
 	rows, err := s.t.QueryContext(ctx, "SELECT id,revision,payload FROM todos WHERE couple=? AND payload IS NOT NULL ORDER BY id", s.cid)
 	if err != nil {
 		return book, false, fmt.Errorf("read todos: %w", err)
@@ -199,5 +229,8 @@ func (s *scope) Todos(ctx context.Context, in *store.TodoChange) (book store.Tod
 		}
 		book.Items = append(book.Items, item)
 	}
-	return book, changed, rows.Err()
+	if err = rows.Err(); err != nil {
+		return book, false, err
+	}
+	return book, changed, s.filterReceipts(ctx, book.Items)
 }

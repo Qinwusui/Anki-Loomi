@@ -2,6 +2,8 @@ package com.anki.loomi.finance
 
 import androidx.compose.runtime.Immutable
 import com.anki.loomi.database.Snapshot
+import com.anki.loomi.model.TodoItem
+import com.anki.loomi.model.Transaction
 import com.anki.loomi.model.codec
 import com.anki.loomi.model.messageKey
 import com.anki.loomi.sync.Sync
@@ -116,3 +118,23 @@ internal fun BillState.consumedNotices(): Set<String> = rows.mapNotNull { row ->
         else -> null
     }
 }.toSet()
+
+/** 通知锁在外，配对锁仅用于最后事务。共享项确认回执后才消费，私有项与可恢复批次一起落盘。 */
+internal suspend fun Sync.reserveCheckout(key: String, session: String, rows: List<TodoItem>,
+    lines: List<BillLine>, notice: Bill?, post: suspend () -> List<Transaction>): List<BillLine> = paymentLock.withLock {
+    val before = archive().read(key, "bill-notices").toInbox()
+    val notices = if (notice == null) emptyList() else {
+        require(notice in before.pending)
+        listOf(before.consume(setOf(notice.digest)).snapshot(key))
+    }
+    if (rows.first().revision == 0L) {
+        reservePurchase(key, session, rows, lines.first().batch, lines.map { it.snapshot(key) } + notices)
+        lines
+    } else {
+        val posted = post()
+        require(posted.size == lines.size)
+        val confirmed = lines.mapIndexed { i, line -> line.copy(stage = Stage.Saved, transaction = posted[i]) }
+        saveBillImports(key, confirmed.map { it.snapshot(key) } + notices)
+        confirmed
+    }
+}

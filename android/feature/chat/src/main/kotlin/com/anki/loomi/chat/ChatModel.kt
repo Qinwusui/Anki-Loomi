@@ -890,7 +890,7 @@ class ChatViewModel(
                 val items = page.items
                 state.value.imageText?.target?.let { target ->
                     if (items.none { it is BubbleItem && it.messageId == target.source.message &&
-                            it.seq == target.source.seq && target.id in it.imageIds() }) imageText.clear()
+                            it.seq == target.source.seq && it.imageChoices().any { option -> option.value == target.id } }) imageText.clear()
                 }
                 val previews = pendingPreviews(items)
                 reduce { copy(items = items, hasMore = page.hasMore, media = media - pendingUris + previews,
@@ -1031,25 +1031,15 @@ class ChatViewModel(
         return currentSession() == session && session == scheduleSession && target.id !in expiredMedia &&
             target.matches(row, sync.member.value) && state.value.items.any {
                 it is BubbleItem && it.messageId == target.source.message && it.seq == target.source.seq &&
-                    target.id in it.imageIds()
+                    it.imageChoices().any { option -> option.value == target.id }
             }
     }
 
-    /** 主动读取时只下载原件。新下载使用短期私有文件，避免撤回后重建缓存。 */
-    private suspend fun readImage(target: ChatImage, session: String): ImageText = withContext(io) {
-        val existing = cachedAttachment(cache, target.id, null)
-        if (existing != null) return@withContext SafeImages.readText(existing::inputStream)
-        val folder = imageTextDirectory(cache, target.id)
-        folder.mkdirs()
-        val file = File.createTempFile("image-text-", ".part", folder)
-        try {
-            api.downloadAttachment(target.id, file, session) {}
-            ensureActive()
-            SafeImages.readText(file::inputStream)
-        } finally {
-            file.delete()
-            folder.delete()
-        }
+    /** 不向普通预览缓存写入识别原件，缓存损坏后允许本人主动重新获取。 */
+    private suspend fun readImage(target: ChatImage, session: String, retry: Boolean): ImageText = withContext(io) {
+        readImageSource(cache, target.id, retry, { open ->
+            api.streamAttachment(target.id, session, open)
+        }, SafeImages::readText)
     }
 
     /** 只有主动复制才进入系统剪贴板，敏感标记隐藏系统浮窗中的内容。 */

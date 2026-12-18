@@ -88,6 +88,30 @@ class ChatMediaUiTest {
         ui.onNodeWithText("不应展示").assertDoesNotExist()
     }
 
+    /** 图文的第二张仍是 A，直接长按重复图片只能出现一个操作。 */
+    @Test fun repeatedImagesKeepRenderedPositions(): Unit {
+        val row = Message("m", "pair", "other", "client", 1, "markdown",
+            "![甲](loomi://media/raw) ![乙](loomi://media/raw) ![丙](loomi://media/second)")
+        state = State(items = buildChatItems(listOf(row), emptyList(), "me"))
+        open()
+        node("message.m").performSemanticsAction(SemanticsActions.OnLongClick)
+        node("chat.imageText.m.2").performSemanticsAction(SemanticsActions.OnClick)
+        val source = ChatSource("m", 1)
+        ui.runOnIdle {
+            assertEquals(Intent.Image(ImageAction.Read(ChatImage(member.key, source, "raw"))),
+                events.filterIsInstance<Intent.Image>().single())
+        }
+        node("message.m").performSemanticsAction(SemanticsActions.OnLongClick)
+        node("chat.imageText.m.3").performSemanticsAction(SemanticsActions.OnClick)
+        ui.runOnIdle {
+            assertEquals(Intent.Image(ImageAction.Read(ChatImage(member.key, source, "second"))),
+                events.filterIsInstance<Intent.Image>().last())
+        }
+        ui.onAllNodesWithTag("inline.raw", useUnmergedTree = true)[1].performSemanticsAction(SemanticsActions.OnLongClick)
+        node("chat.imageText.m").assertExists()
+        node("chat.imageText.m.2").assertDoesNotExist()
+    }
+
     /** 识别面板覆盖期间，底下的新消息不能被标记已读。 */
     @Test fun imageTextSheetDoesNotAdvanceReadPosition(): Unit {
         val target = ChatImage(member.key, ChatSource("m", 1), "raw")

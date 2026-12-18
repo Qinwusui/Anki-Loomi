@@ -55,6 +55,9 @@ class ReadingDatabaseTest {
             dao.receive(key, listOf(original, second))
             fun file(path: String) = app.cacheDir.resolve(path).also { it.parentFile!!.mkdirs(); it.writeText("copy") }
             val audio = file("session-media/$key/audio.bin")
+            // 进程被终止，未撤回原件的历史识别临时文件也不能留下。
+            val interrupted = file("session-media/$key/photo.ocr/image-text-42.part")
+            val originalPhoto = file("session-media/$key/photo.bin")
             fun exported(owner: String, id: String) = app.chatExportDirectory(app.cacheDir.resolve("session-media/$owner/$id.bin"))
                 .resolve("rand/doc").also { it.parentFile!!.mkdirs(); it.writeText("export") }
             val exported = exported(key, "audio")
@@ -63,6 +66,8 @@ class ReadingDatabaseTest {
             dao.markRecalled(key, "mid", 3)
             val restarted = Sync(api, storage, app, io)
             restarted.refresh()
+            assertFalse(interrupted.exists())
+            assertTrue(originalPhoto.exists())
             assertFalse(audio.exists())
             assertFalse(exported.exists())
             assertTrue(retained.exists())

@@ -3,6 +3,7 @@ package com.anki.loomi.sync
 import android.content.Context
 import androidx.core.content.edit
 import java.io.File
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.Base64
 
@@ -27,6 +28,24 @@ fun Context.chatExportDirectory(original: File): File {
 fun imageTextDirectory(cache: File, id: String): File {
     require(mediaName.matches(id))
     return File(cache, "$id.ocr")
+}
+
+/** 启动时清除旧版识别在进程中断时遗留的专属目录，即使原消息未被撤回。 */
+internal fun Context.clearInterruptedImageReads(): Boolean {
+    fun File.partitions(): List<File> = listFiles().orEmpty().filter {
+        mediaName.matches(it.name) && !Files.isSymbolicLink(it.toPath()) && it.isDirectory
+    }
+    var complete = true
+    for (account in File(cacheDir, "session-media").partitions()) {
+        for (pair in account.partitions()) {
+            for (entry in pair.listFiles().orEmpty()) {
+                if (entry.extension != "ocr" || !mediaName.matches(entry.nameWithoutExtension) ||
+                    Files.isSymbolicLink(entry.toPath()) || !entry.isDirectory) continue
+                if (!entry.deleteRecursively()) complete = false
+            }
+        }
+    }
+    return complete
 }
 
 /** 删除成功或本来已不存在才允许移除持久化清理记录。 */

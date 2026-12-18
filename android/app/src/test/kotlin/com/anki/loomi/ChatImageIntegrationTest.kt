@@ -84,6 +84,11 @@ class ChatImageIntegrationTest {
                 assertEquals(ImageText.Decode, vm.state.value.imageText?.result)
             }
             read()
+            // 未提供网络原件，手动重试应进入原件读取失败，不能再次解码损坏缓存。
+            vm.accept(Intent.Image(ImageAction.Read(target)))
+            runCurrent()
+            assertTrue(vm.state.value.imageText?.note?.isNotBlank() == true)
+            assertEquals("invalid", file.readText())
             sessions.value = Session(User("other"), "two", "", "", 0)
             runCurrent()
             assertNull(vm.state.value.imageText)

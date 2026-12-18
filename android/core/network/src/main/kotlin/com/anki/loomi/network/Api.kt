@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import java.io.File
+import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ceil
 import kotlin.time.Duration.Companion.seconds
@@ -592,6 +593,11 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     /** 选中后才获取签名和原件。调用者提供独占的临时路径，完整读完后才报告完成。 */
     suspend fun downloadAttachment(
         id: String, file: File, sessionId: String, progress: (Int) -> Unit,
+    ): Unit = streamAttachment(id, sessionId, file::outputStream, progress)
+
+    /** 签名及会话校验通过后才打开独占的输出流。复用原件大小限制和取消检查，完成时关闭流。 */
+    suspend fun streamAttachment(
+        id: String, sessionId: String, open: () -> OutputStream, progress: (Int) -> Unit = {},
     ): Unit = withContext(io) {
         require(id.matches(Regex("[A-Za-z0-9_-]{1,128}")))
         val path = call<Signed>("media/sign/$id", expectedSessionId = sessionId).url
@@ -608,7 +614,7 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
             val buffer = ByteArray(64 * 1024)
             var received = 0L
             var last = -1
-            file.outputStream().use { output ->
+            open().use { output ->
                 while (true) {
                     ensureActive()
                     val n = input.readAvailable(buffer, 0, buffer.size)

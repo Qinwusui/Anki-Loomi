@@ -14,25 +14,26 @@ import kotlinx.coroutines.*
             row.senderId.isNotBlank() && (row.senderId == member.uid || row.senderId == member.pair.partnerId) &&
             row.id == source.message && row.seq == source.seq && row.recalledAt == null &&
             row.cycleCard != 1 && row.botCard == null &&
-            id in imageIds(row.msgType, row.mediaId, row.contentMd, row.chatAttachments())
+            imageChoices(row.msgType, row.mediaId, row.contentMd, row.chatAttachments()).any { it.value == id }
 }
 
 /** 仅匹配真实图片语法，带附件清单时还需核对类型。兼容旧版本独立图片和图文。 */
-private fun imageIds(type: String, media: String?, content: String, attachments: List<ChatAttachment>): List<String> {
+private fun imageChoices(type: String, media: String?, content: String, attachments: List<ChatAttachment>): List<IndexedValue<String>> {
     val ids = when (type) {
         "image" -> listOfNotNull(media)
         "markdown", "quote", "text" -> QUOTE_MD_IMG_REGEX.findAll(content).map { it.groupValues[1] }.toList()
         else -> emptyList()
     }
-    return ids.distinct().filter { id -> attachmentId.matches(id) &&
+    // 先按渲染位置编号，重复出现的同一张图片也要占用自己的序号。
+    return ids.withIndex().filter { (_, id) -> attachmentId.matches(id) &&
         (attachments.isEmpty() || attachments.any { it.mediaId == id && it.kind == "image" }) }
 }
 
 /** 菜单和读取前校验共享相同的目标列表。 */
-internal fun BubbleItem.imageIds(): List<String> =
+internal fun BubbleItem.imageChoices(): List<IndexedValue<String>> =
     if (seq <= 0 || messageId.isBlank() || recalled || transfer != null || isCycleCard || chatCard != null ||
         status != MsgStatus.Sent && status != MsgStatus.Read) emptyList()
-    else imageIds(msgType, mediaId, contentMd, attachments)
+    else imageChoices(msgType, mediaId, contentMd, attachments)
 
 /** 只属于聊天宿主的短时状态，不保存到草稿、全局对象或系统恢复包。 */
 @Immutable data class ImageTextView(val target: ChatImage, val result: ImageText? = null, val note: String = "")
@@ -50,7 +51,7 @@ internal class ChatImageText(
     private val state: () -> ImageTextView?,
     private val reduce: (ImageTextView?) -> Unit,
     private val allowed: suspend (ChatImage, String) -> Boolean,
-    private val read: suspend (ChatImage, String) -> ImageText,
+    private val read: suspend (ChatImage, String, Boolean) -> ImageText,
     private val copy: (String) -> Unit,
     private val bill: (ChatSource, ScannedPayment?, String) -> Unit,
     private val launch: (suspend CoroutineScope.() -> Unit) -> Job,
@@ -85,7 +86,10 @@ internal class ChatImageText(
                 if (!valid(target, session)) return@launch
                 when (action) {
                     is ImageAction.Read -> {
-                        val result = read(target, session)
+                        // 原件损坏只在用户主动重试时重新下载。失败后继续绕过损坏缓存。
+                        val retry = view?.target == target && (view.result == ImageText.Decode ||
+                            view.result == null && view.note.isNotEmpty())
+                        val result = read(target, session, retry)
                         if (valid(target, session)) reduce(ImageTextView(target, result))
                     }
                     is ImageAction.Copy -> {

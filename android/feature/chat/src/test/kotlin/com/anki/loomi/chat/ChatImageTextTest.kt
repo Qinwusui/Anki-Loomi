@@ -34,7 +34,7 @@ class ChatImageTextTest {
             var live = true
             var view: ImageTextView? = null
             val reader = ChatImageText({ view }, { view = it }, { _, _ -> live },
-                { _, _ -> withContext(NonCancellable) { delay(100) }; ImageText.Found("内容", emptyList()) },
+                { _, _, _ -> withContext(NonCancellable) { delay(100) }; ImageText.Found("内容", emptyList()) },
                 { fail() }, { _, _, _ -> fail() }, { launch(block = it) })
             reader.accept(ImageAction.Read(target), "session")
             runCurrent()
@@ -52,7 +52,7 @@ class ChatImageTextTest {
         var selected: ScannedPayment? = null
         var live = true
         val reader = ChatImageText({ view }, { view = it }, { _, _ -> live },
-            { _, _ -> ImageText.Found("原文", rows) }, { clipboard = it },
+            { _, _, _ -> ImageText.Found("原文", rows) }, { clipboard = it },
             { _, payment, _ -> selected = payment }, { launch(block = it) })
         reader.accept(ImageAction.Read(target), "session")
         advanceUntilIdle()

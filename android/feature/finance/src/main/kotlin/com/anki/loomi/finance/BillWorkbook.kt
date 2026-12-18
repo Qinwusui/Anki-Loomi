@@ -13,7 +13,32 @@ import org.xml.sax.SAXException
 import org.xml.sax.helpers.DefaultHandler
 
 private val sheetName = Regex("""xl/worksheets/sheet\d+\.xml""")
-private val excelStamp = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss")
+/** Excel 样式决定可见时间精度，数值本身无法区分整点与零秒。 */
+private enum class ExcelPrecision(pattern: String) {
+    Date("uuuu-MM-dd"), Minute("uuuu-MM-dd HH:mm"), Second("uuuu-MM-dd HH:mm:ss");
+
+    val formatter: DateTimeFormatter = DateTimeFormatter.ofPattern(pattern)
+}
+
+private val literal = Regex("""\"[^\"]*\"|\\.|\[[^\]]*\]""")
+
+private fun excelPrecision(id: Int, custom: String?): ExcelPrecision? {
+    if (custom != null) {
+        val format = literal.replace(custom.substringBefore(';'), "").lowercase()
+        return when {
+            's' in format -> ExcelPrecision.Second
+            'h' in format || ':' in format -> ExcelPrecision.Minute
+            'y' in format || 'd' in format -> ExcelPrecision.Date
+            else -> null
+        }
+    }
+    return when (id) {
+        in 14..17, in 27..31, in 34..36, in 50..58 -> ExcelPrecision.Date
+        18, 20, 22, 32 -> ExcelPrecision.Minute
+        19, 21, 33, in 45..47 -> ExcelPrecision.Second
+        else -> null
+    }
+}
 
 /** 仅解析 Open XML 表数据，不展开到磁盘。限制全部条目的累计解压大小。 */
 internal fun excelRows(bytes: ByteArray): List<List<List<String>>> = try {
@@ -26,13 +51,14 @@ internal fun excelRows(bytes: ByteArray): List<List<List<String>>> = try {
             require(++entries <= 256)
             val contents = zip.limitedBytes(remaining)
             remaining -= contents.size
-            if (sheetName.matches(path) || path == "xl/sharedStrings.xml" || path == "xl/workbook.xml") {
+            if (sheetName.matches(path) || path == "xl/sharedStrings.xml" || path == "xl/workbook.xml" || path == "xl/styles.xml") {
                 require(parts.put(path, contents) == null)
             }
         }
     }
     val reader = WorkbookReader()
     parts["xl/workbook.xml"]?.let { reader.parse(it) }
+    parts["xl/styles.xml"]?.let { reader.parse(it) }
     parts["xl/sharedStrings.xml"]?.let { reader.parse(it) }
     val sheets = mutableListOf<List<List<String>>>()
     for ((name, content) in parts) {
@@ -58,6 +84,10 @@ private class WorkbookReader : DefaultHandler() {
     private var capturing = false
     private var type = ""
     private var dateColumn = -1
+    private var style = 0
+    private var inCellStyles = false
+    private val formats = mutableMapOf<Int, String>()
+    private val styles = mutableListOf<Int>()
     private var epoch = LocalDate.of(1899, 12, 30)
     private var cells = 0
     private var rowCount = 0
@@ -75,6 +105,17 @@ private class WorkbookReader : DefaultHandler() {
     override fun startElement(uri: String, local: String, q: String, attrs: Attributes): Unit {
         when (local) {
             "workbookPr" -> if (attrs.getValue("date1904") in listOf("1", "true")) epoch = LocalDate.of(1904, 1, 1)
+            "numFmt" -> {
+                val id = attrs.getValue("numFmtId").toInt()
+                val format = attrs.getValue("formatCode").orEmpty()
+                require(format.length <= 512 && formats.size < 4096)
+                formats[id] = format
+            }
+            "cellXfs" -> inCellStyles = true
+            "xf" -> if (inCellStyles) {
+                require(styles.size < 65536)
+                styles += attrs.getValue("numFmtId")?.toInt() ?: 0
+            }
             "worksheet" -> dateColumn = -1
             "row" -> {
                 require(++rowCount <= BILL_ROWS + 200)
@@ -83,6 +124,7 @@ private class WorkbookReader : DefaultHandler() {
             "c" -> {
                 require(++cells <= 200000)
                 type = attrs.getValue("t").orEmpty()
+                style = attrs.getValue("s")?.toInt() ?: 0
                 value.clear()
                 val letters = attrs.getValue("r").orEmpty().takeWhile { it in 'A'..'Z' }
                 require(letters.length <= 2)
@@ -104,6 +146,7 @@ private class WorkbookReader : DefaultHandler() {
 
     override fun endElement(uri: String, local: String, q: String): Unit {
         when (local) {
+            "cellXfs" -> inCellStyles = false
             "t", "v" -> capturing = false
             "si" -> {
                 require(strings.size < 100000)
@@ -115,7 +158,10 @@ private class WorkbookReader : DefaultHandler() {
                 if (text.trim() in listOf("交易时间", "创建时间", "交易创建时间")) dateColumn = columns.size
                 val serial = if (columns.size == dateColumn && (type.isEmpty() || type == "n")) text.toDoubleOrNull() else null
                 columns += if (serial != null && serial in 1.0..2958465.0) {
-                    epoch.atStartOfDay().plusSeconds((serial * 86400).roundToLong()).format(excelStamp)
+                    val format = styles.getOrNull(style) ?: 0
+                    val precision = excelPrecision(format, formats[format]) ?:
+                        if (serial % 1.0 == 0.0) ExcelPrecision.Date else ExcelPrecision.Second
+                    epoch.atStartOfDay().plusSeconds((serial * 86400).roundToLong()).format(precision.formatter)
                 } else text
             }
             "row" -> rows += columns

@@ -81,17 +81,26 @@ internal fun BillPanel(s: BillState, pick: () -> Unit, close: () -> Unit, send: 
                     }
                     s.checking != null -> {
                         val line = s.checking
-                        val possible = s.history.filter { it.accountId == line.account && it.txType == line.bill.kind &&
-                            it.amountCents == line.bill.amount && it.occurredAt == line.bill.seconds }
+                        val possible = line.linkable(s.history, s.owner, s.journal)
                         item {
                             Heading("请对照在线流水")
                             Text(line.bill.summary())
-                            Muted("同账户、同时间、方向与金额的流水共 ${possible.size} 笔。结果不明时请稍后核对，重复提交会再次入账。")
+                            s.duplicate?.let { match ->
+                                Text("匹配原单 · ${match.source} · ${match.merchant} · ${match.time} · ${match.direction} ¥${money(match.amount)}")
+                            }
+                            if (line.stage == Stage.Uncertain) {
+                                Muted("本人录入且完全匹配的未关联流水共 ${possible.size} 笔。确认关联后可随本批撤销。")
+                            }
+                            Muted("结果不明时请稍后核对，重复提交会再次入账。")
                         }
-                        items(possible) { tx -> Text("${tx.note} · ${tx.category} · 录入于 ${tx.createdAt.ledgerTime()}") }
+                        itemsIndexed(possible, key = { _, tx -> tx.id }) { i, tx ->
+                            Text("${tx.note} · ${tx.category} · 录入于 ${tx.createdAt.ledgerTime()} · 流水尾号 ${tx.id.takeLast(6)}")
+                            Action("确认关联这笔流水", "import.link.$i", !s.busy) { send(ImportAction.Link(tx)) }
+                        }
                         item {
                             Action("已有该笔，跳过", "import.skip", !s.busy) { send(ImportAction.Resolve(false)) }
-                            Action("确认未入账，允许重试", "import.missing", !s.busy) { send(ImportAction.Resolve(true)) }
+                            val keep = if (s.duplicate == null) "确认未入账，允许重试" else "保留两笔，立即入账"
+                            Action(keep, "import.missing", !s.busy) { send(ImportAction.Resolve(true)) }
                         }
                     }
                     s.batch.isNotEmpty() -> {
@@ -107,7 +116,7 @@ internal fun BillPanel(s: BillState, pick: () -> Unit, close: () -> Unit, send: 
                         items(lines, key = { it.index }) { line ->
                             if (line.stage == Stage.Removed) Muted("第 ${line.index + 1} 笔已移除")
                             else Text("${line.stage.label} · ${line.bill.summary()}")
-                            if (line.stage == Stage.Uncertain) Action("核对流水", "import.check.${line.index}", !s.busy) {
+                            if (line.stage == Stage.Uncertain || line.stage == Stage.Conflict) Action("核对流水", "import.check.${line.index}", !s.busy) {
                                 send(ImportAction.Check(line.index))
                             }
                         }

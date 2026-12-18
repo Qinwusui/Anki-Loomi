@@ -29,6 +29,19 @@ sealed interface ChatNotice {
     data class Read(val pair: String, val through: Long) : ChatNotice
 }
 
+/** null 表示未确认关系，不允许清档。空字符串表示服务器确认已无有效配对。 */
+internal fun Membership.financeRetention(confirmedAbsent: Boolean = false): String? = when {
+    uid.isBlank() -> null
+    paired && pair.id.isNotBlank() -> key
+    pair.status == "pending" || pair.status == "archived" -> ""
+    confirmedAbsent && pair == Couple() -> ""
+    else -> null
+}
+
+/** 登录切换、配对改变后，禁止迟到的网络结果回填旧分区。 */
+internal fun Membership.acceptsFinance(expected: String): Boolean =
+    paired && pair.id.isNotBlank() && uid.isNotBlank() && key == expected
+
 /** 界面和后台工作共享配对状态，账号切换会取消旧连接。 */
 class Sync(private val api: Api, private val storage: Storage, private val context: Context,
     private val io: CoroutineDispatcher) {
@@ -108,30 +121,26 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         }
     }
 
+    private var lastFinanceScope: Pair<String, String>? = null
+
     suspend fun refresh(): Membership = gate.withLock {
         val session = api.sessions.first()
         val next = if (session?.user?.hasGender != true) Membership() else Membership(session.user.id, api.couple())
         if (session?.sessionId == api.sessions.first()?.sessionId) {
             current.value = next
             saveWidgetMeta(next)
+            // 只处理本次登录已完成的在线查询，404 由 Api.couple 映射为默认 Couple。
+            val keep = next.financeRetention(confirmedAbsent = session?.user?.hasGender == true)
+            if (keep != null && lastFinanceScope != (next.uid to keep)) safely {
+                archive().clearOldFinance(next.uid, keep)
+                lastFinanceScope = next.uid to keep
+            }
         }
         current.value
     }
 
     /** 在应用进程作用域中启动。轮询弥补配对状态没有 WS 事件的问题。 */
     suspend fun run(): Unit = coroutineScope {
-        // 冷静期保留恢复机会。退出只隔离，重新登录后根据服务器确认的关系清理。
-        launch {
-            member.map { it.uid to if (it.paired) it.key else "" }.distinctUntilChanged().collect { (uid, keep) ->
-                if (uid.isNotEmpty()) safely {
-                    gate.withLock {
-                        val active = current.value
-                        if (active.uid == uid && (if (active.paired) active.key else "") == keep)
-                            archive().clearOldBillImports(uid, keep)
-                    }
-                }
-            }
-        }
         launch { readings() }
         launch { safely { archive().clearPresence() } }
         launch {
@@ -311,9 +320,19 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         }
     }
 
+    /** 仅允许相同关系回写完整账本，与归档清理共用配对锁。 */
+    suspend fun saveFinanceLedger(key: String, accounts: List<Account>, rows: List<Transaction>): Unit = gate.withLock {
+        val active = current.value
+        require(active.acceptsFinance(key) && accounts.all { it.coupleId == active.pair.id } &&
+            rows.all { it.coupleId == active.pair.id })
+        val dao = archive()
+        dao.saveAccounts(key, accounts)
+        dao.saveTransactions(key, rows)
+    }
+
     /** 与配对刷新串行，避免旧任务在清理之后复写已解除的配对。 */
     suspend fun saveBillImports(key: String, rows: List<Snapshot>): Unit = gate.withLock {
-        require(current.value.writable && current.value.key == key && rows.all { it.owner == key })
+        require(current.value.writable && current.value.acceptsFinance(key) && rows.all { it.owner == key })
         archive().saveBillImports(rows)
     }
 

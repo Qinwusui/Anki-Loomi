@@ -12,6 +12,9 @@ import com.anki.loomi.database.LoomiDatabase
 import com.anki.loomi.database.Snapshot
 import com.anki.loomi.designsystem.FluentGlassTheme
 import com.anki.loomi.model.Account
+import com.anki.loomi.model.Couple
+import com.anki.loomi.model.Membership
+import com.anki.loomi.model.Transaction
 import com.anki.loomi.model.codec
 import java.time.ZoneId
 import kotlinx.coroutines.test.runTest
@@ -65,6 +68,22 @@ class BillPanelTest {
         }
     }
 
+    @Test fun linkingRequiresSelectingOnesOwnExactTransaction() {
+        val owner = Membership("me", Couple("pair", status = "active"))
+        val bill = readBills(csv.toByteArray(), zone).first()
+        val line = BillLine("batch", 1L, 0, bill, "own", Stage.Uncertain)
+        val tx = Transaction("id1", "pair", "own", operatorId = "me", txType = "expense",
+            amountCents = 225, category = "餐饮", note = "猫店", occurredAt = bill.seconds)
+        val state = BillState(owner = owner, history = listOf(tx.copy(id = "id2", operatorId = "partner"), tx),
+            journal = listOf(line), batch = "batch", checking = line)
+        val actions = mutableListOf<ImportAction>()
+        ui.setContent { FluentGlassTheme { BillPanel(state, {}, {}) { actions += it } } }
+        ui.runOnIdle { assertTrue(actions.isEmpty()) }
+        ui.onNodeWithTag("import.link.1").assertDoesNotExist()
+        ui.onNodeWithTag("import.link.0").performSemanticsAction(SemanticsActions.OnClick)
+        ui.runOnIdle { assertEquals(ImportAction.Link(tx), actions.single()) }
+    }
+
     @Test fun archiveResumesUncertainRowsAndCleansOnlyThePreviousPair() = runTest {
         val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), LoomiDatabase::class.java).build()
         try {
@@ -73,7 +92,15 @@ class BillPanelTest {
             val rows = listOf("me/one", "me/two", "you/one").map { line.snapshot(it) }
             dao.saveBillImports(rows)
             dao.put(Snapshot("me/one", "other", "safe"))
-            dao.clearOldBillImports("me", "me/two")
+            for (row in rows) {
+                dao.saveAccounts(row.owner, emptyList())
+                dao.saveTransactions(row.owner, emptyList())
+            }
+            dao.clearOldFinance("me", "me/two")
+            assertNull(dao.accounts("me/one"))
+            assertNull(dao.transactions("me/one"))
+            assertNotNull(dao.accounts("me/two"))
+            assertNotNull(dao.transactions("you/one"))
             assertTrue(dao.billImports("me/one").isEmpty())
             assertEquals("safe", dao.read("me/one", "other"))
             assertEquals(line, codec.decodeFromString<BillLine>(dao.billImports("me/two").single()))

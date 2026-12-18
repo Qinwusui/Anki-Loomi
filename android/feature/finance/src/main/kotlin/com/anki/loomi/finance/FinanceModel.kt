@@ -119,11 +119,14 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
         job = perform {
             val key = sync.member.value.key
             val archive = sync.archive()
-            render(archive.accounts(key).orEmpty(), archive.transactions(key).orEmpty(), state.value.month)
+            val cachedAccounts = archive.accounts(key).orEmpty()
+            val cachedRows = archive.transactions(key).orEmpty()
+            if (sync.member.value.key != key) return@perform
+            render(cachedAccounts, cachedRows, state.value.month)
             val accounts = api.accounts()
             val rows = api.transactions()
-            archive.saveAccounts(key, accounts)
-            archive.saveTransactions(key, rows)
+            sync.saveFinanceLedger(key, accounts, rows)
+            if (sync.member.value.key != key) return@perform
             render(accounts, rows, state.value.month)
             reduce { copy(loaded = true) }
         }

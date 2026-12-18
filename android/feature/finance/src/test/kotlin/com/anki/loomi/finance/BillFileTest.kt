@@ -86,11 +86,37 @@ class BillFileTest {
         }
     }
 
-    private fun workbook(sheet: String): ByteArray {
+    @Test fun numericExcelDatesUseFormatPrecisionAndMatchTransactionsLaterThatDay() {
+        val styles = """<styleSheet><numFmts>
+            <numFmt numFmtId="165" formatCode="yyyy-mm-dd hh:mm"/>
+            <numFmt numFmtId="166" formatCode="yyyy-mm-dd hh:mm:ss"/>
+            </numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="165"/>
+            <xf numFmtId="166"/></cellXfs></styleSheet>"""
+        val heading = header.split(',').joinToString("") { "<c t=\"str\"><v>$it</v></c>" }
+        val cells = listOf("46023", "46023.5", "46023.5", "46023").mapIndexed { i, serial ->
+            val style = (i + 1) % 4
+            val tail = listOf("餐饮", "店", "", "支出", "5.50", "支付成功", "order$i")
+                .joinToString("") { "<c t=\"str\"><v>$it</v></c>" }
+            "<row><c s=\"$style\"><v>$serial</v></c>$tail</row>"
+        }.joinToString("")
+        val book = workbook("<worksheet><sheetData><row>$heading</row>$cells</sheetData></worksheet>", styles)
+        val rows = readBills(book, zone)
+        assertEquals(listOf("2026-01-01", "2026-01-01 12:00", "2026-01-01 12:00:00", "2026-01-01"),
+            rows.map { it.time })
+        val review = reviewBills(rows, emptyList(), emptyList(), zone)
+        assertFalse(review[1].match!!.exact)
+        assertFalse(review[2].match!!.exact)
+    }
+
+    private fun workbook(sheet: String, styles: String = ""): ByteArray {
         val bytes = ByteArrayOutputStream()
         ZipOutputStream(bytes).use { zip ->
             zip.putNextEntry(ZipEntry("xl/worksheets/sheet1.xml"))
             zip.write(sheet.toByteArray())
+            if (styles.isNotEmpty()) {
+                zip.putNextEntry(ZipEntry("xl/styles.xml"))
+                zip.write(styles.toByteArray())
+            }
             zip.putNextEntry(ZipEntry("xl/sharedStrings.xml"))
             zip.write("<sst><si><r><t>小&amp;</t></r><r><t>店</t></r></si></sst>".toByteArray())
         }

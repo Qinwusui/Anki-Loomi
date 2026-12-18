@@ -38,6 +38,7 @@ internal sealed interface ImportAction {
     data object Undo : ImportAction
     data class Check(val index: Int) : ImportAction
     data class Resolve(val missing: Boolean) : ImportAction
+    data class Link(val chosen: Transaction) : ImportAction
 
     sealed interface Edit : ImportAction
     data object Normal : Edit
@@ -58,7 +59,7 @@ internal data class BillState(
     val history: List<Transaction> = emptyList(), val journal: List<BillLine> = emptyList(),
     val rows: List<BillReview> = emptyList(), val account: String = "", val category: String? = null,
     val batch: String = "", val undo: List<UndoBill>? = null, val checked: Set<String> = emptySet(),
-    val checking: BillLine? = null, val busy: Boolean = false, val notice: String = "",
+    val checking: BillLine? = null, val duplicate: BillMatch? = null, val busy: Boolean = false, val notice: String = "",
     val progress: Int = 0,
 ) {
     val lines: List<BillLine> get() = journal.filter { it.batch == batch }.sortedBy { it.index }
@@ -77,7 +78,7 @@ internal data class BillState(
         is ImportAction.Changed -> copy(checked = if (action.id in checked) checked - action.id else checked + action.id)
         ImportAction.Back -> when {
             category != null -> copy(category = null)
-            checking != null -> copy(checking = null)
+            checking != null -> copy(checking = null, duplicate = null)
             undo != null -> copy(undo = null, checked = emptySet())
             batch.isNotEmpty() -> copy(batch = "", notice = "")
             else -> copy(rows = emptyList(), notice = "")
@@ -125,17 +126,29 @@ internal class BillImportModel(
                 val latest = online()
                 val lines = latest.lines
                 require(lines.isNotEmpty() && latest.accounts.any { it.id == lines.first().account })
-                submit(lines)
+                val reviewed = reviewRetry(lines, latest.history, latest.journal, zone)
+                val changed = reviewed.filterIndexed { i, row -> row.stage != lines[i].stage }
+                if (changed.isNotEmpty()) {
+                    require(valid(latest.owner))
+                    sync.saveBillImports(latest.owner.key, changed.map { it.snapshot(latest.owner.key) })
+                }
+                submit(reviewed)
             }
             is ImportAction.Check -> work {
-                val line = online().lines.single { it.index == intent.index && it.stage == Stage.Uncertain }
-                reduce { copy(checking = line) }
+                val current = online()
+                val line = current.lines.single { it.index == intent.index &&
+                    (it.stage == Stage.Uncertain || it.stage == Stage.Conflict) }
+                val duplicate = current.matchFor(line)
+                reduce { copy(checking = line, duplicate = duplicate) }
             }
-            is ImportAction.Resolve -> work {
-                val current = state.value
-                persist(current.owner, requireNotNull(current.checking).checked(intent.missing))
+            is ImportAction.Resolve -> work { resolve(intent.missing) }
+            is ImportAction.Link -> work {
+                val current = online()
+                val line = requireNotNull(current.checking)
+                require(line in current.lines && current.accounts.any { it.id == line.account })
+                persist(current.owner, line.link(intent.chosen, current.history, current.owner, current.journal))
                 reloadJournal(current.owner)
-                reduce { copy(checking = null) }
+                reduce { copy(checking = null, duplicate = null) }
             }
             ImportAction.ReviewUndo -> work {
                 val latest = online()
@@ -260,6 +273,29 @@ internal class BillImportModel(
         require(valid(s.owner))
         reduce { copy(rows = emptyList(), batch = lines.first().batch, journal = lines + journal) }
         submit(lines)
+    }
+
+    private fun BillState.matchFor(line: BillLine): BillMatch? =
+        reviewBills(listOf(line.bill), history, journal, zone, includeBatch = false).single().match
+
+    /** 保留两笔只授权眼前这一笔；候选变动时再次展示，绝不把授权沿用到下一次重试。 */
+    private suspend fun resolve(missing: Boolean) {
+        val current = online()
+        val line = requireNotNull(current.checking)
+        require(line in current.lines)
+        val duplicate = current.matchFor(line)
+        if (missing && current.duplicate != duplicate) {
+            reduce { copy(duplicate = duplicate, notice = "匹配流水有变化，请重新核对。") }
+            return
+        }
+        if (missing && duplicate != null) {
+            require(current.accounts.any { it.id == line.account })
+            submit(listOf(line.checked(true)))
+        } else {
+            persist(current.owner, line.checked(missing))
+            reloadJournal(current.owner)
+        }
+        reduce { copy(checking = null, duplicate = null) }
     }
 
     private suspend fun submit(lines: List<BillLine>) {

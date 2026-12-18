@@ -21,7 +21,7 @@ internal fun Account.canImport(owner: Membership): Boolean =
 @Immutable
 internal data class BillMatch(
     val exact: Boolean, val source: String, val merchant: String, val time: String,
-    val amount: Long, val direction: String, val category: String, val account: String = "",
+    val amount: Long, val direction: String, val category: String, val account: String = "", val transactionId: String = "",
 )
 
 @Immutable
@@ -32,25 +32,25 @@ private data class Fingerprint(val shop: String, val kind: String, val cents: Lo
 
 /** 历史摘要仅在原流水仍存在时生效，撤销后的交易可重新导入。 */
 internal fun reviewBills(
-    rows: List<Bill>, history: List<Transaction>, journal: List<BillLine>, zone: ZoneId,
+    rows: List<Bill>, history: List<Transaction>, journal: List<BillLine>, zone: ZoneId, includeBatch: Boolean = true,
 ): List<BillReview> {
     val orders = mutableMapOf<String, BillMatch>()
     val dates = mutableMapOf<Fingerprint, BillMatch>()
     val coarse = mutableMapOf<Fingerprint, BillMatch>()
     val minutes = mutableMapOf<Pair<Fingerprint, Long>, BillMatch>()
     val previous = journal.filter { it.stage == Stage.Saved }.associateBy { it.transaction?.id }
-    fun index(entry: BillMatch, seconds: Long, digest: String): BillMatch? {
-        val exact = if (digest.isEmpty()) null else orders.putIfAbsent(digest, entry)
+    fun index(entry: BillMatch, seconds: Long, digest: String, add: Boolean = true): BillMatch? {
+        val exact = if (digest.isEmpty()) null else if (add) orders.putIfAbsent(digest, entry) else orders[digest]
         if (entry.merchant.isBlank() || seconds <= 0) return exact?.copy(exact = true)
         val day = Instant.ofEpochSecond(seconds).atZone(zone).toLocalDate().toEpochDay()
         val key = Fingerprint(entry.merchant.trim().lowercase(), entry.direction, entry.amount, day)
-        val sameDay = dates.putIfAbsent(key, entry)
+        val sameDay = if (add) dates.putIfAbsent(key, entry) else dates[key]
         val minute = seconds / 60
         val possible = if (':' !in entry.time) {
-            coarse.putIfAbsent(key, entry)
+            if (add) coarse.putIfAbsent(key, entry)
             sameDay
         } else {
-            val near = minutes.putIfAbsent(key to minute, entry)
+            val near = if (add) minutes.putIfAbsent(key to minute, entry) else minutes[key to minute]
             near ?: minutes[key to minute - 1] ?: minutes[key to minute + 1] ?: coarse[key]
         }
         return exact?.copy(exact = true) ?: possible
@@ -60,14 +60,14 @@ internal fun reviewBills(
         val old = previous[tx.id]?.bill
         val time = old?.time?.takeIf { old.seconds == tx.occurredAt } ?: tx.occurredAt.ledgerTime(zone)
         val entry = BillMatch(false, old?.source ?: "账本", tx.note, time, tx.amountCents,
-            if (tx.txType == "income") "收入" else "支出", tx.category, tx.accountId)
+            if (tx.txType == "income") "收入" else "支出", tx.category, tx.accountId, tx.id)
         index(entry, tx.occurredAt, old?.digest.orEmpty())
     }
     val result = mutableListOf<BillReview>()
     for ((i, bill) in rows.withIndex()) {
         val entry = BillMatch(false, "第 ${i + 1} 笔 · ${bill.source}", bill.merchant, bill.time,
             bill.amount, bill.direction, bill.category)
-        val duplicate = if (bill.selectable) index(entry, bill.seconds, bill.digest) else null
+        val duplicate = if (bill.selectable) index(entry, bill.seconds, bill.digest, includeBatch) else null
         result += BillReview(bill, duplicate)
     }
     return result
@@ -83,7 +83,7 @@ internal fun List<BillReview>.categorize(category: String): List<BillReview> =
 
 /** 只有 New、Failed 可以直接发起请求。进程中断时 Uncertain 不自动重发。 */
 internal enum class Stage(val label: String) {
-    New("待同步"), Failed("失败"), Uncertain("待核对"), Saved("已同步"), Skipped("已跳过"), Removed("已撤销")
+    New("待同步"), Failed("失败"), Uncertain("待核对"), Conflict("重复待核对"), Saved("已同步"), Skipped("已跳过"), Removed("已撤销")
 }
 
 /** 每行独立写入加密档案，交易回包用于撤销前比较。 */
@@ -102,10 +102,38 @@ internal data class BillLine(
     fun input(): TransactionInput = TransactionInput(accountId = account, txType = bill.kind,
         amountCents = bill.amount, category = bill.category, note = bill.merchant, occurredAt = bill.seconds)
 
+    /** 仅供本人选择，已被其他批次认领的流水不能再次归入本批。 */
+    fun linkable(live: List<Transaction>, owner: Membership, journal: List<BillLine>): List<Transaction> {
+        if (!owner.writable || stage != Stage.Uncertain) return emptyList()
+        val claimed = journal.mapNotNullTo(mutableSetOf()) { it.transaction?.id }
+        return live.filter { tx ->
+            tx.id.isNotBlank() && tx.id !in claimed && tx.coupleId == owner.pair.id && tx.operatorId == owner.uid &&
+                tx.accountId == account && tx.occurredAt == bill.seconds && tx.txType == bill.kind &&
+                tx.amountCents == bill.amount && tx.category == bill.category && tx.note == bill.merchant &&
+                tx.toAccountId.isNullOrEmpty() && tx.receiptMediaId.isNullOrEmpty()
+        }
+    }
+
+    /** 用户指认的完整快照必须仍在最新候选中，才恢复订单摘要与撤销权。 */
+    fun link(chosen: Transaction, live: List<Transaction>, owner: Membership, journal: List<BillLine>): BillLine {
+        require(chosen in linkable(live, owner, journal))
+        return copy(stage = Stage.Saved, transaction = chosen)
+    }
+
     /** 结果不确定须本人对照在线流水后明确选择。 */
     fun checked(missing: Boolean): BillLine {
-        require(stage == Stage.Uncertain)
+        require(stage == Stage.Uncertain || stage == Stage.Conflict)
         return copy(stage = if (missing) Stage.New else Stage.Skipped)
+    }
+}
+
+/** 中断后其他批次可能已入账。只与最新在线流水比对，待重试行之间不互相占位。 */
+internal fun reviewRetry(
+    lines: List<BillLine>, live: List<Transaction>, journal: List<BillLine>, zone: ZoneId,
+): List<BillLine> {
+    val reviewed = reviewBills(lines.map { it.bill }, live, journal, zone, includeBatch = false)
+    return lines.mapIndexed { index, line ->
+        if (line.pending && reviewed[index].match != null) line.copy(stage = Stage.Conflict) else line
     }
 }
 

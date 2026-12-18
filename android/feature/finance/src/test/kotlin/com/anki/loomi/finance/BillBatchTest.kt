@@ -82,6 +82,39 @@ class BillBatchTest {
         assertTrue(journal.all { it.stage == Stage.Saved })
     }
 
+    @Test fun retryOfInterruptedBatchDoesNotChargeAnOrderSavedInAnotherBatch() = runTest {
+        val failed = lines()[1].copy(stage = Stage.Failed)
+        val other = failed.copy(batch = "newer", stage = Stage.Saved, transaction = completed(failed))
+        val live = listOf(completed(failed))
+        val partial = listOf(lines()[0].copy(stage = Stage.Skipped), failed)
+        val checked = reviewRetry(partial, live, partial + other, zone)
+        assertEquals(Stage.Conflict, checked[1].stage)
+        submitBills(checked, { true }, { fail("不得发送或标记正在发送") }) { error("重复扣款") }
+        val fresh = failed.copy(bill = failed.bill.copy(digest = "", merchant = "不同商家"))
+        assertTrue(reviewRetry(listOf(fresh), live, partial + other, zone).single().pending)
+        assertEquals(Stage.Conflict, reviewRetry(listOf(failed), live, partial, zone).single().stage)
+    }
+
+    @Test fun uncertainCanOnlyLinkAnUnclaimedMatchingTransactionByItsOwner() {
+        val line = lines().first().copy(stage = Stage.Uncertain)
+        val original = completed(line)
+        val candidates = listOf(original, original.copy(id = "other", operatorId = "other"),
+            original.copy(id = "old", coupleId = "old"), original.copy(id = "diff", note = "不一致"),
+            original.copy(id = "time", occurredAt = original.occurredAt + 1),
+            original.copy(id = "category", category = "不一致"), original.copy(id = "claimed"))
+        val claimed = line.copy(batch = "different", transaction = candidates.last(), stage = Stage.Saved)
+        val eligible = line.linkable(candidates, owner, listOf(line, claimed))
+        assertEquals(listOf(original), eligible)
+        val linked = line.link(original, candidates, owner, listOf(line, claimed))
+        assertEquals(Stage.Saved, linked.stage)
+        assertEquals(original, undoReview(listOf(linked), candidates, listOf(account), owner).single().live)
+        assertTrue(reviewBills(listOf(sample("a")), candidates, listOf(linked), zone).single().match!!.exact)
+        assertEquals(Stage.Skipped, line.checked(false).stage)
+        assertThrows(IllegalArgumentException::class.java) { line.link(original, emptyList(), owner, listOf(line)) }
+        assertTrue(line.copy(stage = Stage.Conflict).linkable(candidates, owner, emptyList()).isEmpty())
+        assertTrue(line.linkable(candidates, owner.copy(uid = "ex"), emptyList()).isEmpty())
+    }
+
     @Test fun pairingChangeOrCancellationStopsWritesImmediately() = runTest {
         var valid = true
         val saved = mutableListOf<BillLine>()

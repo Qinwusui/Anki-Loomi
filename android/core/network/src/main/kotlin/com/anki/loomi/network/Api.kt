@@ -314,6 +314,10 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun focus(value: EntryInput?): List<Entry> =
         if (value == null) call("focus/stop", "{}") else call("focus/start", codec.encodeToString(value))
     suspend fun history(after: Long): List<Message> = call("chat/messages?after_seq=$after")
+    /** 查询旧服务回执也必须验证登录，防止换号后把其他会话的空历史当成未送达。 */
+    suspend fun scheduledHistory(session: String, after: Long): List<Message> =
+        call("chat/messages?after_seq=$after", expectedSessionId = session)
+
     /** 探测新接口只读本人计划，旧服务 404 时可在设备上排队。 */
     suspend fun schedules(session: String, change: ScheduleChange? = null): ScheduledBook =
         call("chat/scheduled", change?.let { codec.encodeToString(it) }, expectedSessionId = session)
@@ -468,12 +472,9 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     }
 
     /** 使用可重新打开的流，避免把 64 MiB 文件整块读入内存。 */
-    suspend fun upload(file: File): Media = uploadForSession(file, null)
-
-    /** 旧服务语音只能在到期、再次确认配对后上传。 */
-    suspend fun uploadForSession(file: File, session: String?): Media = withContext(io) {
+    suspend fun upload(file: File): Media = withContext(io) {
         require(file.length() in 1..67108864L)
-        decode<Media>(authorized(session) { token ->
+        decode<Media>(authorized { token ->
             client.post("$base/api/v1/media/upload") {
                 bearerAuth(token)
                 timeout { requestTimeoutMillis = 180000 }

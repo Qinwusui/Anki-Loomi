@@ -216,7 +216,8 @@ fun ChatScreen(
     var sheet by rememberSaveable { mutableStateOf<Sheet?>(null) }
     var scheduleOpen by remember(member.key) { mutableStateOf(false) }
     if (scheduleOpen && member.writable) {
-        ChatSchedules(s.schedules, s.scheduleBusy, s.scheduleSaved, { send(Intent.Schedule(it)) }) {
+        ChatSchedules(s.schedules, s.scheduleBusy, s.scheduleSaved, { send(Intent.Schedule(it)) },
+            s.schedulePreview, { send(Intent.SchedulePreview(it)) }) {
             if (!s.scheduleBusy) scheduleOpen = false
         }
     }

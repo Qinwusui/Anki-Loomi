@@ -120,6 +120,7 @@ data class DraftInlineImage(
 data class State(
     val schedules: ScheduleView = ScheduleView(),
     val scheduleBusy: Boolean = false,
+    val schedulePreview: Pair<String, File>? = null,
     val scheduleSaved: Int = 0,
     val items: List<ChatListItem> = emptyList(),
     val quote: BubbleItem? = null,
@@ -184,6 +185,7 @@ data class State(
 
 sealed interface Intent {
     data class Schedule(val action: ScheduleAction) : Intent
+    data class SchedulePreview(val row: ScheduledChat?) : Intent
     /** 接收日历选择，不触发实际发送。 */
     data class AttachCycle(val pending: PendingCycleCard) : Intent
     /** 只允许发送用户刚刚确认过的那张卡。 */
@@ -588,6 +590,7 @@ class ChatViewModel(
 ) : ScreenModel<State, Intent>(State()) {
     private val member = sync.member.value
     private var scheduleSession: String? = null
+    private var schedulePreviewJob: Job? = null
     private val cache = File(context.cacheDir, "session-media/" + member.uid + "/" + member.pair.id)
     private val prefetching = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val thumbnailSlots = Semaphore(3)
@@ -660,7 +663,8 @@ class ChatViewModel(
                 val active = sessionId?.takeIf { current.writable && current.key == member.key }
                 if (active != scheduleSession) {
                     scheduleSession = active
-                    reduce { copy(schedules = ScheduleView(), scheduleBusy = false) }
+                    schedulePreviewJob?.cancel()
+                    reduce { copy(schedules = ScheduleView(), scheduleBusy = false, schedulePreview = null) }
                 }
             }
         }
@@ -1264,6 +1268,17 @@ class ChatViewModel(
             return
         }
         when (intent) {
+            is Intent.SchedulePreview -> {
+                schedulePreviewJob?.cancel()
+                reduce { copy(schedulePreview = null) }
+                val row = intent.row ?: return
+                val sid = scheduleSession ?: return
+                schedulePreviewJob = perform {
+                    sync.scheduled.preview(member.key, sid, row) { file ->
+                        if (sid == scheduleSession) reduce { copy(schedulePreview = row.id to file) }
+                    }
+                }
+            }
             is Intent.Schedule -> {
                 if (s.scheduleBusy) return
                 val sid = scheduleSession ?: return
@@ -1272,15 +1287,18 @@ class ChatViewModel(
                     try {
                         val view = sync.scheduled.update(member.key, sid, intent.action)
                         if (sid == scheduleSession) reduce {
-                            val done = intent.action is ScheduleAction.Create || intent.action is ScheduleAction.Move
+                            val done = intent.action is ScheduleAction.Create ||
+                                (intent.action is ScheduleAction.Move && view.warning.isBlank())
                             copy(schedules = view, scheduleSaved = scheduleSaved + if (done) 1 else 0)
                         }
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (failure: Exception) {
                         if (sid == scheduleSession) {
-                            reduce { copy(schedules = schedules.copy(warning = "操作未确认，请刷新计划后重试")) }
-                            emit("操作未确认，请刷新计划后重试")
+                            val reason = if (intent.action is ScheduleAction.Move || intent.action is ScheduleAction.Cancel)
+                                "投递状态未知，操作未确认。请联网刷新核对原计划" else "操作未确认，请刷新计划后重试"
+                            reduce { copy(schedules = schedules.copy(warning = reason)) }
+                            emit(reason)
                         }
                     } finally {
                         if (sid == scheduleSession) reduce { copy(scheduleBusy = false) }

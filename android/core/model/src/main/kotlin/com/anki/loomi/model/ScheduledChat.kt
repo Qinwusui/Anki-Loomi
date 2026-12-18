@@ -15,6 +15,10 @@ data class ScheduledChat(
     val delegating: Boolean = false,
     val prepared: PreparedMedia? = null,
     val attempted: Boolean = false,
+    /** 已发起最终提交而尚未取得可靠回执。旧记录保守视为未决。 */
+    val awaitingReceipt: Boolean = attempted,
+    /** 首次发起时已连续漫游到的位置，仅用于按原会话补查后续消息。 */
+    val after: Long = 0,
 ) {
     override fun toString(): String = "ScheduledChat(revision=$revision)"
 }

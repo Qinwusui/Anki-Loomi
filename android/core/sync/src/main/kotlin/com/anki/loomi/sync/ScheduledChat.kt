@@ -20,10 +20,17 @@ internal enum class Delivery { Server, Wait, Send, Confirm }
 
 internal fun ScheduledChat.delivery(at: Long): Delivery = when {
     delegating || revision > 0 -> Delivery.Server
+    awaitingReceipt -> Delivery.Confirm
     at < due -> Delivery.Wait
     at - due > 1800L -> Delivery.Confirm
     else -> Delivery.Send
 }
+
+/** 旧服务仅识别文件类的音频分片，使用可播放的 m4a，绝不通过普通共享媒体接口上传。 */
+internal val ScheduledChat.usesParts: Boolean get() = kind in setOf("image", "voice", "file")
+
+internal fun ScheduledChat.localMessage(): Outgoing =
+    Outgoing(id, if (kind == "voice") "file" else kind, if (kind == "text") body else "", media)
 
 /** 本机与云端的同一标识只显示一次，交接回包丢失时以服务端为准。 */
 internal fun reconcileSchedules(local: List<ScheduledChat>, remote: List<ScheduledChat>): List<ScheduledChat> =
@@ -56,11 +63,14 @@ class ScheduledQueue internal constructor(
 ) {
     private val mutex = Mutex()
     private val scratch = File(context.cacheDir, "scheduled-staging")
+    private val previews = File(context.cacheDir, "scheduled-previews")
+    private val openPreviews = mutableSetOf<File>()
 
     /** 进程在上传中途被系统回收时，下一次启动即清理已解密的临时文件。 */
     internal suspend fun clearStaging(): Unit = withContext(io) {
         mutex.withLock {
             if (scratch.exists()) check(scratch.deleteRecursively())
+            previews.listFiles()?.filterNot { it in openPreviews }?.forEach { it.delete() }
         }
     }
 
@@ -92,7 +102,7 @@ class ScheduledQueue internal constructor(
                 val file = File(uri.path.orEmpty()).canonicalFile
                 require(uri.scheme == "file" && file.parentFile == context.cacheDir.canonicalFile &&
                     file.name.startsWith("voice-") && file.extension == "mp4" && file.length() in 1..MAX_ATTACHMENT_BYTES)
-                PreparedMedia(file.path, name = "语音.mp4", mime = "audio/mp4", kind = "file", sizeBytes = file.length())
+                PreparedMedia(file.path, name = "语音.m4a", mime = "audio/mp4", kind = "file", sizeBytes = file.length())
             }
             else -> {
                 require(uri.scheme == "content")
@@ -110,25 +120,61 @@ class ScheduledQueue internal constructor(
         return row
     }
 
-    /** 只在即将上传时解密一份，成功、失败和取消都删除临时副本。 */
-    private suspend fun upload(who: MediaSession, row: ScheduledChat, legacyVoice: Boolean): String {
+    /** 复用同一分块读取路径。预览和上传各持有独立的临时文件。 */
+    private suspend fun restore(who: MediaSession, row: ScheduledChat, file: File): Unit {
+        val dao = sync.archive()
+        file.outputStream().use { output ->
+            var i = 0
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val part = dao.read(who.member.key, "scheduled-part/${row.id}/${i++}") ?: break
+                output.write(Base64.getDecoder().decode(part))
+            }
+        }
+        check(file.length() == row.prepared?.sizeBytes)
+        verify(who)
+    }
+
+    /** 只允许读取本人当前选中的本机副本，离开预览或会员身份失效时立即销毁临时文件。 */
+    suspend fun preview(owner: String, session: String, row: ScheduledChat, show: (File) -> Unit): Unit {
+        var temp: File? = null
+        try {
+            val file = withContext(io) {
+                mutex.withLock {
+                    val who = MediaSession(sync.member.value, session)
+                    verify(who)
+                    require(who.member.key == owner && row.revision == 0L && row.kind in setOf("voice", "image"))
+                    require(row in rows(owner))
+                    check(previews.isDirectory || previews.mkdirs())
+                    val copy = File.createTempFile("preview-", ".bin", previews)
+                    temp = copy
+                    openPreviews.add(copy)
+                    restore(who, row, copy)
+                    copy
+                }
+            }
+            show(file)
+            awaitCancellation()
+        } finally {
+            withContext(NonCancellable + io) {
+                mutex.withLock {
+                    temp?.let { file ->
+                        openPreviews.remove(file)
+                        file.delete()
+                    }
+                }
+            }
+        }
+    }
+
+    /** 图片、语音和文件均走私有暂存，提交前取消可统一撤销原件。 */
+    private suspend fun upload(who: MediaSession, row: ScheduledChat): String {
         if (row.media.isNotBlank() || row.prepared == null) return row.media
         val metadata = requireNotNull(row.prepared)
         check(scratch.isDirectory || scratch.mkdirs())
         val file = File(scratch, "out.bin")
         try {
-            val dao = sync.archive()
-            file.outputStream().use { output ->
-                var i = 0
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val part = dao.read(who.member.key, "scheduled-part/${row.id}/${i++}") ?: break
-                    output.write(Base64.getDecoder().decode(part))
-                }
-            }
-            check(file.length() == metadata.sizeBytes)
-            verify(who)
-            if (legacyVoice) return api.uploadForSession(file, who.sessionId).id
+            restore(who, row, file)
             return api.uploadAttachment(metadata.copy(path = file.path), who.member.pair.id,
                 row.id, 0, who.sessionId) {}.mediaId
         } finally {
@@ -149,9 +195,10 @@ class ScheduledQueue internal constructor(
     /** 先持久化移交意图。即使网络在服务端提交后中断，设备也不会重复发送。 */
     private suspend fun delegate(who: MediaSession, original: ScheduledChat): Unit {
         require(!original.attempted && original.revision == 0L && original.due > clock())
-        val row = original.copy(delegating = true)
+        val row = original.copy(delegating = true, after = if (original.delegating) original.after
+            else sync.timeline().last(who.member.key) ?: 0)
         save(who, row)
-        val media = upload(who, row, false)
+        val media = upload(who, row)
         change(who, row.copy(media = media), "create", row.due)
         remove(who, row)
     }
@@ -161,6 +208,42 @@ class ScheduledQueue internal constructor(
             val m = codec.decodeFromString<Message>(stored.payload)
             m.senderId == who.member.uid && m.coupleId == who.member.pair.id && m.clientMsgId == row.id
         }
+
+    /** 查到回执才允许视为送达。历史暂时缺失不能证明未发送。 */
+    private suspend fun onlineReceipt(who: MediaSession, row: ScheduledChat): Boolean {
+        sync.refresh()
+        verify(who)
+        var cursor = row.after
+        while (true) {
+            val page = api.scheduledHistory(who.sessionId, cursor)
+            verify(who)
+            check(page.all { it.coupleId == who.member.pair.id })
+            val sent = page.firstOrNull { it.senderId == who.member.uid && it.clientMsgId == row.id }
+            if (sent != null) {
+                sync.receiveSentMedia(who.member, sent)
+                return true
+            }
+            if (page.size < 100) return false
+            val next = page.last().seq
+            check(next > cursor)
+            cursor = next
+        }
+    }
+
+    /** 取消、改期前处理迟到回执。待移交仅在旧创建未生效时以原键重试。 */
+    private suspend fun resolve(who: MediaSession, row: ScheduledChat): Unit {
+        if (delivered(who, row) || ((row.attempted || row.delegating) && onlineReceipt(who, row))) {
+            remove(who, row)
+            throw RequestFailure(409, "消息已送达，无法改期或取消")
+        }
+        if (row.awaitingReceipt) throw RequestFailure(409, "发送结果未知，已暂停重发，请联网刷新核对")
+        if (row.delegating) {
+            val book = api.schedules(who.sessionId)
+            verify(who)
+            check(book.couple == who.member.pair.id)
+            if (book.items.any { it.id == row.id }) throw RequestFailure(409, "原计划已由服务端接管，请核对原时间")
+        }
+    }
 
     /** 每次修改前重读持久化版本，避免过期界面覆盖已执行或改期的任务。 */
     private suspend fun edit(who: MediaSession, action: ScheduleAction): Unit {
@@ -186,16 +269,13 @@ class ScheduledQueue internal constructor(
         }
         if (row.revision == 0L) {
             check(rows(who.member.key).contains(row))
-            if (delivered(who, row)) {
-                remove(who, row)
-                throw RequestFailure(409, "已送达")
-            }
+            resolve(who, row)
         }
         when (action) {
             is ScheduleAction.Delegate -> delegate(who, row)
             is ScheduleAction.Cancel -> {
                 if (row.revision > 0 || row.delegating) change(who, row, "cancel")
-                else if (row.attempted && row.kind in listOf("image", "file")) {
+                else if (row.attempted && row.usesParts) {
                     api.cancelAttachments(who.member.pair.id, row.id, who.sessionId)
                 }
                 if (row.revision == 0L) remove(who, row)
@@ -203,8 +283,8 @@ class ScheduledQueue internal constructor(
             is ScheduleAction.Move -> {
                 require(action.due > clock())
                 if (row.revision > 0) change(who, row, "move", action.due)
+                else if (row.delegating) delegate(who, row.copy(due = action.due))
                 else {
-                    check(!row.delegating)
                     val moved = row.copy(due = action.due)
                     save(who, moved)
                     arm(moved)
@@ -221,26 +301,42 @@ class ScheduledQueue internal constructor(
             check(who.member.key == owner)
             verify(who)
             if (scratch.exists()) check(scratch.deleteRecursively())
+            var warning = ""
             try {
                 edit(who, action)
+            } catch (failure: RequestFailure) {
+                if (failure.status != 409) throw failure
+                warning = when (failure.reason) {
+                    "消息已送达，无法改期或取消", "发送结果未知，已暂停重发，请联网刷新核对",
+                    "原计划已由服务端接管，请核对原时间" -> failure.reason
+                    else -> "原计划状态已变更，本次操作未确认，请核对时间与聊天记录"
+                }
             } finally {
                 scratch.deleteRecursively()
             }
-            var warning = ""
             val remote = try {
                 api.schedules(session).also { check(it.couple == who.member.pair.id) }.items
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
-                if (failure !is RequestFailure || failure.status != 404) warning = "暂时无法核对服务端计划，请刷新"
+                if (warning.isEmpty() && (failure !is RequestFailure || failure.status != 404)) warning = "暂时无法核对服务端计划，请刷新"
                 null
             }
             verify(who)
             val local = rows(owner).filter { row ->
                 val done = (row.delegating || row.attempted) &&
                     (remote.orEmpty().any { it.id == row.id } || delivered(who, row))
-                if (done) remove(who, row)
-                !done
+                val received = if (!done && row.awaitingReceipt && action == ScheduleAction.Refresh) {
+                    try {
+                        onlineReceipt(who, row)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        false
+                    }
+                } else false
+                if (done || received) remove(who, row)
+                !done && !received
             }
             ScheduleView(reconcileSchedules(local, remote.orEmpty()), remote != null, warning)
         }
@@ -281,22 +377,30 @@ class ScheduledQueue internal constructor(
     private suspend fun deliverLocal(who: MediaSession, row: ScheduledChat): Unit {
         verify(who)
         if (delivered(who, row)) return remove(who, row)
-        var current = row.copy(attempted = true)
+        var current = row.copy(attempted = true, awaitingReceipt = false,
+            after = sync.timeline().last(who.member.key) ?: 0)
         save(who, current)
         if (row.prepared != null && row.media.isEmpty()) {
             if (row.delivery(clock()) != Delivery.Send) return
-            current = current.copy(media = upload(who, current, row.kind == "voice"))
+            current = current.copy(media = upload(who, current))
             save(who, current)
         }
         sync.refresh()
         verify(who)
         if (current.delivery(clock()) != Delivery.Send) return
-        val body = if (current.kind == "text") current.body else ""
-        val message = Outgoing(current.id, current.kind, body, current.media)
+        val message = current.localMessage()
         val cid = who.member.pair.id
-        val sent = if (row.kind == "image" || row.kind == "file")
-            api.sendAttachments(cid, message, listOf(current.media), who.sessionId)
-        else api.scheduledSend(who.sessionId, cid, message)
+        // 持久化最终投递边界。未决请求不能被重启、周期唤醒或空历史自动重发。
+        save(who, current.copy(awaitingReceipt = true))
+        verify(who)
+        if (current.delivery(clock()) != Delivery.Send) return save(who, current)
+        val sent = try {
+            if (row.usesParts) api.sendAttachments(cid, message, listOf(current.media), who.sessionId)
+            else api.scheduledSend(who.sessionId, cid, message)
+        } catch (failure: RequestFailure) {
+            if (failure.status in listOf(400, 403, 404)) save(who, current)
+            throw failure
+        }
         check(sent.clientMsgId == row.id && sent.coupleId == cid && sent.senderId == who.member.uid)
         sync.receiveSentMedia(who.member, sent)
         remove(who, row)

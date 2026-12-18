@@ -5,6 +5,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ScheduledChatTest {
+    @Test fun voiceAlwaysUsesPrivatePartsOnLegacy(): Unit {
+        val voice = ScheduledChat("id", 13, "voice", "clip.m4a", media = "part")
+        assertEquals(Outgoing("id", "file", mediaId = "part"), voice.localMessage())
+        assertTrue(voice.usesParts)
+        assertEquals(Delivery.Confirm, voice.copy(awaitingReceipt = true).delivery(14))
+    }
+
     @Test fun restartAndLostAcknowledgement(): Unit {
         val local = ScheduledChat("id", 100L, "text", "private")
         assertEquals(Delivery.Wait, local.delivery(99))

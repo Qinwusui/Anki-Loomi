@@ -47,6 +47,8 @@ internal fun ChatSchedules(
     busy: Boolean,
     saved: Int,
     submit: (ScheduleAction) -> Unit,
+    previewFile: Pair<String, File>?,
+    show: (ScheduledChat?) -> Unit,
     close: () -> Unit,
 ): Unit {
     val context = LocalContext.current
@@ -61,6 +63,7 @@ internal fun ChatSchedules(
     // 切到后台立即停止录音，不把中断的片段当作已确认附件。
     LifecycleResumeEffect(Unit) {
         onPauseOrDispose {
+            preview = null
             recording?.finish(false)
             recording = null
         }
@@ -86,11 +89,13 @@ internal fun ChatSchedules(
     FluentSheet("定时发送", close, Modifier.testTag("scheduled.sheet")) {
         Text(if (view.supported) "保存后上传至服务端，仅自己可见，到时发给对方。"
             else "仅本机排队，需保持登录。断网或省电模式可能延迟。")
+        if (!view.supported) Text("本机计划中的语音会作为可播放的 M4A 音频文件发送。")
         Text("晚到超过 30 分钟会暂停，确认改期后再发。解除配对将取消计划。")
         if (view.warning.isNotEmpty()) Text(view.warning)
         val target = editing
         if (target != null) {
             Text("改期 · ${target.body}", maxLines = 3)
+            if (target.delegating) Text("将先联网核对原计划，仅在未接管且未送达时按新时间移交服务端。")
             FluentButton("退出改期", ButtonStyle.Ghost, Modifier.testTag("scheduled.back")) { editing = null }
         } else if (pick != null || voice != null) {
             Text(if (voice != null) "已录制语音" else "已选择图片或文件 · ${pick?.lastPathSegment?.substringAfterLast('/')}")
@@ -132,6 +137,7 @@ internal fun ChatSchedules(
             Modifier.testTag("scheduled.refresh"), enabled = !busy) { submit(ScheduleAction.Refresh) }
         for (row in view.rows) key(row.id) {
             val scope = when {
+                row.awaitingReceipt -> "发送结果未知 · 本机已停发，请联网刷新核对"
                 row.delegating -> "移交待核对 · 本机已停发"
                 row.revision > 0 -> "已同步 · 服务端"
                 row.attempted -> "仅本机 · 待核对发送结果"
@@ -141,17 +147,39 @@ internal fun ChatSchedules(
             Heading(scheduleTime(row.due), Modifier.testTag("scheduled.item.${row.id}"))
             Text(scope + late)
             Text(row.body, maxLines = if (preview == row) Int.MAX_VALUE else 5)
-            if (!row.delegating) FluentButton(if (late.isEmpty()) "改期" else "确认新时间", ButtonStyle.Tonal,
+            if (row.kind == "voice" && row.revision == 0L && !row.delegating) Text("仅本机发送时为 M4A 音频文件")
+            if (!row.awaitingReceipt) FluentButton(if (late.isEmpty()) "改期" else "确认新时间", ButtonStyle.Tonal,
                 Modifier.testTag("scheduled.move.${row.id}"), enabled = !busy && recording == null) {
                 editing = row
                 time = scheduleTime(maxOf(now() + 600, row.due))
             }
-            if (row.revision == 0L && view.supported && !row.attempted && row.due > now()) {
+            if (row.revision == 0L && view.supported && !row.attempted) {
                 if (preview == row) {
-                    Text("将此条内容及发送时间上传至服务端。确认后本机即停发，其他计划不变。")
-                    FluentButton("确认移交", ButtonStyle.Primary, Modifier.testTag("scheduled.confirm.${row.id}"),
-                        enabled = !busy) { submit(ScheduleAction.Delegate(row)) }
-                } else FluentButton(if (row.delegating) "重试移交" else "预览移交", ButtonStyle.Tonal,
+                    val needsFile = row.kind in setOf("voice", "image")
+                    val file = previewFile?.takeIf { it.first == row.id }?.second
+                    if (needsFile) DisposableEffect(row) {
+                        show(row)
+                        onDispose { show(null) }
+                    }
+                    row.prepared?.let { meta ->
+                        Text("${meta.mime} · ${meta.sizeBytes} 字节", Modifier.testTag("scheduled.info.${row.id}"))
+                    }
+                    if (needsFile && file == null) Text("正在准备预览，失败可关闭后重试")
+                    if (file != null && row.kind == "image") LoomiImage(file, "待移交的图片",
+                        Modifier.fillMaxWidth().heightIn(max = 240.dp).testTag("scheduled.image.${row.id}"))
+                    if (file != null && row.kind == "voice") {
+                        val palette = LocalFluentPalette.current
+                        Box(Modifier.testTag("scheduled.voice.${row.id}")) {
+                            VoiceWaveformPlayer(file, palette.textPrimary, palette.primary)
+                        }
+                    }
+                    if (row.due > now()) {
+                        Text("将此条内容及发送时间上传至服务端。确认后本机即停发，其他计划不变。")
+                        FluentButton("确认移交", ButtonStyle.Primary, Modifier.testTag("scheduled.confirm.${row.id}"),
+                            enabled = !busy && (!needsFile || file != null)) { submit(ScheduleAction.Delegate(row)) }
+                    } else Text("原定时间已过，请先确认新时间。")
+                    FluentButton("关闭预览", ButtonStyle.Ghost, Modifier.testTag("scheduled.hide.${row.id}")) { preview = null }
+                } else FluentButton(if (row.delegating) "核对移交内容" else "预览移交", ButtonStyle.Tonal,
                     Modifier.testTag("scheduled.preview.${row.id}"), enabled = !busy) { preview = row }
             }
             FluentButton("取消发送", ButtonStyle.Danger, Modifier.testTag("scheduled.cancel.${row.id}"),
@@ -165,5 +193,5 @@ internal fun ChatSchedules(
 @Preview
 @Composable
 private fun ChatSchedulesPreview(): Unit {
-    ChatSchedules(ScheduleView(listOf(ScheduledChat("demo", now() + 300, "text", "晚安"))), false, 0, {}, {})
+    ChatSchedules(ScheduleView(listOf(ScheduledChat("demo", now() + 300, "text", "晚安"))), false, 0, {}, null, {}, {})
 }

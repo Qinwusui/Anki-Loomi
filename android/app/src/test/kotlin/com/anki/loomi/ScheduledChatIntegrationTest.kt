@@ -17,6 +17,9 @@ import com.anki.loomi.sync.ScheduleAction
 import com.anki.loomi.sync.ScheduleView
 import com.anki.loomi.sync.Sync
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -24,6 +27,7 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.Answers
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 import org.robolectric.RobolectricTestRunner
@@ -76,6 +80,171 @@ class ScheduledChatIntegrationTest {
             assertEquals("hello", action.text)
             assertTrue(action.remote)
             assertTrue(events.none { it is Intent.Send })
+        }
+    }
+
+    /** 同名录音需能在移交前区分，未经成功读取不得确认上传。 */
+    @Test fun voicePreviewBoundToSelectedRow(): Unit {
+        val events = mutableListOf<Intent>()
+        val part = PreparedMedia("", name = "clip.m4a", mime = "audio/mp4", kind = "file", sizeBytes = 400)
+        val row = ScheduledChat("record", now()+600, "voice", "同名.m4a", prepared = part)
+        val other = row.copy(id = "other")
+        ui.setContent {
+            FluentGlassTheme {
+                CompositionLocalProvider(LocalMember provides Membership("me", pair)) {
+                    ChatScreen(State(schedules = ScheduleView(listOf(row, other), true))) { events.add(it) }
+                }
+            }
+        }
+        ui.onNodeWithTag("chat.scheduled").performClick()
+        ui.onNodeWithTag("scheduled.preview.other").performScrollTo().performClick()
+        ui.onNodeWithTag("scheduled.info.other").assertTextContains("400 字节", substring = true)
+        ui.onNodeWithTag("scheduled.confirm.other").assertIsNotEnabled()
+        ui.runOnIdle { assertEquals(Intent.SchedulePreview(other), events.filterIsInstance<Intent.SchedulePreview>().last()) }
+        ui.onNodeWithTag("scheduled.hide.other").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(Intent.SchedulePreview(null), events.filterIsInstance<Intent.SchedulePreview>().last()) }
+    }
+
+    /** 私密语音分片上传后掉线，取消必须同时清理服务端，不能留下普通共享媒体。 */
+    @Test fun offlineAfterVoiceUploadCanCancelPrivatePart(): Unit = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(app, LoomiDatabase::class.java).build()
+        val file = File.createTempFile("clip", ".m4a", app.cacheDir)
+        try {
+            file.writeBytes(ByteArray(300) { 42 })
+            val dao = db.archive()
+            val part = PreparedMedia("", name = "clip.m4a", mime = "audio/mp4", kind = "file", sizeBytes = file.length())
+            val row = ScheduledChat(messageKey(), now()-10, "voice", part.name, prepared = part)
+            dao.saveScheduled(owner, row, file)
+            var checks = 0
+            var uploaded = false
+            var cancelled = false
+            val api = mock(Api::class.java) { invocation ->
+                when (invocation.method.name) {
+                    "getSessions" -> flowOf(Session(User("me", gender = "female"), "sid", "", "", 0))
+                    "couple" -> {
+                        if (++checks == 2) throw RequestFailure(503, "offline")
+                        pair
+                    }
+                    "uploadAttachment" -> {
+                        val upload = invocation.arguments[0] as PreparedMedia
+                        assertEquals("file", upload.kind)
+                        assertEquals("audio/mp4", upload.mime)
+                        assertEquals(row.id, invocation.arguments[2])
+                        uploaded = true
+                        ChatAttachment("mid", kind = "file", mime = upload.mime, name = upload.name, sizeBytes = upload.sizeBytes)
+                    }
+                    "cancelAttachments" -> {
+                        assertEquals(row.id, invocation.arguments[1])
+                        cancelled = true
+                        Unit
+                    }
+                    "scheduledHistory" -> emptyList<Message>()
+                    "upload", "sendAttachments", "scheduledSend" -> fail("early publication")
+                    else -> Answers.RETURNS_DEFAULTS.answer(invocation)
+                }
+            }
+            val storage = mock(Storage::class.java)
+            `when`(storage.open()).thenReturn(db)
+            val sync = Sync(api, storage, app, StandardTestDispatcher(testScheduler))
+            try { sync.scheduled.deliverDue(); fail() } catch (_: IllegalStateException) {}
+            val saved = codec.decodeFromString<ScheduledChat>(dao.scheduledRows(owner).single())
+            assertTrue(uploaded)
+            assertFalse(saved.awaitingReceipt)
+            sync.scheduled.update(owner, "sid", ScheduleAction.Cancel(saved))
+            assertTrue(cancelled)
+            assertNull(dao.read(owner, "scheduled-part/${row.id}/0"))
+        } finally {
+            file.delete()
+            db.close()
+        }
+    }
+
+    /** 外发回包遗失后既不静默重发，也不允许离线修改或伪报取消。 */
+    @Test fun lostReceiptRequiresServerCheck(): Unit = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(app, LoomiDatabase::class.java).build()
+        try {
+            val api = mock(Api::class.java)
+            val storage = mock(Storage::class.java)
+            `when`(storage.open()).thenReturn(db)
+            `when`(api.sessions).thenReturn(flowOf(Session(User("me", gender = "female"), "sid", "", "", 0)))
+            `when`(api.couple()).thenReturn(pair)
+            val sync = Sync(api, storage, app, StandardTestDispatcher(testScheduler))
+            sync.refresh()
+            val dao = db.archive()
+            val sent = ScheduledChat(messageKey(), now() - 5, "text", "x", attempted = true)
+            val reply = Message("msg", "pair", "me", sent.id, 1, "text", sent.body)
+            dao.saveScheduled(owner, sent, null)
+            `when`(api.scheduledHistory("sid", 0)).thenAnswer { throw RequestFailure(503, "离线") }
+                .thenReturn(emptyList(), listOf(reply))
+            try {
+                sync.scheduled.update(owner, "sid", ScheduleAction.Cancel(sent))
+                fail("false offline cancel")
+            } catch (_: RequestFailure) {}
+            assertEquals(1, dao.scheduledRows(owner).size)
+            val uncertain = sync.scheduled.update(owner, "sid", ScheduleAction.Cancel(sent))
+            assertEquals(sent, uncertain.rows.single())
+            assertTrue(uncertain.warning.contains("未知"))
+            sync.scheduled.deliverDue()
+            val view = sync.scheduled.update(owner, "sid", ScheduleAction.Move(sent, now()+600))
+            assertTrue(view.warning.contains("已送达"))
+            assertTrue(dao.scheduledRows(owner).isEmpty())
+            assertEquals(1, db.timeline().findByToken(owner, sent.id).size)
+        } finally {
+            db.close()
+        }
+    }
+
+    /** 移交未发出，跨过原定时间后允许同一编号改期，附件在本人预览结束后销毁副本。 */
+    @Test fun recoverUnconfirmedHandoffAndDiscardPreview(): Unit = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(app, LoomiDatabase::class.java).build()
+        val file = File.createTempFile("clip", ".m4a", app.cacheDir)
+        try {
+            val api = mock(Api::class.java)
+            val storage = mock(Storage::class.java)
+            `when`(storage.open()).thenReturn(db)
+            `when`(api.sessions).thenReturn(flowOf(Session(User("me", gender = "female"), "sid", "", "", 0)))
+            `when`(api.couple()).thenReturn(pair)
+            val sync = Sync(api, storage, app, StandardTestDispatcher(testScheduler))
+            sync.refresh()
+            val dao = db.archive()
+            val stale = ScheduledChat(messageKey(), now() - 2000, "text", "x", delegating = true)
+            dao.saveScheduled(owner, stale, null)
+            val due = now()+3600
+            val change = ScheduleChange("pair", stale.id, "create", due = due, kind = "text", body = "x")
+            val book = ScheduledBook("pair", listOf(stale.copy(revision = 1, due = due, delegating = false)))
+            `when`(api.scheduledHistory("sid", 0)).thenReturn(emptyList())
+            `when`(api.schedules("sid")).thenReturn(ScheduledBook("pair", emptyList()), book)
+            `when`(api.schedules("sid", change)).thenReturn(book)
+            val view = sync.scheduled.update(owner, "sid", ScheduleAction.Move(stale, due))
+            assertEquals(book.items, view.rows)
+            assertTrue(dao.scheduledRows(owner).isEmpty())
+            // 旧请求在在线核对之后才生效。新移交必须保留原时间并提示冲突。
+            dao.saveScheduled(owner, stale, null)
+            val later = due + 3600
+            `when`(api.schedules("sid")).thenReturn(ScheduledBook("pair", emptyList()), book)
+            `when`(api.schedules("sid", change.copy(due = later))).thenAnswer { throw RequestFailure(409, "conflict") }
+            val conflict = sync.scheduled.update(owner, "sid", ScheduleAction.Move(stale, later))
+            assertEquals(due, conflict.rows.single().due)
+            assertTrue(conflict.warning.contains("未确认"))
+            assertTrue(dao.scheduledRows(owner).isEmpty())
+            file.writeBytes(ByteArray(300_000) { 41 })
+            val part = PreparedMedia("", name = "clip.m4a", mime = "audio/mp4", kind = "file", sizeBytes = file.length())
+            val voice = ScheduledChat(messageKey(), due, "voice", part.name, prepared = part)
+            for (row in listOf(voice, voice.copy(id = messageKey(), kind = "image"))) {
+                dao.saveScheduled(owner, row, file)
+                val ready = CompletableDeferred<File>()
+                val job = async { sync.scheduled.preview(owner, "sid", row) { ready.complete(it) } }
+                val preview = ready.await()
+                assertArrayEquals(file.readBytes(), preview.readBytes())
+                job.cancelAndJoin()
+                assertFalse(preview.exists())
+            }
+        } finally {
+            file.delete()
+            db.close()
         }
     }
 

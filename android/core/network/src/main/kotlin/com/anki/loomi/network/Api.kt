@@ -212,6 +212,14 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         }
     }
 
+    /** 共享打卡由当前会话联网读取，旧服务保留本机功能。 */
+    suspend fun habits(sessionId: String): HabitBook = call("habits", expectedSessionId = sessionId)
+
+    /** 带版本的打卡写入，禁止排队替用户接受邀请。 */
+    suspend fun changeHabit(change: HabitChange, sessionId: String): HabitBook =
+        call("habits", codec.encodeToString(change), expectedSessionId = sessionId)
+
+
     /** 共享家务由当前会话联网读取，旧服务保留本机功能。 */
     suspend fun chores(sessionId: String): ChoreBook = call("chores", expectedSessionId = sessionId)
 

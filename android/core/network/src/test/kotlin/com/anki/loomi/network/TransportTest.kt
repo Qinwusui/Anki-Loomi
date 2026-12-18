@@ -12,6 +12,28 @@ import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 打卡写入不得上送完成者、分值快照或本机历史。 */
+    @Test fun habitsAreBoundToSessionAndUnsupportedIsExplicit(): Unit = runTest {
+        val change = HabitChange("pair", "id", 2, HabitAction.Mark, date = "2026-12-18")
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/habits", request.url.encodedPath)
+            if (request.method == HttpMethod.Get) respondOk("""{"couple":"pair","items":[],"revision":0,"available":0,"pool":0,"chorePoints":0,"habitPoints":0}""")
+            else {
+                val body = request.body.toByteArray().decodeToString()
+                assertEquals(setOf("couple", "id", "revision", "action", "date"), codec.parseToJsonElement(body).jsonObject.keys)
+                respond("", HttpStatusCode.NotFound)
+            }
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try { api.changeHabit(change, "old"); fail() }
+            catch (e: RequestFailure) { assertEquals(401, e.status) }
+            assertEquals("pair", api.habits("s").couple)
+            try { api.changeHabit(change, "s"); fail() }
+            catch (e: RequestFailure) { assertEquals(404, e.status) }
+        }
+    }
+
     /** 家务写入不得上送完成者、分值快照或本机历史。 */
     @Test fun choresAreBoundToSessionAndUnsupportedIsExplicit(): Unit = runTest {
         val change = ChoreChange("pair", "id", 2, ChoreAction.Done, date = "2026-12-18")

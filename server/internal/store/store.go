@@ -91,6 +91,7 @@ type Couples interface {
 type Group struct {
 	Calendar    Calendar
 	Todos       Todos
+	Habits      Habits
 	Chores      Chores
 	Attachments Attachments
 	Pair        Pair

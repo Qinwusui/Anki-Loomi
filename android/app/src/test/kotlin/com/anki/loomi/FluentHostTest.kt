@@ -30,6 +30,8 @@ import com.anki.loomi.anniversary.LifeHomeScreen
 import com.anki.loomi.anniversary.LifeHomeState
 import com.anki.loomi.anniversary.CalendarState
 import com.anki.loomi.anniversary.CalendarIntent
+import com.anki.loomi.anniversary.HabitState
+import com.anki.loomi.anniversary.HabitIntent
 import com.anki.loomi.anniversary.ChoreState
 import com.anki.loomi.anniversary.ChoreIntent
 import com.anki.loomi.anniversary.TodoIntent
@@ -517,6 +519,38 @@ class FluentHostTest {
         node("life.pending").performClick()
         node("life.failed").performClick()
         ui.runOnIdle { assertEquals(1, chat) }
+    }
+
+    /** 生活首页入口、本人打卡、明确投入及邀请处理。 */
+    @Test fun habitLocalThroughPoolAndConsent(): Unit {
+        val day = LocalDate.parse("2026-12-28")
+        val local = Habit("local", "mine", HabitRule("跳绳", "UTC"), day.toString())
+        val invite = local.copy(id = "inv", revision = 2, owner = "other", start = "")
+        var state by mutableStateOf(HabitState(ready = true, local = listOf(local), now = day.atStartOfDay().toInstant(ZoneOffset.UTC)))
+        var seen: LifeAction? = null
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), habits = state), { seen = it }, {}, {}, {}) }
+        node("life.all").performScrollTo().performClick()
+        node("life.open.Habit").performScrollTo().performClick()
+        node("habit.pool").assertDoesNotExist()
+        node("habit.mark.local").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(LifeAction.CheckIn(HabitIntent.Change(local, HabitAction.Mark, day)), seen)
+            state = state.copy(book = HabitBook("pair", 2, listOf(invite), 8, 0, 8, 0))
+        }
+        node("habit.pool").performScrollTo().performClick()
+        node("habit.amount").performScrollTo().performTextReplacement("9")
+        node("habit.give").assertIsNotEnabled()
+        node("habit.amount").performScrollTo().performTextReplacement("5")
+        node("habit.give").performScrollTo().performClick()
+        ui.runOnIdle {
+            val give = (seen as LifeAction.CheckIn).intent as HabitIntent.Give
+            assertEquals(5L, give.amount)
+            assertEquals(2L, give.revision)
+        }
+        node("sheet.close").performClick()
+        node("life.pending").performScrollTo().performClick()
+        node("habit.join.inv").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(LifeAction.CheckIn(HabitIntent.Change(invite, HabitAction.Join)), seen) }
     }
 
     /** 旧版家务可记录，待处理接受操作只对应所见的邀请版本。 */

@@ -40,7 +40,7 @@ fun LifeHomeRoute(anniversary: () -> Unit, chat: () -> Unit, finance: () -> Unit
     }
 }
 
-private enum class Panel { Chores, Shopping, Tasks, Exchange, Calendar, All, Pending, Device }
+private enum class Panel { Habits, Chores, Shopping, Tasks, Exchange, Calendar, All, Pending, Device }
 
 /** 首页保留常驻纪念和待处理，手机单栏、平板双栏复用同一内容。 */
 @Composable
@@ -61,6 +61,8 @@ fun LifeHomeScreen(
     val quick = remember(prefs, decision != null) { prefs?.quick(decision != null).orEmpty() }
     val calendar = state.calendar
     val chores = state.chores
+    val habits = state.habits
+    val habitDrafts = remember(member.key) { HabitDrafts() }
     // 路由以配对、登录会话和可写状态为键。断网或关闭弹层只保留本人输入。
     val choreDrafts = remember(member.key) { ChoreDrafts(member.uid) }
     val tasks = state.todos
@@ -75,7 +77,10 @@ fun LifeHomeScreen(
         it.difference == DeviceDifference.Conflict || it.difference == DeviceDifference.Delete
     } + (if (calendar.deviceIssue.isNotEmpty()) 1 else 0)
     val choreInbox = chores.inbox(uid)
-    val pending = choreInbox.size + (if (chores.problem.isNotEmpty()) 1 else 0) + tasks.inbox(uid).size + (if (tasks.problem.isNotEmpty()) 1 else 0) + devicePending + calendar.inbox.size + (if (calendar.failed) 1 else 0) + state.failedMessages + (if (next != null) 1 else 0) +
+    val habitInbox = habits.inbox(uid)
+    val habitDue = remember(habits, uid) { habits.due(uid) }
+    val pending = habitInbox.size + (if (habits.problem.isNotEmpty()) 1 else 0) +
+        choreInbox.size + (if (chores.problem.isNotEmpty()) 1 else 0) + tasks.inbox(uid).size + (if (tasks.problem.isNotEmpty()) 1 else 0) + devicePending + calendar.inbox.size + (if (calendar.failed) 1 else 0) + state.failedMessages + (if (next != null) 1 else 0) +
         (if (state.datesFailed || state.localFailed) 1 else 0)
     var panel by rememberSaveable(member.key) { mutableStateOf<Panel?>(null) }
     fun close() {
@@ -93,7 +98,8 @@ fun LifeHomeScreen(
             LifeShortcut.Todo -> panel = Panel.Tasks
             LifeShortcut.Shopping -> panel = Panel.Shopping
             LifeShortcut.Chores -> panel = Panel.Chores
-            LifeShortcut.Habit, LifeShortcut.Travel, LifeShortcut.Collection -> Unit
+            LifeShortcut.Habit -> panel = Panel.Habits
+            LifeShortcut.Travel, LifeShortcut.Collection -> Unit
         }
     }
     FluentPage("life", top = {
@@ -114,6 +120,7 @@ fun LifeHomeScreen(
                     Heading("近期")
                     soon.take(2).forEach { DateLine(it) }
                 }
+                if (habitDue > 0) LifeButton("今天可打卡 · $habitDue", "life.habit.due") { panel = Panel.Habits }
                 if (upcoming.isNotEmpty()) LifeButton("查看待办 · ${upcoming.size}", "life.due") { panel = Panel.Tasks }
                 if (state.datesFailed) Muted("纪念日未能刷新，当前仅显示本机记录")
                 if (current.size > 2 || soon.size > 2) {
@@ -151,6 +158,9 @@ fun LifeHomeScreen(
         }
     })
     when (panel) {
+        Panel.Habits -> FluentSheet("打卡", ::close, Modifier.imePadding().testTag("life.habits")) {
+            HabitPanel(habits, habitDrafts) { send(LifeAction.CheckIn(it)) }
+        }
         Panel.Chores -> FluentSheet("家务", ::close, Modifier.imePadding().testTag("life.chores")) {
             ChorePanel(chores, choreDrafts) { send(LifeAction.Housework(it)) }
         }
@@ -181,6 +191,12 @@ fun LifeHomeScreen(
             }
             if (chores.problem.isNotEmpty()) {
                 LifeButton("家务 · ${chores.problem}", "life.chore.issue") { panel = Panel.Chores }
+            }
+            if (habits.problem.isNotEmpty()) {
+                LifeButton("打卡 · ${habits.problem}", "life.habit.issue") { panel = Panel.Habits }
+            }
+            habitInbox.forEach { row ->
+                HabitOffer(row, habits.now, !habits.busy) { send(LifeAction.CheckIn(it)) }
             }
             choreInbox.forEach { row ->
                 ChoreProposalCard(row, row.dutyDay(chores.now), chores.online && !chores.busy) { send(LifeAction.Housework(it)) }

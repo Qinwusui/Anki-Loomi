@@ -1,0 +1,206 @@
+package com.anki.loomi.anniversary
+
+import androidx.compose.runtime.Immutable
+import com.anki.loomi.model.*
+import com.anki.loomi.network.Api
+import com.anki.loomi.sync.Sync
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.distinctUntilChanged
+
+/** 同意与打卡携带所见计划，投入带有唯一操作 ID 和账本版本。 */
+sealed interface HabitIntent {
+    data object Refresh : HabitIntent
+    data class Add(val rule: HabitRule) : HabitIntent
+    data class Invite(val id: String, val row: Habit, val points: Int) : HabitIntent
+    data class Change(val row: Habit, val action: HabitAction, val date: LocalDate? = null) : HabitIntent
+    data class Give(val id: String, val revision: Long, val amount: Long) : HabitIntent
+}
+
+/** 只有已联网并核对会话时才有共享账本。 */
+@Immutable
+data class HabitState(
+    val ready: Boolean = false, val busy: Boolean = false, val local: List<Habit> = emptyList(),
+    val book: HabitBook? = null, val problem: String = "", val now: Instant = Instant.now(),
+    val saved: Long = 0,
+) {
+    /** 只展示发给本人的邀请。 */
+    fun inbox(uid: String): List<Habit> = book?.items.orEmpty().filter { it.start.isEmpty() && it.owner != uid }
+
+    /** 首页只展示今天仍可签的数量。 */
+    fun due(uid: String): Int = (local + book?.items.orEmpty()).count { row ->
+        val day = row.day(now)
+        day != null && row.canMark(uid, day, day)
+    }
+}
+
+/** 归属生活页 MVI 生命周期。断线后不保留共享内容，也不排队重试。 */
+internal class HabitController(
+    private val api: Api, private val sync: Sync, private val state: () -> HabitState,
+    private val update: (HabitState.() -> HabitState) -> Unit, private val notice: (String) -> Unit,
+    private val task: (suspend CoroutineScope.() -> Unit) -> Job,
+    private val clock: () -> Instant = Instant::now,
+) {
+    private val member = sync.member.value
+    private var session = ""
+    private var watcher: Job? = null
+    private var work: Job? = null
+    private var connected = false
+    private var remote = false
+    private var pending = false
+
+    private fun active(): Boolean = session.isNotBlank() && sync.member.value.key == member.key && sync.member.value.writable
+
+    /** 共享家务也可能改变可用积分。 */
+    fun start(id: String): Unit {
+        stop()
+        session = id
+        if (!active()) return
+        watcher = task {
+            launch {
+                api.events.collect {
+                    if ((it.type == "habits.changed" || it.type == "chores.changed") &&
+                        (it.couple_id.isBlank() || it.couple_id == member.pair.id)) dispatch(HabitIntent.Refresh)
+                }
+            }
+            launch {
+                while (isActive) {
+                    delay(60_000)
+                    update { copy(now = clock()) }
+                }
+            }
+            api.cardOnline.distinctUntilChanged().collect {
+                connected = it
+                if (!it) {
+                    if (remote) {
+                        work?.cancel()
+                        remote = false
+                        pending = false
+                        update { copy(busy = false) }
+                    }
+                    update { copy(book = null) }
+                }
+                dispatch(HabitIntent.Refresh)
+            }
+        }
+    }
+
+    /** 前台退出后清理会话快照。 */
+    fun stop(): Unit {
+        watcher?.cancel()
+        work?.cancel()
+        session = ""
+        connected = false
+        remote = false
+        pending = false
+        update { HabitState(saved = saved) }
+    }
+
+    /** 私人目标、历史与奖励文本不经网络。 */
+    private suspend fun local(intent: HabitIntent): Unit {
+        val now = clock()
+        val rows = sync.editHabits(member.key, session) { old ->
+            when (intent) {
+                HabitIntent.Refresh -> old
+                is HabitIntent.Add -> {
+                    val today = now.atZone(ZoneId.of(intent.rule.zone)).toLocalDate()
+                    require(intent.rule.valid(today))
+                    old + Habit(messageKey(), member.uid, intent.rule, today.toString())
+                }
+                is HabitIntent.Change -> {
+                    require(intent.row in old)
+                    val today = requireNotNull(intent.row.day(now))
+                    val next = intent.row.localChange(intent.action, intent.date ?: today, today, now.epochSecond)
+                    old.map { if (it == intent.row) next else it }
+                }
+                is HabitIntent.Give, is HabitIntent.Invite -> error("需要联网")
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        if (!active()) return
+        update { copy(ready = true, local = rows, now = now, saved = if (intent == HabitIntent.Refresh) saved else saved + 1) }
+        if (intent != HabitIntent.Refresh) notice("已存本机，可查看记录")
+    }
+
+    /** 版本冲突只重读，保持原确认失效。 */
+    private suspend fun read(change: HabitChange?): Unit {
+        remote = true
+        var conflict = false
+        val result = try {
+            if (change == null) api.habits(session) else api.changeHabit(change, session)
+        } catch (e: RequestFailure) {
+            if (change == null || e.status != 409) throw e
+            conflict = true
+            api.habits(session)
+        }
+        currentCoroutineContext().ensureActive()
+        require(active() && connected && result.couple == member.pair.id && result.items.none { it.local })
+        result.items.forEach { if (it.start.isNotEmpty()) LocalDate.parse(it.start) }
+        val savedChange = change != null && !conflict
+        update {
+            copy(book = result, now = clock(), saved = if (savedChange) saved + 1 else saved,
+                problem = if (conflict) "记录或积分已变化，请核对最新明细" else "")
+        }
+        if (savedChange) notice("已同步，可查看记录")
+    }
+
+    /** 拒绝过期确认，刷新事件合并为一次重读。 */
+    fun dispatch(intent: HabitIntent): Unit {
+        if (!active()) return
+        val s = state()
+        if (s.busy) {
+            if (intent == HabitIntent.Refresh) pending = true
+            return
+        }
+        if (!s.ready && intent != HabitIntent.Refresh) return
+        val pair = member.pair.id
+        val cmd = when (intent) {
+            HabitIntent.Refresh, is HabitIntent.Add -> null
+            is HabitIntent.Give -> {
+                if (s.book?.revision != intent.revision || intent.amount !in 1L..s.book.available) return
+                HabitChange(pair, intent.id, intent.revision, HabitAction.Give, amount = intent.amount)
+            }
+            is HabitIntent.Invite -> {
+                if (intent.row !in s.local || intent.points !in 0..100) return
+                HabitChange(pair, intent.id, 0, HabitAction.Invite, rule = intent.row.rule.copy(points = intent.points))
+            }
+            is HabitIntent.Change -> {
+                val row = intent.row
+                if (row.local) {
+                    if (row !in s.local) return
+                    null
+                } else {
+                    if (row !in s.book?.items.orEmpty()) return
+                    HabitChange(pair, row.id, row.revision, intent.action, intent.date?.toString().orEmpty())
+                }
+            }
+        }
+        if (cmd != null && (s.book == null || !connected)) return
+        update { copy(busy = true, problem = "") }
+        remote = cmd != null
+        work = task {
+            try {
+                if (cmd == null) local(intent)
+                if (connected && (cmd != null || intent == HabitIntent.Refresh)) read(cmd)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                val missing = e is RequestFailure && e.status == 404 && intent == HabitIntent.Refresh
+                update {
+                    copy(book = if (remote) null else book, problem = if (missing) "" else "未能核对打卡，请刷新并查看记录")
+                }
+            } finally {
+                if (isActive) {
+                    remote = false
+                    update { copy(busy = false) }
+                    if (pending) {
+                        pending = false
+                        dispatch(HabitIntent.Refresh)
+                    }
+                }
+            }
+        }
+    }
+}

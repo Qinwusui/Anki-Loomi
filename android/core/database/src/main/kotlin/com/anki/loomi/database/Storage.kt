@@ -157,7 +157,7 @@ interface ArchiveDao {
     suspend fun clearOldFinance(uid: String, keep: String): Unit
 
     /** 仅删除当前用户已解除配对的生活偏好、纪念、日程与系统日历关联。 */
-    @Query("DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep AND section IN ('life-home','anniversaries','calendar','device-calendar','todos','chores')")
+    @Query("DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep AND section IN ('life-home','anniversaries','calendar','device-calendar','todos','chores','habits')")
     suspend fun clearOldLife(uid: String, keep: String): Unit
 
     /** posts 的最近一次同步结果。 */

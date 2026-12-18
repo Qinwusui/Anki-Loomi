@@ -250,7 +250,10 @@ internal fun ChorePanel(s: ChoreState, drafts: ChoreDrafts, send: (ChoreIntent) 
     }
     FluentButton("添加家务", ButtonStyle.Love, Modifier.heightIn(min = 48.dp).testTag("chore.add"),
         enabled = enabled) { adding = true }
-    if (s.online) ChoreBalances(s)
+    if (s.online) {
+        Muted("家务小计含已投入积分。可用余额见打卡的共同池。投入后余额不足时不能撤销来源。")
+        ChoreBalances(s)
+    }
     val invited = remember(s.rows) { s.rows.filter { !it.local }.map { it.id }.toSet() }
     if (hasArchive) LifeButton(if (archive) "查看进行中" else "已结束", "chore.archive") { archive = !archive }
     s.rows.filter { it.end.isNotEmpty() == archive }.forEach { row ->

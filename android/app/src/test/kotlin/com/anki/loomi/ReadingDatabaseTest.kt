@@ -53,6 +53,11 @@ class ReadingDatabaseTest {
             val local = PersonalPlan(CalendarItem("one", "me", 0, PlanStatus.Private, plan))
             assertEquals(listOf(local), sync.editCalendar(owner, "sid") { listOf(local) })
             try { sync.editCalendar(owner, "stale") { emptyList() }; fail() } catch (_: IllegalArgumentException) { }
+            val habit = Habit("id", "me", HabitRule("喝水", "UTC"), "2026-12-18")
+            assertEquals(listOf(habit), sync.editHabits(owner, "sid") { listOf(habit) })
+            try { sync.editHabits(owner, "stale") { emptyList() }; fail() } catch (_: IllegalArgumentException) {}
+            try { sync.editHabits(owner, "sid") { listOf(habit.copy(owner = "other")) }; fail() } catch (_: IllegalArgumentException) {}
+            assertEquals(listOf(habit), sync.editHabits(owner, "sid") { it })
             val chore = Chore("id", "me", "洗碗", "UTC", 1, "2026-12-18")
             assertEquals(listOf(chore), sync.editChores(owner, "sid") { listOf(chore) })
             try { sync.editChores(owner, "stale") { emptyList() }; fail() } catch (_: IllegalArgumentException) {}
@@ -84,6 +89,7 @@ class ReadingDatabaseTest {
             try { sync.saveDates(owner, emptyList()); fail() } catch (_: IllegalArgumentException) { }
             assertNull(dao.read(owner, "calendar"))
             assertNull(dao.read(owner, "todos"))
+            assertNull(dao.read(owner, "habits"))
             assertNull(dao.read(owner, "chores"))
             assertNull(dao.read(owner, "device-calendar"))
             assertNull(dao.read(owner, "life-home"))

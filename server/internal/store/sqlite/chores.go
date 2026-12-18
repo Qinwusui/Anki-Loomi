@@ -264,5 +264,21 @@ func (s *scope) Chores(ctx context.Context, in *store.ChoreChange) (book store.C
 		}
 		book.Items = append(book.Items, v)
 	}
+	if in != nil && (in.Action == "Undo" || in.Action == "Done") {
+		// A contribution is final. Reversing income cannot leave the caller overdrawn.
+		ledger, e := s.loadHabits(ctx)
+		if e != nil {
+			return book, false, e
+		}
+		ledger.Balance(s.uid, book)
+		if ledger.Available < 0 {
+			return book, false, store.Conflict
+		}
+		// Even a reversal followed by a redo must invalidate earlier contribution previews.
+		ledger.Revision++
+		if e = s.saveHabits(ctx, ledger); e != nil {
+			return book, false, e
+		}
+	}
 	return book, in != nil, rows.Err()
 }

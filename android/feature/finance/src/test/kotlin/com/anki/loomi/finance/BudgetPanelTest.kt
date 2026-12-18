@@ -1,6 +1,8 @@
 package com.anki.loomi.finance
 
 import android.app.Application
+import android.content.Intent as PlatformIntent
+import org.robolectric.RuntimeEnvironment
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.semantics.SemanticsActions
@@ -41,10 +43,11 @@ class BudgetPanelTest {
         amountCents = 8100, occurredAt = clock.instant().epochSecond - 120)
     private val state = State(accounts = listOf(Account("mine", "pair", "me", "personal", "现金", 0, "CNY")),
         transactions = listOf(tx, tx.copy(id = "receive", txType = "income", amountCents = 1000,
-            occurredAt = tx.occurredAt + 5)), loaded = true)
+            occurredAt = tx.occurredAt + 5)), loaded = true, ledgerKey = member.key)
     private var snapshot: Snapshot? = null
     private var offline = false
     private val store = object : BudgetStore {
+        override fun owns(key: String): Boolean = key == member.key
         override suspend fun read(key: String): String? = snapshot?.takeIf { it.owner == key }?.payload
         override suspend fun write(row: Snapshot): Unit {
             if (offline) throw IOException()
@@ -62,18 +65,30 @@ class BudgetPanelTest {
         ui.setContent {
             FluentGlassTheme {
                 CompositionLocalProvider(LocalMember provides member) {
+                    BudgetVisibility(member, model::accept)
                     LedgerContent(state, null, 0, {}, {}, {}) { close ->
                         BudgetSheet(model.state.collectAsState().value, close, model::accept)
                     }
                 }
             }
         }
-        ui.runOnIdle { model.accept(BudgetAction.Refresh(member, state)) }
+        ui.runOnIdle {
+            model.accept(BudgetAction.Refresh(member, state))
+        }
         ui.onNodeWithTag("finance.list").performScrollToNode(hasTestTag("finance.tools"))
         click("finance.tools")
         click("budget.open")
         ui.onNodeWithTag("budget.day").assertDoesNotExist()
         ui.onNodeWithTag("budget.total").performTextInput("100")
+    }
+
+    @Test fun dateChangeAsksVisibleLedgerToRecheckEvenWithoutNewTransactions(): Unit {
+        var rechecks = 0
+        ui.setContent {
+            BudgetVisibility(member) { if (it == BudgetAction.Recheck) rechecks++ }
+        }
+        ui.runOnIdle { RuntimeEnvironment.getApplication().sendBroadcast(PlatformIntent(PlatformIntent.ACTION_DATE_CHANGED)) }
+        ui.runOnIdle { assertEquals(1, rechecks) }
     }
 
     @Test fun saveRetryAndRefundRequireConfirmation(): Unit {

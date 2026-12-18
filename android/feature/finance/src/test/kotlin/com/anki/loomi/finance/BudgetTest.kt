@@ -83,13 +83,14 @@ class BudgetTest {
     @Test fun alertsPersistThroughRestartReentryAndRefundButRenewNextPeriod(): Unit {
         val at80 = ledger(row("e", 800)).evaluate(book, dec)
         assertEquals(listOf(80, 80, 100), at80.fresh.map { it.percent }.sorted())
-        val restored = codec.decodeFromString<BudgetBook>(at80.updated.snapshot(me.key).payload)
+        assertTrue(at80.updated.notified.isEmpty())
+        val restored = codec.decodeFromString<BudgetBook>(at80.updated.delivered(at80.fresh).snapshot(me.key).payload)
         val ledger = ledger(row("e", 800), row("r", 600, income = true), row("next", 200))
         val refunded = ledger.evaluate(ledger.link(restored, "r", "e"), dec)
         assertTrue(refunded.fresh.isEmpty())
         val reentered = ledger.evaluate(refunded.updated.unlink("r"), dec)
         assertEquals(100, reentered.fresh.single().percent)
-        assertTrue(ledger.evaluate(reentered.updated, dec).fresh.isEmpty())
+        assertTrue(ledger.evaluate(reentered.updated.delivered(reentered.fresh), dec).fresh.isEmpty())
         val next = ledger(row("e", 1000), row("feb", 1600, feb)).evaluate(reentered.updated, feb)
         assertEquals(80, next.fresh.single { it.category.isEmpty() }.percent)
     }

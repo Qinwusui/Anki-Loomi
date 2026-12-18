@@ -53,6 +53,9 @@ internal data class BudgetBook(
         return copy(plans = plans.filterNot { it.scope == scope } + plan)
     }
 
+    /** 只记录已向当前前台身份交付的阈值。 */
+    fun delivered(hits: Set<BudgetHit>): BudgetBook = copy(notified = notified + hits)
+
     /** 解绑不会删除或更改到账流水。 */
     fun unlink(income: String): BudgetBook = copy(refunds = refunds - income)
 

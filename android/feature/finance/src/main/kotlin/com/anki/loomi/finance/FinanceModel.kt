@@ -43,7 +43,9 @@ data class State(val accounts: List<Account> = emptyList(), val transactions: Li
     val month: YearMonth = YearMonth.now(), val summary: List<Summary> = emptyList(),
     val breakdown: List<Pair<String, Long>> = emptyList(), val media: Map<String, File> = emptyMap(),
     val form: Form = Form(), val loaded: Boolean = false,
-    val draftId: Long = 0, val receipt: ReceiptPhase = ReceiptPhase.Empty, val saving: Boolean = false) {
+    val draftId: Long = 0, val receipt: ReceiptPhase = ReceiptPhase.Empty, val saving: Boolean = false,
+    /** 账户与流水归属，空账本也必须有可校验的来源。 */
+    val ledgerKey: String = "") {
     /** 上传失败也需要主动移除，不能静默丢失凭证。 */
     val canRecord: Boolean get() = !saving && (receipt == ReceiptPhase.Empty || receipt == ReceiptPhase.Ready)
 }
@@ -103,7 +105,8 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
         perform { api.events.filter { it.type == "finance.event" }.collect { reload() } }
     }
 
-    private fun render(accounts: List<Account>, rows: List<Transaction>, month: YearMonth) {
+    /** 账本内容、归属和完整性原子发布，缓存绝不继承前一次网络加载的完整标记。 */
+    private fun render(accounts: List<Account>, rows: List<Transaction>, month: YearMonth, key: String, complete: Boolean) {
         val zone = ZoneId.systemDefault()
         val summary = summarize(rows, accounts, sync.member.value.uid, month, zone)
         val breakdown = rows.filter {
@@ -111,7 +114,8 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
         }.groupBy { it.category.ifBlank { "其他" } }
             .mapValues { (_, list) -> list.sumOf { it.amountCents } }
             .toList().sortedByDescending { it.second }.take(5)
-        reduce { copy(accounts = accounts, transactions = rows, month = month, summary = summary, breakdown = breakdown) }
+        reduce { copy(accounts = accounts, transactions = rows, month = month, summary = summary, breakdown = breakdown,
+            ledgerKey = key, loaded = complete) }
     }
 
     private fun reload() {
@@ -122,13 +126,12 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
             val cachedAccounts = archive.accounts(key).orEmpty()
             val cachedRows = archive.transactions(key).orEmpty()
             if (sync.member.value.key != key) return@perform
-            render(cachedAccounts, cachedRows, state.value.month)
+            render(cachedAccounts, cachedRows, state.value.month, key, complete = false)
             val accounts = api.accounts()
             val rows = api.transactions()
             sync.saveFinanceLedger(key, accounts, rows)
             if (sync.member.value.key != key) return@perform
-            render(accounts, rows, state.value.month)
-            reduce { copy(loaded = true) }
+            render(accounts, rows, state.value.month, key, complete = true)
         }
     }
 
@@ -182,7 +185,7 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
             Intent.CancelRecord -> if (!s.saving) resetDraft(Form())
             Intent.ClearReceipt -> if (!s.saving) resetDraft(s.form.copy(receiptMediaId = ""))
             is Intent.Edit -> if (!s.saving) reduce { copy(form = intent.value.copy(receiptMediaId = form.receiptMediaId)) }
-            is Intent.Month -> render(s.accounts, s.transactions, intent.value)
+            is Intent.Month -> render(s.accounts, s.transactions, intent.value, s.ledgerKey, s.loaded)
             Intent.Refresh -> reload()
             is Intent.Create -> perform {
                 val balance = cents(s.form.opening.ifBlank { "0" })

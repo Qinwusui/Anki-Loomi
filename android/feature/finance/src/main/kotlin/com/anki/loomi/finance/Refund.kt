@@ -80,7 +80,7 @@ internal class BudgetLedger(member: Membership, accounts: List<Account>, rows: L
                 }
             }
         }
-        return BudgetReport(cards, fresh, book.copy(refunds = valid, notified = book.notified + fresh))
+        return BudgetReport(cards, fresh, book.copy(refunds = valid))
     }
 
     private companion object {

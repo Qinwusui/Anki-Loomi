@@ -17,14 +17,17 @@ import kotlinx.coroutines.withContext
 
 /** 所有预算读写均经过账号、配对和现有 SQLCipher 归档边界。 */
 internal interface BudgetStore {
+    fun owns(key: String): Boolean
     suspend fun read(key: String): String?
     suspend fun write(row: Snapshot): Unit
 }
 
 /** 与导入记录共用配对锁，防止解除后在旧分区重新创建记录。 */
 internal class LocalBudgetStore(private val sync: Sync) : BudgetStore {
+    override fun owns(key: String): Boolean = sync.member.value.let { it.key == key && it.writable }
+
     override suspend fun read(key: String): String? {
-        require(sync.member.value.key == key && sync.member.value.writable)
+        require(owns(key))
         return sync.archive().read(key, "budgets")
     }
 
@@ -62,6 +65,10 @@ internal data class BudgetState(
 /** 账本更新、表单修改及用户确认分开处理。 */
 internal sealed interface BudgetAction {
     data class Refresh(val member: Membership, val ledger: State) : BudgetAction
+    /** 展示回调仅在对应账本可见时有效，暂停后立即解除。 */
+    data class Visible(val key: String, val show: (String) -> Unit) : BudgetAction
+    data object Hidden : BudgetAction
+    data object Recheck : BudgetAction
     data class Select(val scope: BudgetScope) : BudgetAction
     data class Edit(val value: BudgetForm) : BudgetAction
     data class Link(val income: String, val expense: String) : BudgetAction
@@ -71,27 +78,47 @@ internal sealed interface BudgetAction {
     data object Close : BudgetAction
 }
 
+/** [book] 仅包含已交付的提醒，本轮候选在展示后才并入。 */
+private data class BudgetResult(val state: BudgetState, val book: BudgetBook, val hits: Set<BudgetHit>)
+
 /** 更新账本和手动操作串行提交，确保同一阈值在重入、回落和重启时均只提示一次。 */
 internal class BudgetModel(private val store: BudgetStore, private val worker: CoroutineDispatcher,
     private val clock: Clock) : ScreenModel<BudgetState, BudgetAction>(BudgetState()) {
     private val gate = Mutex()
     private var generation = 0L
     private var source: BudgetAction.Refresh? = null
+    private var visible: BudgetAction.Visible? = null
 
     override fun accept(intent: BudgetAction): Unit {
         when (intent) {
+            is BudgetAction.Visible -> {
+                visible = intent
+                if (source?.member?.key == intent.key) accept(BudgetAction.Recheck)
+                return
+            }
+            BudgetAction.Hidden -> {
+                visible = null
+                return
+            }
+            BudgetAction.Recheck -> Unit
             BudgetAction.Close -> {
                 generation++
                 source = null
+                visible = null
                 reduce { BudgetState() }
                 return
             }
             is BudgetAction.Refresh -> {
                 if (!intent.member.writable || intent.member.pair.id.isBlank()) return accept(BudgetAction.Close)
-                source = intent
                 if (state.value.key != intent.member.key) {
                     generation++
                     reduce { BudgetState(key = intent.member.key) }
+                }
+                // 空账本不能从行内容推断归属，来源不一致时等待当前配对自己的快照。
+                source = intent.takeIf { it.ledger.ledgerKey == it.member.key }
+                if (source == null) {
+                    reduce { BudgetState(key = intent.member.key) }
+                    return
                 }
             }
             is BudgetAction.Edit -> {
@@ -109,15 +136,19 @@ internal class BudgetModel(private val store: BudgetStore, private val worker: C
                 val current = state.value
                 reduce { copy(busy = true, error = "") }
                 try {
-                    val (next, hits) = withContext(worker) { calculate(input, current, intent) }
-                    // 同一会话的下一次刷新会读到已落盘的标记，不能丢掉本次唯一的提醒。
-                    if (session != generation) return@withLock
-                    reduce { next }
-                    if (hits.isNotEmpty()) {
-                        emit(hits.joinToString("、", prefix = "预算提醒 · ") {
+                    val (next, book, hits) = withContext(worker) { calculate(input, current, intent) }
+                    if (session != generation || source !== input) return@withLock
+                    val host = visible
+                    if (hits.isNotEmpty() && host?.key == next.key && store.owns(next.key)) {
+                        // 主线程同步提交给当前前台宿主，未交付就关页时下次仍能从流水重算。
+                        host.show(hits.joinToString("、", prefix = "预算提醒 · ") {
                             "${it.scope.label} ${it.category.ifBlank { "总额" }} ${it.percent}%"
                         })
+                        withContext(worker) {
+                            store.write(book.delivered(hits).snapshot(next.key))
+                        }
                     } else if (intent == BudgetAction.Save) emit("预算已保存到本机")
+                    if (session == generation && source === input) reduce { next }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
@@ -137,9 +168,12 @@ internal class BudgetModel(private val store: BudgetStore, private val worker: C
 
     /** 先落盘再发布新状态，缓存不完整时不清除历史关联。 */
     private suspend fun calculate(input: BudgetAction.Refresh, current: BudgetState,
-        intent: BudgetAction): Pair<BudgetState, Set<BudgetHit>> {
+        intent: BudgetAction): BudgetResult {
         val today = LocalDate.now(clock)
         val key = input.member.key
+        val pair = input.member.pair.id
+        val complete = input.ledger.loaded && input.ledger.ledgerKey == key &&
+            input.ledger.accounts.all { it.coupleId == pair } && input.ledger.transactions.all { it.coupleId == pair }
         val ledger = BudgetLedger(input.member, input.ledger.accounts, input.ledger.transactions, clock.zone)
         val book = store.read(key)?.let { codec.decodeFromString<BudgetBook>(it) } ?: BudgetBook()
         val preferred = (intent as? BudgetAction.Select)?.scope ?: current.scope
@@ -148,11 +182,12 @@ internal class BudgetModel(private val store: BudgetStore, private val worker: C
             BudgetAction.Save -> current.form.applyTo(book, requireNotNull(scope), today)
             is BudgetAction.Link -> ledger.link(book, intent.income, intent.expense)
             is BudgetAction.Unlink -> book.unlink(intent.income)
-            is BudgetAction.Refresh, is BudgetAction.Select, BudgetAction.Retry -> book
-            BudgetAction.Close, is BudgetAction.Edit -> error("表单编辑无需写入")
+            is BudgetAction.Refresh, is BudgetAction.Select, BudgetAction.Retry, BudgetAction.Recheck -> book
+            BudgetAction.Close, is BudgetAction.Edit, is BudgetAction.Visible, BudgetAction.Hidden ->
+                error("界面事件无需写入")
         }
         val report = ledger.evaluate(changed, today)
-        val updated = if (input.ledger.loaded) report.updated else report.updated.copy(refunds = changed.refunds)
+        val updated = if (complete) report.updated else changed
         val plan = updated.plans.find { it.scope == scope }
         val limits = plan?.terms?.lastOrNull()?.limits.orEmpty()
         val form = when {
@@ -170,8 +205,8 @@ internal class BudgetModel(private val store: BudgetStore, private val worker: C
         }
         val result = BudgetState(key, ledger.choices, scope, form, report.cards[scope],
             refunds = updated.refunds, incomes = incomes, expenses = expenses,
-            refundable = remaining, cached = !input.ledger.loaded)
+            refundable = remaining, cached = !complete)
         if (updated != book) store.write(updated.snapshot(key))
-        return result to report.fresh
+        return BudgetResult(result, updated, if (complete) report.fresh else emptySet())
     }
 }

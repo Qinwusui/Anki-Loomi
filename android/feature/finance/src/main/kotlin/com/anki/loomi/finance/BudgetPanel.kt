@@ -1,12 +1,20 @@
 package com.anki.loomi.finance
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent as PlatformIntent
+import android.content.IntentFilter
+import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -24,10 +32,36 @@ internal fun MonitorBudgets(ledger: State, member: Membership): Unit {
     DisposableEffect(model, member.key, member.writable) {
         onDispose { model.accept(BudgetAction.Close) }
     }
-    LaunchedEffect(member.key, member.writable, ledger.accounts, ledger.transactions, ledger.loaded) {
+    BudgetVisibility(member, model::accept)
+    LaunchedEffect(member.key, member.writable, ledger.accounts, ledger.transactions, ledger.loaded, ledger.ledgerKey) {
         model.accept(BudgetAction.Refresh(member, ledger))
     }
     Notices(model.effects)
+}
+
+/** 仅前台账本接收日期变化。系统暂停期间跨过的月界在恢复时补算。 */
+@Composable
+internal fun BudgetVisibility(member: Membership, send: (BudgetAction) -> Unit): Unit {
+    val app = LocalContext.current.applicationContext
+    val dispatch by rememberUpdatedState(send)
+    LifecycleResumeEffect(member.key, member.writable) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: PlatformIntent): Unit = dispatch(BudgetAction.Recheck)
+        }
+        val dates = IntentFilter(PlatformIntent.ACTION_DATE_CHANGED).apply {
+            addAction(PlatformIntent.ACTION_TIME_CHANGED)
+        }
+        // 两项均为受系统保护的广播，旧版系统只使用平台接口。
+        if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(receiver, dates, Context.RECEIVER_NOT_EXPORTED)
+        else app.registerReceiver(receiver, dates)
+        dispatch(BudgetAction.Visible(member.key) { message ->
+            Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
+        })
+        onPauseOrDispose {
+            dispatch(BudgetAction.Hidden)
+            app.unregisterReceiver(receiver)
+        }
+    }
 }
 
 /** 与账本共享同一宿主的屏幕模型，切换配对立即隐藏旧数据。 */
@@ -35,6 +69,7 @@ internal fun MonitorBudgets(ledger: State, member: Membership): Unit {
 internal fun BudgetRoute(close: () -> Unit): Unit {
     val model = koinViewModel<BudgetModel>()
     val state by model.state.collectAsStateWithLifecycle()
+    LaunchedEffect(model) { model.accept(BudgetAction.Recheck) }
     if (state.key == LocalMember.current.key) BudgetSheet(state, close, model::accept)
 }
 

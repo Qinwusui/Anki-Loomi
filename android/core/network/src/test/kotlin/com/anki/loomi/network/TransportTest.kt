@@ -12,6 +12,42 @@ import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 导入与撤销沿用旧路由，同账号其他会话也不能代为提交。 */
+    @Test fun billImportAndUndoAreBoundToTheOpeningSession(): Unit = runTest {
+        val input = TransactionInput(accountId = "own", txType = "expense", amountCents = 550,
+            category = "餐饮", note = "合成商户", occurredAt = 1764588870)
+        var calls = 0
+        val engine = MockEngine { request ->
+            calls++
+            when (request.method) {
+                HttpMethod.Post -> {
+                    assertEquals("/api/v1/finance/transactions", request.url.encodedPath)
+                    assertEquals(input, codec.decodeFromString<TransactionInput>(request.body.toByteArray().decodeToString()))
+                    respondOk("""{"id":"tx","couple_id":"pair","account_id":"own","operator_id":"me"}""")
+                }
+                HttpMethod.Delete -> {
+                    assertEquals("/api/v1/finance/transactions/tx", request.url.encodedPath)
+                    respondOk("""{"deleted":true,"id":"tx"}""")
+                }
+                else -> error("不应发起其他请求")
+            }
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            for (deleting in listOf(true, false)) {
+                try {
+                    if (deleting) api.undoImport("other", "tx") else api.importTransaction("other", input)
+                    fail("切换会话后应停止")
+                } catch (rejected: RequestFailure) {
+                    assertEquals(401, rejected.status)
+                }
+            }
+            assertEquals("tx", api.importTransaction("s", input).id)
+            assertEquals("tx", api.undoImport("s", "tx").id)
+            assertEquals(2, calls)
+        }
+    }
+
     /** 票据只经专用路由，查询与修改画像不能复用其他会话。 */
     @Test fun privateCommandsUseDedicatedVersionedRoutes(): Unit = runTest {
         val request = BotRequest("pair", messageKey(), BotAction.Ask, BotIdentity.Zhang,

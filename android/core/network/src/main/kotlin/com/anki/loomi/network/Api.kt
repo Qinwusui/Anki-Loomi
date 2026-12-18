@@ -307,6 +307,14 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun updateAccount(id: String, name: String): List<Account> =
         call("finance/accounts/$id", codec.encodeToString(AccountUpdate(name)), HttpMethod.Put)
     suspend fun deleteAccount(id: String): Accepted = call("finance/accounts/$id", verb = HttpMethod.Delete)
+    /** 文件导入的写操作固定到打开时的会话，沿用已有服务器协议。 */
+    suspend fun importTransaction(session: String, input: TransactionInput): Transaction =
+        call("finance/transactions", codec.encodeToString(input), expectedSessionId = session)
+
+    /** 撤销同样禁止刷新令牌后跨账号执行。 */
+    suspend fun undoImport(session: String, id: String): Accepted =
+        call("finance/transactions/$id", verb = HttpMethod.Delete, expectedSessionId = session)
+
     suspend fun transactions(): List<Transaction> = call("finance/transactions")
     suspend fun transact(value: TransactionInput): Transaction = call("finance/transactions", codec.encodeToString(value))
     suspend fun deleteTransaction(id: String): Accepted = call("finance/transactions/$id", verb = HttpMethod.Delete)

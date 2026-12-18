@@ -134,6 +134,17 @@ interface ArchiveDao {
     @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section=:section")
     suspend fun read(key: String, section: String): String?
 
+    /** 导入按行归档，整批首次写入使用同一个 Room 事务。 */
+    @Upsert suspend fun saveBillImports(rows: List<Snapshot>): Unit
+
+    /** 一条记录仅占一个结果行，避免大文件超出 CursorWindow 单行限制。 */
+    @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section GLOB 'bill-import/*' ORDER BY rowid DESC")
+    suspend fun billImports(key: String): List<String>
+
+    /** 仅清理本账号已解除的配对，不影响其他用户和其他档案。 */
+    @Query("DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep AND section GLOB 'bill-import/*'")
+    suspend fun clearOldBillImports(uid: String, keep: String): Unit
+
     /** posts 的最近一次同步结果。 */
     suspend fun posts(key: String): List<Post>? =
         read(key, "posts")?.let { codec.decodeFromString<List<Post>>(it) }

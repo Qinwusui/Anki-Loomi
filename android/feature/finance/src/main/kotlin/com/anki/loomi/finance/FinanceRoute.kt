@@ -84,6 +84,7 @@ fun FinanceScreen(
     val editable = remember(s.accounts, member.uid) { s.accounts.filter { it.editableBy(member.uid) } }
     val pools = remember(s.accounts, member.uid) { s.accounts.groupBy { it.pool(member.uid) } }
     // 关闭或切换配对时销毁分析会话，明细授权不进入保存状态。
+    var importing by rememberSaveable(member.key, member.writable) { mutableStateOf(false) }
     var analysis by remember(member.key, member.writable) { mutableStateOf(false) }
     var editor by rememberSaveable { mutableStateOf<Editor?>(null) }
     var editingAccount by remember { mutableStateOf<Account?>(null) }
@@ -121,6 +122,7 @@ fun FinanceScreen(
     LaunchedEffect(targetTransactionTick, targetTransactionId) {
         val id = targetTransactionId ?: return@LaunchedEffect
         analysis = false
+        importing = false
         pendingTargetTxId = id
         if (editor == Editor.Record) send(Intent.CancelRecord)
         editor = null
@@ -162,6 +164,12 @@ fun FinanceScreen(
         if (f.source.isNotBlank()) edit(Form())
         editor = Editor.Account
     }
+    if (importing && member.writable) {
+        BillRoute(s, member) {
+            importing = false
+            send(Intent.Refresh)
+        }
+    }
     if (analysis) {
         AnalysisRoute(s, member, onDismiss = { analysis = false }, onTransaction = { id ->
             analysis = false
@@ -173,6 +181,7 @@ fun FinanceScreen(
             if (member.writable) {
                 FluentButton("记账", ButtonStyle.Primary, Modifier.testTag("ledger.open"), Icons.Rounded.Add,
                     enabled = editable.isNotEmpty()) { record(editable.find { it.id == f.source }?.id ?: editable.first().id) }
+                IconPill(Icons.Rounded.FileOpen, "导入账单", "import.open") { importing = true }
                 FluentButton("账户", ButtonStyle.Ghost, Modifier.testTag("create.open"), Icons.Rounded.Add) { create() }
             }
         }

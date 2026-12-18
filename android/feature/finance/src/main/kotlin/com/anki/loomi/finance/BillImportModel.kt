@@ -1,0 +1,301 @@
+package com.anki.loomi.finance
+
+import android.app.Application
+import android.net.Uri
+import androidx.compose.runtime.Immutable
+import com.anki.loomi.database.Snapshot
+import com.anki.loomi.model.Account
+import com.anki.loomi.model.Membership
+import com.anki.loomi.model.ScreenModel
+import com.anki.loomi.model.Transaction
+import com.anki.loomi.model.codec
+import com.anki.loomi.model.messageKey
+import com.anki.loomi.model.now
+import com.anki.loomi.network.Api
+import com.anki.loomi.sync.Sync
+import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
+
+/** 预览仅在内存，确认后按账号与配对写入 SQLCipher。 */
+internal fun BillLine.snapshot(key: String): Snapshot =
+    Snapshot(key, "bill-import/$batch/$index", codec.encodeToString(this))
+
+/** 单向操作，异步动作都由同一屏幕模型串行接收。 */
+internal sealed interface ImportAction {
+    data class Open(val member: Membership, val ledger: State) : ImportAction
+    data object Close : ImportAction
+    data class Files(val uris: List<Uri>) : ImportAction
+    data object Save : ImportAction
+    data object Retry : ImportAction
+    data object ReviewUndo : ImportAction
+    data object Undo : ImportAction
+    data class Check(val index: Int) : ImportAction
+    data class Resolve(val missing: Boolean) : ImportAction
+
+    sealed interface Edit : ImportAction
+    data object Normal : Edit
+    data object None : Edit
+    data class Toggle(val index: Int) : Edit
+    data class Target(val account: String) : Edit
+    data class Category(val text: String?) : Edit
+    data object Apply : Edit
+    data class Batch(val id: String) : Edit
+    data class Changed(val id: String) : Edit
+    data object Back : Edit
+}
+
+/** 预览、历史和撤销共用实时账户与流水，只有服务端确认的写入才算成功。 */
+@Immutable
+internal data class BillState(
+    val owner: Membership = Membership(), val accounts: List<Account> = emptyList(),
+    val history: List<Transaction> = emptyList(), val journal: List<BillLine> = emptyList(),
+    val rows: List<BillReview> = emptyList(), val account: String = "", val category: String? = null,
+    val batch: String = "", val undo: List<UndoBill>? = null, val checked: Set<String> = emptySet(),
+    val checking: BillLine? = null, val busy: Boolean = false, val notice: String = "",
+    val progress: Int = 0,
+) {
+    val lines: List<BillLine> get() = journal.filter { it.batch == batch }.sortedBy { it.index }
+
+    /** 纯预览修改，确认前不会向服务端发送内容。 */
+    fun edit(action: ImportAction.Edit): BillState = when (action) {
+        ImportAction.Normal -> copy(rows = rows.selectNormal())
+        ImportAction.None -> copy(rows = rows.map { it.copy(bill = it.bill.copy(selected = false)) })
+        is ImportAction.Toggle -> copy(rows = rows.mapIndexed { i, row ->
+            if (i == action.index && row.bill.selectable) row.copy(bill = row.bill.copy(selected = !row.bill.selected)) else row
+        })
+        is ImportAction.Target -> copy(account = action.account)
+        is ImportAction.Category -> copy(category = action.text?.take(100))
+        ImportAction.Apply -> if (category.isNullOrBlank()) this else copy(rows = rows.categorize(category), category = null)
+        is ImportAction.Batch -> copy(batch = action.id, notice = "")
+        is ImportAction.Changed -> copy(checked = if (action.id in checked) checked - action.id else checked + action.id)
+        ImportAction.Back -> when {
+            category != null -> copy(category = null)
+            checking != null -> copy(checking = null)
+            undo != null -> copy(undo = null, checked = emptySet())
+            batch.isNotEmpty() -> copy(batch = "", notice = "")
+            else -> copy(rows = emptyList(), notice = "")
+        }
+    }
+}
+
+/** 打开时锁定会话，离开、切换账号和配对后取消当前任务。 */
+internal class BillImportModel(
+    private val api: Api, private val sync: Sync, private val app: Application, private val io: CoroutineDispatcher,
+) : ScreenModel<BillState, ImportAction>(BillState()) {
+    private var task: Job? = null
+    private var session = ""
+    private val zone = ZoneId.systemDefault()
+
+    override fun accept(intent: ImportAction): Unit {
+        if (intent == ImportAction.Close) {
+            task?.cancel()
+            session = ""
+            reduce { BillState() }
+            return
+        }
+        if (state.value.busy) return
+        when (intent) {
+            ImportAction.Close -> return
+            is ImportAction.Edit -> reduce { edit(intent) }
+            is ImportAction.Open -> {
+                val member = intent.member
+                val editable = intent.ledger.accounts.filter { it.canImport(member) }
+                reduce { BillState(member, editable, intent.ledger.transactions.filter { it.coupleId == member.pair.id }) }
+                work {
+                    val auth = api.sessions.first()
+                    require(auth != null && auth.user.id == member.uid && member.writable)
+                    session = auth.sessionId
+                    val journal = load(member.key)
+                    require(valid(member))
+                    reduce { copy(journal = journal, account = editable.find { it.id == journal.firstOrNull()?.account }?.id
+                        ?: editable.firstOrNull()?.id.orEmpty()) }
+                    if (journal.any { it.stage == Stage.Saved } || editable.isEmpty()) online()
+                }
+            }
+            is ImportAction.Files -> work { preview(intent.uris) }
+            ImportAction.Save -> work { save() }
+            ImportAction.Retry -> work {
+                val latest = online()
+                val lines = latest.lines
+                require(lines.isNotEmpty() && latest.accounts.any { it.id == lines.first().account })
+                submit(lines)
+            }
+            is ImportAction.Check -> work {
+                val line = online().lines.single { it.index == intent.index && it.stage == Stage.Uncertain }
+                reduce { copy(checking = line) }
+            }
+            is ImportAction.Resolve -> work {
+                val current = state.value
+                persist(current.owner, requireNotNull(current.checking).checked(intent.missing))
+                reloadJournal(current.owner)
+                reduce { copy(checking = null) }
+            }
+            ImportAction.ReviewUndo -> work {
+                val latest = online()
+                val preview = undoReview(latest.lines, latest.history, latest.accounts, latest.owner)
+                reduce { copy(undo = preview, checked = emptySet()) }
+            }
+            ImportAction.Undo -> work { undo() }
+        }
+    }
+
+    /** IO 失败保留当前预览。已发请求之后，恢复动作只从持久化结果继续。 */
+    private fun work(block: suspend () -> Unit) {
+        reduce { copy(busy = true, progress = 0, notice = "") }
+        task = perform {
+            try {
+                withContext(io) { block() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                reduce { copy(notice = "未能完成，请检查网络、账户或存储后重试。结果不明时请先核对流水。") }
+            } finally {
+                currentCoroutineContext().ensureActive()
+                reduce { copy(busy = false) }
+            }
+        }
+    }
+
+    private suspend fun valid(owner: Membership): Boolean {
+        currentCoroutineContext().ensureActive()
+        val auth = api.sessions.first()
+        val active = sync.member.value
+        return active.writable && active.key == owner.key && auth?.user?.id == owner.uid && auth.sessionId == session
+    }
+
+    private suspend fun load(key: String): List<BillLine> =
+        sync.archive().billImports(key).map { codec.decodeFromString<BillLine>(it) }
+
+    private suspend fun reloadJournal(owner: Membership) {
+        val journal = load(owner.key)
+        require(valid(owner))
+        reduce { copy(journal = journal) }
+    }
+
+    private suspend fun persist(owner: Membership, line: BillLine) {
+        require(valid(owner))
+        sync.saveBillImports(owner.key, listOf(line.snapshot(owner.key)))
+    }
+
+    /** 同时导入多份，坏文件按序号提示，已解析部分仍可核对。 */
+    private suspend fun preview(uris: List<Uri>) {
+        val current = state.value
+        require(valid(current.owner))
+        if (uris.size !in 1..16) {
+            reduce { copy(notice = "每次请选择 1 至 16 份账单") }
+            return
+        }
+        val parsed = mutableListOf<Bill>()
+        val failed = mutableListOf<Int>()
+        for ((i, uri) in uris.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            try {
+                val rows = runInterruptible {
+                    require(uri.scheme == "content")
+                    val stream = requireNotNull(app.contentResolver.openInputStream(uri))
+                    readBills(stream.use { it.limitedBytes(BILL_BYTES) }, zone)
+                }
+                require(parsed.size + rows.size <= BILL_ROWS)
+                parsed += rows
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failed += i + 1
+            }
+        }
+        val reviewed = reviewBills(parsed, current.history, current.journal, zone)
+        require(valid(current.owner))
+        reduce {
+            copy(rows = reviewed.ifEmpty { rows }, category = null,
+                notice = if (failed.isEmpty()) "" else "第 ${failed.joinToString("、")} 份未导入。请检查空表、格式和大小，压缩包请先解压。")
+        }
+    }
+
+    /** 确认、核对及撤销前获取最新状态，避免在旧缓存上作出不可逆操作。 */
+    private suspend fun online(): BillState {
+        val owner = state.value.owner
+        require(valid(owner))
+        val accounts = api.accounts().filter { it.canImport(owner) }
+        require(valid(owner))
+        val history = api.transactions().filter { it.coupleId == owner.pair.id }
+        val saved = load(owner.key)
+        require(valid(owner))
+        val live = history.mapTo(mutableSetOf()) { it.id }
+        // 仅信任完整在线查询，不根据离线快照判断已删除。
+        val removed = saved.filter { it.stage == Stage.Saved && it.transaction?.id !in live }
+            .map { it.removed().snapshot(owner.key) }
+        if (removed.isNotEmpty()) sync.saveBillImports(owner.key, removed)
+        val journal = if (removed.isEmpty()) saved else load(owner.key)
+        require(valid(owner))
+        reduce {
+            val selected = account.takeIf { old -> accounts.any { it.id == old } }
+                ?: if (rows.isEmpty()) accounts.firstOrNull()?.id.orEmpty() else ""
+            copy(accounts = accounts, history = history, journal = journal, account = selected)
+        }
+        return state.value
+    }
+
+    private suspend fun save() {
+        val s = online()
+        val target = s.accounts.single { it.id == s.account }
+        val refreshed = reviewBills(s.rows.map { it.bill }, s.history, s.journal, zone)
+        val changed = refreshed.mapIndexed { i, row ->
+            if (row.bill.selected && row.match != null && row.match != s.rows[i].match)
+                row.copy(bill = row.bill.copy(selected = false)) else row
+        }
+        if (changed != refreshed) {
+            reduce { copy(rows = changed, notice = "发现新增重复，请核对后再保存。") }
+            return
+        }
+        val lines = newBatch(messageKey(), now(), refreshed.map { it.bill }, target, s.owner)
+        require(valid(s.owner))
+        sync.saveBillImports(s.owner.key, lines.map { it.snapshot(s.owner.key) })
+        require(valid(s.owner))
+        reduce { copy(rows = emptyList(), batch = lines.first().batch, journal = lines + journal) }
+        submit(lines)
+    }
+
+    private suspend fun submit(lines: List<BillLine>) {
+        val owner = state.value.owner
+        try {
+            submitBills(lines, { valid(owner) }, { line ->
+                persist(owner, line)
+                if (line.stage != Stage.Uncertain) reduce { copy(progress = progress + 1) }
+            }) { line ->
+                val tx = api.importTransaction(session, line.input())
+                require(tx.coupleId == owner.pair.id && tx.operatorId == owner.uid)
+                tx
+            }
+        } finally {
+            reloadJournal(owner)
+        }
+    }
+
+    /** 再次对照服务器，若金额、余额或内容有变化则退回预览。 */
+    private suspend fun undo() {
+        val preview = state.value
+        val current = online()
+        val live = undoReview(current.lines, current.history, current.accounts, current.owner)
+        if (preview.undo != live || preview.accounts != current.accounts) {
+            reduce { copy(undo = live, checked = emptySet(), notice = "流水或余额有变化，请重新核对。") }
+            return
+        }
+        try {
+            for (item in live.approved(preview.checked)) {
+                require(valid(current.owner))
+                require(api.undoImport(session, item.live.id).id == item.live.id)
+                persist(current.owner, item.line.removed())
+            }
+        } finally {
+            reloadJournal(current.owner)
+            reduce { copy(undo = null, checked = emptySet()) }
+        }
+    }
+}

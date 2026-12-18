@@ -120,6 +120,18 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
 
     /** 在应用进程作用域中启动。轮询弥补配对状态没有 WS 事件的问题。 */
     suspend fun run(): Unit = coroutineScope {
+        // 冷静期保留恢复机会。退出只隔离，重新登录后根据服务器确认的关系清理。
+        launch {
+            member.map { it.uid to if (it.paired) it.key else "" }.distinctUntilChanged().collect { (uid, keep) ->
+                if (uid.isNotEmpty()) safely {
+                    gate.withLock {
+                        val active = current.value
+                        if (active.uid == uid && (if (active.paired) active.key else "") == keep)
+                            archive().clearOldBillImports(uid, keep)
+                    }
+                }
+            }
+        }
         launch { readings() }
         launch { safely { archive().clearPresence() } }
         launch {
@@ -297,6 +309,12 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             batch?.confirm(it, true)
             notices.emit(ChatNotice.Read(identity.pair.id, it))
         }
+    }
+
+    /** 与配对刷新串行，避免旧任务在清理之后复写已解除的配对。 */
+    suspend fun saveBillImports(key: String, rows: List<Snapshot>): Unit = gate.withLock {
+        require(current.value.writable && current.value.key == key && rows.all { it.owner == key })
+        archive().saveBillImports(rows)
     }
 
     suspend fun archive(): ArchiveDao = storage.open().archive()

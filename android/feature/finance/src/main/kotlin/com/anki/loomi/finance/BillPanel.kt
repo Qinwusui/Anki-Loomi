@@ -1,0 +1,234 @@
+package com.anki.loomi.finance
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.anki.loomi.designsystem.*
+import com.anki.loomi.model.Account
+import com.anki.loomi.model.Membership
+import com.anki.loomi.model.ledgerTime
+import org.koin.compose.viewmodel.koinViewModel
+
+/** 系统文件选择器授予临时读取权，预览结束不保留 URI。 */
+@Composable
+internal fun BillRoute(ledger: State, member: Membership, close: () -> Unit): Unit {
+    val vm = koinViewModel<BillImportModel>()
+    val state by vm.state.collectAsStateWithLifecycle()
+    DisposableEffect(vm, member.key) {
+        vm.accept(ImportAction.Open(member, ledger))
+        onDispose { vm.accept(ImportAction.Close) }
+    }
+    Notices(vm.effects)
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty() && vm.state.value.owner.key == member.key) vm.accept(ImportAction.Files(uris))
+    }
+    if (state.owner.key != member.key) return
+    val back = {
+        if (state.busy || (state.rows.isEmpty() && state.batch.isEmpty())) close()
+        else vm.accept(ImportAction.Back)
+    }
+    FluentSheet("账单导入", back, Modifier.testTag("import.sheet"), sheetGesturesEnabled = false) {
+        BillPanel(state, { picker.launch(arrayOf("*/*")) }, close, vm::accept)
+    }
+}
+
+/** 长账单只创建屏幕内的行，账户、金额和保存操作固定在列表下方。 */
+@Composable
+internal fun BillPanel(s: BillState, pick: () -> Unit, close: () -> Unit, send: (ImportAction) -> Unit): Unit {
+    val selected = remember(s.rows) { s.rows.filter { it.bill.selected } }
+    val account = remember(s.accounts, s.account) { s.accounts.find { it.id == s.account } }
+    val batches = remember(s.journal) { s.journal.groupBy { it.batch } }
+    val lines = remember(s.journal, s.batch) { s.lines }
+    val changed = s.undo
+    Column(Modifier.fillMaxWidth().fillMaxHeight(.88f).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (s.notice.isNotEmpty()) Text(s.notice, Modifier.testTag("import.notice"))
+        if (s.busy) Muted(if (s.progress == 0) "正在处理…" else "已处理 ${s.progress} 笔 · 关闭可暂停")
+        key(s.batch, s.rows.isNotEmpty(), changed != null, s.checking) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("import.list"),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when {
+                    changed != null -> {
+                        item {
+                            Heading("撤销 ${changed.size} 笔中的 ${changed.approved(s.checked).size} 笔")
+                            Muted("撤销会从双方账本删除流水。已修改的项目需要单独勾选。")
+                            for (target in s.accounts.filter { a -> changed.any { it.live.accountId == a.id } }) {
+                                Text("${target.name}  ¥${money(target.balanceCents)} → ¥${money(changed.balanceAfter(target, s.checked))}")
+                            }
+                            if (changed.isEmpty()) Muted("没有可撤销的流水，可能已删除或权限已变更。")
+                        }
+                        items(changed, key = { it.live.id }) { item ->
+                            val tx = item.live
+                            Heading("${tx.note} · ${tx.category}")
+                            Text("${tx.occurredAt.ledgerTime()} · ${if (tx.txType == "income") "收入" else "支出"} ¥${money(tx.amountCents)}")
+                            if (item.changed) {
+                                Muted("已修改 · 原单 ${item.line.bill.summary()}")
+                                Action(if (tx.id in s.checked) "已勾选 · 取消撤销" else "也撤销此笔", "import.changed.${item.line.index}", !s.busy) {
+                                    send(ImportAction.Changed(tx.id))
+                                }
+                            }
+                        }
+                    }
+                    s.checking != null -> {
+                        val line = s.checking
+                        val possible = s.history.filter { it.accountId == line.account && it.txType == line.bill.kind &&
+                            it.amountCents == line.bill.amount && it.occurredAt == line.bill.seconds }
+                        item {
+                            Heading("请对照在线流水")
+                            Text(line.bill.summary())
+                            Muted("同账户、同时间、方向与金额的流水共 ${possible.size} 笔。结果不明时请稍后核对，重复提交会再次入账。")
+                        }
+                        items(possible) { tx -> Text("${tx.note} · ${tx.category} · 录入于 ${tx.createdAt.ledgerTime()}") }
+                        item {
+                            Action("已有该笔，跳过", "import.skip", !s.busy) { send(ImportAction.Resolve(false)) }
+                            Action("确认未入账，允许重试", "import.missing", !s.busy) { send(ImportAction.Resolve(true)) }
+                        }
+                    }
+                    s.batch.isNotEmpty() -> {
+                        item {
+                            Heading(s.accounts.find { it.id == lines.firstOrNull()?.account }?.name ?: "导入批次")
+                            Text(lines.resultSummary(), Modifier.testTag("import.result"))
+                            if (lines.any { it.stage == Stage.Uncertain }) Muted("连接中断或结果不明，请核对后再处理。")
+                            Actions {
+                                if (lines.any { it.pending }) Action("只重试未完成项", "import.retry", !s.busy) { send(ImportAction.Retry) }
+                                if (lines.any { it.stage == Stage.Saved }) Action("预览撤销", "import.undo", !s.busy) { send(ImportAction.ReviewUndo) }
+                            }
+                        }
+                        items(lines, key = { it.index }) { line ->
+                            if (line.stage == Stage.Removed) Muted("第 ${line.index + 1} 笔已移除")
+                            else Text("${line.stage.label} · ${line.bill.summary()}")
+                            if (line.stage == Stage.Uncertain) Action("核对流水", "import.check.${line.index}", !s.busy) {
+                                send(ImportAction.Check(line.index))
+                            }
+                        }
+                    }
+                    s.rows.isNotEmpty() -> {
+                        item {
+                            Heading("仅本机预览 · 共 ${s.rows.size} 笔")
+                            Muted("按原时间入账。失败、关闭和无法识别的记录只供核对。更换设备后可能无法精确识别重复。")
+                            Actions {
+                                Action("选择正常交易", "import.normal", !s.busy) { send(ImportAction.Normal) }
+                                Action("全不选", "import.none", !s.busy) { send(ImportAction.None) }
+                                Action("重选文件", "import.pick", !s.busy, pick)
+                            }
+                            Actions {
+                                for (target in s.accounts) Action(
+                                    (if (target.id == s.account) "✓ " else "") + target.name,
+                                    "import.account.${target.id}", !s.busy
+                                ) { send(ImportAction.Target(target.id)) }
+                            }
+                            if (s.category == null) {
+                                Action("批量改分类", "import.category", !s.busy && selected.isNotEmpty()) {
+                                    send(ImportAction.Category(""))
+                                }
+                            } else {
+                                FluentInput("选中交易的新分类", s.category, Modifier.testTag("import.input")) {
+                                    send(ImportAction.Category(it))
+                                }
+                                Actions {
+                                    Action("应用", "import.apply", s.category.isNotBlank()) { send(ImportAction.Apply) }
+                                    Action("取消", "import.cancelCategory") { send(ImportAction.Back) }
+                                }
+                            }
+                        }
+                        itemsIndexed(s.rows, key = { index, _ -> index }) { index, row ->
+                            PreviewLine(index, row, s, send)
+                        }
+                    }
+                    else -> {
+                        item {
+                            Heading("从微信或支付宝导入")
+                            Muted("选择 CSV 或 XLSX，可多选。压缩包请先自行解压。每份最多 8 MB，每次至多 16 份、合计 5000 笔。")
+                            Muted("文件只在手机上读取。确认前可核对商户、时间与金额，保存后双方可见。")
+                            if (s.accounts.isEmpty()) Text("请先在账本创建可编辑的人民币账户。")
+                            FluentButton("选择账单文件", ButtonStyle.Primary,
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("import.pick"),
+                                enabled = !s.busy && s.accounts.isNotEmpty(), onClick = pick)
+                        }
+                        if (batches.isNotEmpty()) item { Heading("本机导入记录") }
+                        items(batches.values.toList(), key = { it.first().batch }) { batch ->
+                            val head = batch.first()
+                            Text("${head.created.ledgerTime()} · ${s.accounts.find { it.id == head.account }?.name.orEmpty()}")
+                            Muted(batch.resultSummary())
+                            Action("查看批次", "import.batch.${head.batch}", !s.busy) { send(ImportAction.Batch(head.batch)) }
+                        }
+                    }
+                }
+            }
+        }
+        when {
+            changed != null -> {
+                Action("返回批次", "import.back", !s.busy) { send(ImportAction.Back) }
+                FluentButton("确认撤销 ${changed.approved(s.checked).size} 笔", ButtonStyle.Danger,
+                    Modifier.fillMaxWidth().testTag("import.confirmUndo"), enabled = !s.busy && changed.approved(s.checked).isNotEmpty()) {
+                    send(ImportAction.Undo)
+                }
+            }
+            s.batch.isNotEmpty() -> Actions {
+                Action("返回", "import.back", !s.busy) { send(ImportAction.Back) }
+                Action(if (s.busy) "暂停并关闭" else "完成", "import.done", onClick = close)
+            }
+            s.rows.isNotEmpty() -> {
+                val income = remember(selected) { selected.sumOf { if (it.bill.kind == "income") it.bill.amount else 0L } }
+                val expense = remember(selected) { selected.sumOf { if (it.bill.kind == "expense") it.bill.amount else 0L } }
+                HorizontalDivider()
+                PillBadge("${account?.name ?: "请选择账户"} · 保存后双方可见", Tone.Warning)
+                Text("已选 ${selected.size} 笔 · 收入 ¥${money(income)} · 支出 ¥${money(expense)}", Modifier.testTag("import.total"))
+                FluentButton("确认保存", ButtonStyle.Primary, Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("import.save"),
+                    enabled = selected.isNotEmpty() && account != null && !s.busy && s.category == null) { send(ImportAction.Save) }
+            }
+        }
+    }
+}
+
+/** 逐笔核对重复项，保留两笔必须显式操作。 */
+@Composable
+private fun PreviewLine(index: Int, row: BillReview, s: BillState, send: (ImportAction) -> Unit) {
+    val bill = row.bill
+    val original = row.match
+    var expanded by remember(row.match) { mutableStateOf(false) }
+    HorizontalDivider()
+    Heading("${index + 1} · ${bill.merchant.ifEmpty { "未提供商户" }} · ${bill.direction} ¥${money(bill.amount)}")
+    Muted("${bill.source} · ${bill.time} · ${bill.category} · ${bill.status}")
+    if (bill.problem.isNotEmpty()) Muted(bill.problem)
+    if (bill.special) Muted("特殊交易 · 手动选择将按原收支方向记账")
+    if (original != null) {
+        PillBadge(if (original.exact) "同来源订单重复" else "疑似重复", Tone.Warning)
+        if (expanded) {
+            val account = s.accounts.find { it.id == original.account }?.name.orEmpty()
+            Text("原单 · ${original.source} $account · ${original.merchant} · ${original.time} · ${original.category} · ${original.direction} ¥${money(original.amount)}")
+        }
+    }
+    if (bill.selectable) Actions {
+        if (original != null) Action(if (expanded) "收起原单" else "查看原单", "import.original.$index") { expanded = !expanded }
+        val label = when {
+            bill.selected -> "✓ 已选 · 跳过"
+            original != null -> "已跳过 · 保留两笔"
+            else -> "选择"
+        }
+        FluentButton(label, if (bill.selected) ButtonStyle.Primary else ButtonStyle.Tonal,
+            Modifier.heightIn(min = 48.dp).testTag("import.toggle.$index"), enabled = !s.busy) { send(ImportAction.Toggle(index)) }
+    }
+}
+
+private fun Bill.summary(): String = "$source $merchant · $time · $category · $direction ¥${money(amount)} · $status"
+
+private fun List<BillLine>.resultSummary(): String = groupingBy { it.stage }.eachCount().entries
+    .joinToString(" · ") { "${it.key.label} ${it.value} 笔" }
+
+@Preview @Composable
+private fun BillPreview() {
+    FluentGlassTheme {
+        BillPanel(BillState(accounts = listOf(Account(name = "我的钱包"))), {}, {}) {}
+    }
+}

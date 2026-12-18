@@ -2,6 +2,7 @@ package com.anki.loomi.finance
 
 import androidx.compose.runtime.Immutable
 import com.anki.loomi.model.*
+import java.time.Clock
 import java.time.DateTimeException
 import java.time.Instant
 import java.time.YearMonth
@@ -30,8 +31,9 @@ private val BillAction.isConfirmation: Boolean get() = this == BillAction.Confir
 internal data class AnalysisState(
     val accounts: List<Account>,
     val month: YearMonth,
-    val latest: YearMonth,
+    val cloudLatest: YearMonth,
     val writable: Boolean,
+    val localLatest: YearMonth = cloudLatest,
     val scope: BillScope = BillScope.Mine,
     val selected: Set<String> = emptySet(),
     val data: BillSnapshot = BillSnapshot(),
@@ -51,12 +53,24 @@ internal data class AnalysisState(
     val notice: String = "",
 ) {
     companion object {
+        /** 同一时刻分别取设备月份和北京月份，跨年时保留账本的本地选择。 */
+        fun open(member: Membership, ledger: State, clock: Clock): AnalysisState {
+            val now = clock.instant()
+            return open(member, ledger, YearMonth.from(now.atZone(clock.zone)), YearMonth.from(now.atOffset(billZone)))
+        }
+
         /** 仅保留本配对下本人可操作的账户，默认本人全部账户。 */
-        fun open(member: Membership, ledger: State, latest: YearMonth): AnalysisState {
+        fun open(member: Membership, ledger: State, local: YearMonth, cloud: YearMonth = local): AnalysisState {
             val allowed = ledger.accounts.filter { it.coupleId == member.pair.id && it.editableBy(member.uid) }
-            return AnalysisState(allowed, minOf(ledger.month, latest), latest, member.writable).choose(BillScope.Mine)
+            return AnalysisState(allowed, minOf(ledger.month, local), cloud, member.writable, localLatest = local)
+                .choose(BillScope.Mine)
         }
     }
+
+    /** 北京领先时，仅在云端确实可生成报告时才提供额外月份。 */
+    val cloudAvailable: Boolean get() = ready && writable && data.enabled && data.autoChat &&
+        (data.privatePreview || legacyRetry)
+    val lastSelectable: YearMonth get() = if (cloudAvailable) maxOf(localLatest, cloudLatest) else localLatest
 
     /** 只从最新可见列表反查，删除后不持有已失效的报告。 */
     val report: BillReport? get() = data.reports.find { it.id == reportId && reportId.isNotEmpty() }
@@ -108,7 +122,7 @@ internal data class AnalysisState(
             return BillRequest(BillAction.Preview, reportId = target.id, combined = combined,
                 question = text, details = details)
         }
-        if (month > latest || month.year < 1 || selected.isEmpty()) return null
+        if (month > cloudLatest || month.year < 1 || selected.isEmpty()) return null
         val chosen = accounts.filter { it.id in selected && scope.includes(it) }
         if (chosen.size != selected.size) return null
         if (scope != BillScope.Shared && chosen.none(BillScope.Mine::includes)) return null

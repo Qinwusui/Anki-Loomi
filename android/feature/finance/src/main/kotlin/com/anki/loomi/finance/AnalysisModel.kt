@@ -37,7 +37,7 @@ internal sealed interface AnalysisIntent {
 
 /** 分析弹层独享请求与预览。会话变化和弹层关闭都会取消在途网络调用。 */
 internal class AnalysisModel(private val api: Api, private val worker: CoroutineDispatcher,
-    private val budget: BudgetStore, private val clock: Clock) : ScreenModel<AnalysisState?, AnalysisIntent>(null) {
+    private val budget: BudgetStore, private val clock: () -> Clock) : ScreenModel<AnalysisState?, AnalysisIntent>(null) {
     private var identity: Job? = null
     private var request: Job? = null
     private var session: String? = null
@@ -50,7 +50,8 @@ internal class AnalysisModel(private val api: Api, private val worker: Coroutine
             try {
                 val rows = adjustedLedger(ledger.transactions, budget.corrections(key))
                 val book = budget.read(key)?.let { codec.decodeFromString<BudgetBook>(it) } ?: BudgetBook()
-                val reports = localReviews(member, ledger.copy(transactions = rows), book, selected, clock.instant(), clock.zone)
+                val timer = clock()
+                val reports = localReviews(member, ledger.copy(transactions = rows), book, selected, timer.instant(), timer.zone)
                 if (budget.owns(key)) LocalAnalysis(reports, cached = !ledger.loaded) else LocalAnalysis()
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -68,7 +69,7 @@ internal class AnalysisModel(private val api: Api, private val worker: Coroutine
         val s = state.value
         if (intent is AnalysisIntent.Open) {
             stop()
-            val initial = AnalysisState.open(intent.member, intent.ledger, YearMonth.now(billZone))
+            val initial = AnalysisState.open(intent.member, intent.ledger, clock())
             identity = perform {
                 api.sessions.map { it?.takeIf { user -> user.user.id == intent.member.uid }?.sessionId }
                     .distinctUntilChanged().collect { id ->
@@ -99,7 +100,9 @@ internal class AnalysisModel(private val api: Api, private val worker: Coroutine
             is AnalysisIntent.Retry -> s.data.tasks.find { it.requestId == intent.id }?.let { reduce { s.retry(it) } }
             AnalysisIntent.Refresh -> submit(null)
             is AnalysisIntent.Scope -> reduce { s.choose(intent.value) }
-            is AnalysisIntent.Month -> reduce { s.reset().copy(month = intent.value, retryId = "") }
+            is AnalysisIntent.Month -> if (intent.value.year >= 1 && intent.value <= s.lastSelectable) {
+                reduce { s.reset().copy(month = intent.value, retryId = "") }
+            }
             is AnalysisIntent.Toggle -> {
                 val ids = if (intent.id in s.selected) s.selected - intent.id else s.selected + intent.id
                 reduce { s.reset().copy(selected = ids, retryId = "") }

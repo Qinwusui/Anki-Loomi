@@ -110,4 +110,17 @@ class AnalysisUiTest {
         ui.onNodeWithTag("bill.preview").assertDoesNotExist()
         ui.onNodeWithTag("bill.details").assertDoesNotExist()
     }
+
+    @Test fun marksLocalAndCloudOnlyMonthsAtNewYear(): Unit {
+        val january = month.plusMonths(1)
+        var state by mutableStateOf(initial.copy(month = january, localLatest = january))
+        ui.setContent { FluentGlassTheme { AnalysisPanel(state, null, {}, {}, {}) } }
+        ui.onNodeWithTag("bill.month.localOnly").assertExists()
+        ui.onNodeWithTag("bill.preview").assertDoesNotExist()
+        ui.onNodeWithTag("bill.local").assertExists()
+        ui.runOnIdle { state = initial.copy(month = january, cloudLatest = january) }
+        ui.onNodeWithTag("bill.month.cloudOnly").assertExists()
+        ui.onNodeWithTag("bill.local").assertDoesNotExist()
+        ui.onNodeWithTag("bill.preview").assertIsEnabled()
+    }
 }

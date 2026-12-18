@@ -56,7 +56,7 @@ internal fun AnalysisRoute(ledger: State, member: Membership, onDismiss: () -> U
     // 换月、换账号或账本刷新时，先撤下原结果。计算随弹层关闭而取消。
     val local = key(member.key, ledger, month, selected, current.localAllowed, current.busy) {
         produceState<LocalAnalysis?>(null) {
-            if (current.localAllowed && selected.isNotEmpty()) {
+            if (current.localAllowed && selected.isNotEmpty() && month <= current.localLatest) {
                 value = vm.local(member, ledger.copy(month = month), selected)
             }
         }.value
@@ -111,7 +111,7 @@ internal fun AnalysisPanel(s: AnalysisState, live: List<LiveBill>?, onClose: () 
             when {
                 s.busy -> {
                     Muted("正在处理，请稍候…", Modifier.testTag("bill.busy"))
-                    if (!s.ready && s.localAllowed) LocalPanel(local)
+                    if (!s.ready && s.localAllowed && s.month <= s.localLatest) LocalPanel(local)
                 }
                 s.sharing != null -> SharePanel(s, send)
                 s.deletion != null -> DeletePanel(s, send)
@@ -160,11 +160,11 @@ private fun AnalysisPicker(s: AnalysisState, local: LocalAnalysis?, send: (Analy
             send(AnalysisIntent.Month(s.month.minusMonths(1)))
         }
         Heading(s.month.toString())
-        if (s.month < s.latest) {
+        if (s.month < s.lastSelectable) {
             IconPill(Icons.Rounded.ChevronRight, "下月", "bill.next") {
                 send(AnalysisIntent.Month(s.month.plusMonths(1)))
             }
-        } else Muted("本月")
+        } else Muted(if (s.month > s.localLatest) "北京本月" else "本月")
     }
     FluentSegmentedControl(scopes, s.scope.ordinal, tags = scopeTags) {
         send(AnalysisIntent.Scope(BillScope.entries[it]))
@@ -182,12 +182,17 @@ private fun AnalysisPicker(s: AnalysisState, local: LocalAnalysis?, send: (Analy
         }
     }
     HorizontalDivider()
-    LocalPanel(local, s.selected.isEmpty())
+    if (s.month <= s.localLatest) LocalPanel(local, s.selected.isEmpty())
+    else Muted("设备尚在 ${s.localLatest}，${s.month} 仅可查看北京时间的云端月报。",
+        Modifier.testTag("bill.month.cloudOnly"))
     if (s.legacyRetry) {
         Muted("正在补做旧版报告。正式结果会自动发送到两人聊天。")
         Action("改用新的私密分析", "bill.retry.reset") { send(AnalysisIntent.Scope(s.scope)) }
     }
-    if (s.ready && data.enabled && data.autoChat && (data.privatePreview || s.legacyRetry)) {
+    if (s.month > s.cloudLatest) {
+        Muted("北京尚在 ${s.cloudLatest}，暂不能生成 ${s.month} 云端月报。北京时间跨月后重新打开即可。",
+            Modifier.testTag("bill.month.localOnly"))
+    } else if (s.cloudAvailable) {
         HorizontalDivider()
         Heading(if (s.legacyRetry) "旧版 AI 补单" else "AI 月报 · 先本人查看")
         Muted("Gemini 按北京时间分析云端原账收支、上月同期及分类变化，提供异常提示和节省建议。本机预算、退款关联和补差关系不上传，金额可能不同。")
@@ -270,7 +275,7 @@ private fun ReportPanel(s: AnalysisState, report: BillReport, live: List<LiveBil
         }
     }
     val totals = remember(report, sibling, s.combined) { s.aggregate() }
-    totals.forEach { SummaryPanel(it, report.shared || s.combined, report.month == s.latest.toString()) }
+    totals.forEach { SummaryPanel(it, report.shared || s.combined, report.month == s.cloudLatest.toString()) }
     if (s.combined) Muted("合计由程序按币种相加，分类对比和 AI 建议请分别查看。")
     else {
         Heading("AI 解读与建议")
@@ -281,7 +286,8 @@ private fun ReportPanel(s: AnalysisState, report: BillReport, live: List<LiveBil
         if (report.published) Muted("这份解读已分享，报告仍仅本人可见。")
         else if (s.share() != null) Action("分享这份解读", "bill.share") { send(AnalysisIntent.Share) }
         HorizontalDivider()
-        LocalPanel(local)
+        if (report.month <= s.localLatest.toString()) LocalPanel(local)
+        else Muted("设备尚在 ${s.localLatest}，本机分析将在当地跨月后可用。")
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Heading(if (report.privateReview) "实时收支 · 云端原账口径" else "实时收支")

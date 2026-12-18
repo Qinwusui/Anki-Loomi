@@ -2,6 +2,9 @@ package com.anki.loomi.finance
 
 import com.anki.loomi.model.*
 import java.math.BigInteger
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneId
 import java.time.LocalDate
 import java.time.YearMonth
 import org.junit.Assert.*
@@ -99,5 +102,33 @@ class PrivateAnalysisTest {
         assertThrows(IllegalArgumentException::class.java) {
             localReviews(member, all.copy(ledgerKey = "someone"), linked, setOf("m"), now, billZone)
         }
+    }
+
+    @Test fun tokyoNewYearKeepsLocalJanuaryButNeverSendsDecemberForJanuary(): Unit {
+        val clock = Clock.fixed(Instant.parse("2026-12-31T15:30:00Z"), ZoneId.of("Asia/Tokyo"))
+        val january = YearMonth.of(2027, 1)
+        val opened = AnalysisState.open(member, state.copy(month = january), clock)
+        assertEquals(january, opened.month)
+        assertEquals(january, opened.lastSelectable)
+        assertEquals(month, opened.cloudLatest)
+        assertNull(opened.receive(service, null).preview())
+        val december = opened.copy(month = month).receive(service, null)
+        val command = requireNotNull(december.preview())
+        assertEquals("2026-12", command.month)
+        val pending = december.receive(service.copy(token = "once", requestId = "q", preview = "核对"), command)
+        assertNull(pending.copy(month = january).confirm())
+    }
+
+    @Test fun beijingNewYearAllowsOnlyCloudJanuaryAndKeepsLocalDecember(): Unit {
+        val clock = Clock.fixed(Instant.parse("2026-12-31T16:30:00Z"), ZoneId.of("Europe/London"))
+        val january = YearMonth.of(2027, 1)
+        val opened = AnalysisState.open(member, state, clock)
+        assertEquals(month, opened.month)
+        assertEquals(month, opened.localLatest)
+        assertEquals(month, opened.lastSelectable)
+        val online = opened.receive(service, null)
+        assertEquals(january, online.lastSelectable)
+        assertEquals("2026-12", online.preview()?.month)
+        assertEquals("2027-01", online.copy(month = january).preview()?.month)
     }
 }

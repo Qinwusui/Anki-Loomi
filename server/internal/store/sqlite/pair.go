@@ -190,7 +190,7 @@ func (d *DB) Within(ctx context.Context, uid string, write bool, fn func(store.G
 			return store.Cooling
 		}
 		s := &scope{d, t, uid, p.ID, now, write}
-		return fn(store.Group{Calendar: s, Pair: p, Chat: s, Attachments: s, Social: s, Finance: s, Location: s})
+		return fn(store.Group{Todos: s, Calendar: s, Pair: p, Chat: s, Attachments: s, Social: s, Finance: s, Location: s})
 	})
 	if err != nil {
 		return err

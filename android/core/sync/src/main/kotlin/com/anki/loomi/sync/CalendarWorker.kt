@@ -20,6 +20,7 @@ class CalendarWorker(context: Context, params: WorkerParameters) : LoomiWorker(c
         val session = api.sessions.first() ?: return
         if (!sync.member.value.paired) sync.refresh()
         sync.checkPlanReminders(session)
+        sync.checkTodoReminders(session)
     }
 }
 
@@ -55,16 +56,16 @@ fun queuePlanReminder(context: Context, rows: List<PersonalPlan>, now: Instant):
 }
 
 /** 关闭通知时仍可在应用内查看安排，锁屏不显示标题。 */
-internal fun notifyCalendar(context: Context, count: Int): Boolean {
+internal fun notifyCalendar(context: Context, count: Int, todos: Boolean = false): Boolean {
     val manager = context.getSystemService(NotificationManager::class.java)
     val channel = "calendar"
     if (!manager.areNotificationsEnabled() || manager.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE ||
         (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED)) return false
     manager.createNotificationChannel(NotificationChannel(channel, "生活日程", NotificationManager.IMPORTANCE_DEFAULT))
-    manager.notify(9104, Notification.Builder(context, channel)
-        .setSmallIcon(android.R.drawable.ic_menu_today).setContentTitle("恋屿 · 日程提醒")
-        .setContentText("有 $count 项安排即将开始，请到生活日历查看")
+    manager.notify(if (todos) 9105 else 9104, Notification.Builder(context, channel)
+        .setSmallIcon(android.R.drawable.ic_menu_today).setContentTitle(if (todos) "恋屿 · 待办提醒" else "恋屿 · 日程提醒")
+        .setContentText(if (todos) "有 $count 项待办即将截止，请到生活待办查看" else "有 $count 项安排即将开始，请到生活日历查看")
         .setVisibility(Notification.VISIBILITY_SECRET).setAutoCancel(true)
         .setTimeoutAfter(TimeUnit.HOURS.toMillis(1)).build())
     return true

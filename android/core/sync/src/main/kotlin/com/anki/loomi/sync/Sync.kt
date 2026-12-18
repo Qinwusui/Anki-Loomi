@@ -1,6 +1,7 @@
 package com.anki.loomi.sync
 
 import android.Manifest
+import android.net.Uri
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -363,6 +364,104 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     suspend fun saveBillImports(key: String, rows: List<Snapshot>): Unit = gate.withLock {
         require(current.value.writable && current.value.acceptsFinance(key) && rows.all { it.owner == key })
         archive().saveBillImports(rows)
+    }
+
+    /** 待办与日历共用配对锁，隔离会话和冷静期。 */
+    suspend fun editTodos(key: String, session: String, edit: (TodoStore) -> TodoStore): TodoStore =
+        withContext(io) {
+            gate.withLock {
+                val identity = current.value
+                require(identity.writable && identity.acceptsFinance(key) && api.sessions.first()?.sessionId == session)
+                val dao = archive()
+                val old = dao.read(key, "todos")?.let { codec.decodeFromString<TodoStore>(it) } ?: TodoStore()
+                val next = edit(old)
+                require(next.drafts.distinctBy { it.id }.size == next.drafts.size && next.drafts.all {
+                    it.owner == identity.uid && it.revision == 0L && it.task.valid() &&
+                        it.assignee.isEmpty() && it.requestedBy.isEmpty()
+                } && next.alarms.values.all { it.minutes in 1..10080 })
+                require(current.value.key == key && api.sessions.first()?.sessionId == session)
+                if (next != old) dao.put(lifeSnapshot(key, "todos", codec.encodeToString(next)))
+                next
+            }
+        }
+
+    /** 两个分类一次落盘。锁内重读去重，副本不继承链接、指派、授权或提醒。 */
+    suspend fun importExchange(key: String, session: String, file: Exchange): Int = withContext(io) {
+        gate.withLock {
+            val identity = current.value
+            require(identity.writable && identity.acceptsFinance(key) && api.sessions.first()?.sessionId == session)
+            val dao = archive()
+            val old = dao.read(key, "todos")?.let { codec.decodeFromString<TodoStore>(it) } ?: TodoStore()
+            val plans = dao.read(key, "calendar")?.let { codec.decodeFromString<List<PersonalPlan>>(it) }.orEmpty()
+            val selected = file.checked()
+            val newTasks = (selected.tasks - old.drafts.map { it.task }.toSet()).map {
+                TodoItem(messageKey(), identity.uid, 0, it)
+            }
+            val newPlans = (selected.plans - plans.map { it.item.plan }.toSet()).map {
+                PersonalPlan(CalendarItem(messageKey(), identity.uid, 0, PlanStatus.Private, it))
+            }
+            val changes = buildList {
+                if (newTasks.isNotEmpty()) add(lifeSnapshot(key, "todos",
+                    codec.encodeToString(old.copy(drafts = old.drafts + newTasks))))
+                if (newPlans.isNotEmpty()) add(lifeSnapshot(key, "calendar", codec.encodeToString(plans + newPlans)))
+            }
+            require(current.value.key == key && api.sessions.first()?.sessionId == session)
+            if (changes.isNotEmpty()) dao.saveBillImports(changes)
+            newTasks.size + newPlans.size
+        }
+    }
+
+    private fun lifeSnapshot(key: String, section: String, data: String): Snapshot {
+        require(data.toByteArray().size <= 1_500_000)
+        return Snapshot(key, section, data)
+    }
+
+    /** 不在配对锁内等待文件提供方。读写只允许系统授权的内容地址。 */
+    suspend fun readExchange(uri: Uri, password: CharArray): Exchange = withContext(io) {
+        require(uri.scheme == "content")
+        runInterruptible {
+            requireNotNull(context.contentResolver.openInputStream(uri)).use { decryptExchange(it, password) }
+        }
+    }
+
+    /** 写出前再次核对会话，仅将已完成加密的字节交给提供方。 */
+    suspend fun writeExchange(key: String, session: String, uri: Uri, file: Exchange, password: CharArray): Unit =
+        withContext(io) {
+            require(uri.scheme == "content")
+            val bytes = file.encrypt(password)
+            val identity = current.value
+            require(identity.writable && identity.acceptsFinance(key) && api.sessions.first()?.sessionId == session)
+            runInterruptible {
+                requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(bytes) }
+            }
+        }
+
+    /** 仅有已上传任务的个人提醒时才需联网，旧接口或断网不会阻止本机提醒。 */
+    internal suspend fun checkTodoReminders(session: Session): Unit {
+        val who = member.value
+        if (!who.writable || who.uid != session.user.id) return
+        val store = editTodos(who.key, session.sessionId) { it }
+        if (store.alarms.isEmpty()) return
+        val ids = store.drafts.mapTo(hashSetOf()) { it.id }
+        val shared = if (store.alarms.keys.all { it in ids }) null else try {
+            api.todos(session.sessionId).takeIf { it.couple == who.pair.id }?.items
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
+        armTodos(who.key, session.sessionId, shared)
+    }
+
+    /** 已撤回或完成前关闭的提醒不会补发。 */
+    suspend fun armTodos(key: String, session: String, shared: List<TodoItem>?): Unit {
+        val now = Instant.now()
+        editTodos(key, session) { store ->
+            val rows = store.drafts + shared.orEmpty().filter { it.task.valid() }
+            val next = if (shared == null) store else store.copy(alarms = store.alarms.filterKeys { id ->
+                rows.any { it.id == id && it.task.date.isNotEmpty() }
+            })
+            val delivered = next.remind(rows, now) { notifyCalendar(context, it, todos = true) }
+            delivered.schedule(context, rows, now)
+            delivered
+        }
     }
 
     /** 与解绑、冷静期、提醒投递共用配对锁。只持久化本人日程，邀请和授权日期均不落盘。 */

@@ -1,0 +1,106 @@
+package com.anki.loomi.anniversary
+
+import com.anki.loomi.model.*
+import com.anki.loomi.network.Api
+import com.anki.loomi.network.Envelope
+import android.net.Uri
+import com.anki.loomi.sync.Exchange
+import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.TodoStore
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.*
+import java.time.LocalDate
+import java.time.ZoneId
+import org.junit.Assert.*
+import org.junit.Test
+import org.mockito.Mockito.*
+
+/** 假服务模拟离线、冲突与旧版，未接受前不出现在个人安排。 */
+@OptIn(ExperimentalCoroutinesApi::class)
+class TodoControllerTest {
+    /** 待确认和他人认领不占用本人安排，今日与七日窗口按本地时区。 */
+    @Test fun upcomingRespectsConsentAndZone(): Unit {
+        val today = LocalDate.of(2026, 12, 18)
+        val task = Todo("见面", date = "2026-12-17", time = "18:00", zone = "UTC")
+        val invitation = TodoItem("a", "other", 2, task, requestedBy = "other")
+        val assigned = invitation.copy(requestedBy = "", assignee = "me")
+        val remote = assigned.copy(owner = "me", assignee = "other")
+        val items = listOf(invitation, assigned, remote, assigned.copy(task = task.complete()),
+            assigned.copy(task = task.copy(date = "2026-12-25")))
+        val s = TodoState(rows = items)
+        assertEquals(listOf(invitation), s.inbox("me"))
+        assertEquals(listOf(AgendaDate(today, "待办 · 02:00  见面")), s.upcoming("me", today, ZoneId.of("Asia/Shanghai")))
+    }
+
+    /** 文件解密还在队列时关闭面板，不能把解密内容回填到下一次打开。 */
+    @Test fun dismissStopsDocumentReadAndClearsPassword(): Unit = runTest {
+        val member = Membership("me", Couple("pair", status = "active", partnerId = "other"))
+        val api = mock(Api::class.java)
+        val sync = mock(Sync::class.java)
+        `when`(sync.member).thenReturn(MutableStateFlow(member))
+        `when`(sync.editTodos(eq(member.key) ?: "", eq("sid") ?: "", anyEdit())).thenReturn(TodoStore())
+        `when`(api.events).thenReturn(MutableSharedFlow<Envelope>())
+        `when`(api.cardOnline).thenReturn(MutableStateFlow(false))
+        val uri = mock(Uri::class.java)
+        val password = messageKey().toCharArray()
+        `when`(sync.readExchange(uri, password)).thenReturn(Exchange(listOf(Todo("选中")), emptyList()))
+        var state = TodoState()
+        val controller = TodoController(api, sync, StandardTestDispatcher(testScheduler), { state }, { state = state.it() },
+            {}, {}, { backgroundScope.launch(block = it) })
+        controller.start("sid")
+        runCurrent()
+        controller.dispatch(TodoIntent.File(uri, password, null))
+        controller.dispatch(TodoIntent.Dismiss)
+        runCurrent()
+        assertNull(state.preview)
+        assertFalse(state.busy)
+        assertTrue(password.all { it.code == 0 })
+        controller.stop()
+    }
+
+    @Test fun conflictRequiresFreshChoiceAndDisconnectClearsShared(): Unit = runTest {
+        val member = Membership("me", Couple("pair", status = "active", partnerId = "other"))
+        val api = mock(Api::class.java)
+        val sync = mock(Sync::class.java)
+        val online = MutableStateFlow(true)
+        val local = TodoItem("local", "me", 0, Todo("个人"))
+        val step = Todo("带伞")
+        val remote = TodoItem("shared", "other", 1, step)
+        val updated = remote.copy(revision = 2, task = step.copy(title = "改了"))
+        `when`(sync.member).thenReturn(MutableStateFlow(member))
+        `when`(sync.editTodos(eq(member.key) ?: "", eq("sid") ?: "", anyEdit())).thenReturn(TodoStore(listOf(local)))
+        `when`(api.events).thenReturn(MutableSharedFlow<Envelope>())
+        `when`(api.cardOnline).thenReturn(online)
+        `when`(api.todos("sid")).thenReturn(TodoBook("pair", listOf(remote)), TodoBook("pair", listOf(updated)))
+        val edit = TodoIntent.Save(remote, step.complete(), 0)
+        val change = TodoChange("pair", remote.id, 1, TodoAction.Save, edit.task)
+        `when`(api.changeTodo(change, "sid")).thenAnswer { throw RequestFailure(409, "") }
+        var state = TodoState()
+        val controller = TodoController(api, sync, StandardTestDispatcher(testScheduler), { state }, { state = state.it() },
+            {}, {}, { backgroundScope.launch(block = it) })
+        controller.start("sid")
+        runCurrent()
+        assertTrue(state.online)
+        controller.dispatch(edit)
+        runCurrent()
+        assertEquals(edit, state.conflict)
+        assertTrue(state.rows.contains(updated))
+        online.value = false
+        runCurrent()
+        assertNull(state.conflict)
+        assertEquals(listOf(local), state.rows)
+        `when`(api.todos("sid")).thenAnswer { throw RequestFailure(404, "") }
+        online.value = true
+        runCurrent()
+        assertFalse(state.online)
+        controller.dispatch(TodoIntent.Change(local, TodoAction.Save))
+        runCurrent()
+        verify(api, never()).changeTodo(TodoChange("pair", local.id, 0, TodoAction.Save, local.task), "sid")
+        controller.stop()
+    }
+
+    private fun anyEdit(): (TodoStore) -> TodoStore = any<(TodoStore) -> TodoStore>() ?: { it }
+}

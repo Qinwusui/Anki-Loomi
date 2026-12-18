@@ -90,6 +90,7 @@ type Couples interface {
 }
 type Group struct {
 	Calendar    Calendar
+	Todos       Todos
 	Attachments Attachments
 	Pair        Pair
 	Chat        Chat

@@ -10,6 +10,7 @@ import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.ChatNotice
 import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.Exchange
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
@@ -52,6 +53,16 @@ class ReadingDatabaseTest {
             val local = PersonalPlan(CalendarItem("one", "me", 0, PlanStatus.Private, plan))
             assertEquals(listOf(local), sync.editCalendar(owner, "sid") { listOf(local) })
             try { sync.editCalendar(owner, "stale") { emptyList() }; fail() } catch (_: IllegalArgumentException) { }
+            val file = Exchange(listOf(Todo("个人"), Todo("个人")), listOf(plan, plan.copy(end = "12:00")))
+            val inserted = sync.importExchange(owner, "sid", file)
+            assertEquals(2, inserted)
+            assertEquals(0, sync.importExchange(owner, "sid", file))
+            val copy = sync.editTodos(owner, "sid") { it }.drafts.single()
+            assertEquals(TodoItem(copy.id, "me", 0, Todo("个人")), copy)
+            assertTrue(sync.editCalendar(owner, "sid") { it }.last().let {
+                it.item.owner == "me" && it.item.id != "one" && it.item.status == PlanStatus.Private && it.minutes == 0
+            })
+            try { sync.importExchange(owner, "stale", file); fail() } catch (_: IllegalArgumentException) {}
             sync.saveLifeHome(owner, "mine")
             sync.saveDates(owner, listOf(Entry("date")))
             db.timeline().enqueue(Outbox("1", owner, "", failed = true))
@@ -67,6 +78,7 @@ class ReadingDatabaseTest {
             try { sync.saveLifeHome(owner, "late"); fail() } catch (_: IllegalArgumentException) { }
             try { sync.saveDates(owner, emptyList()); fail() } catch (_: IllegalArgumentException) { }
             assertNull(dao.read(owner, "calendar"))
+            assertNull(dao.read(owner, "todos"))
             assertNull(dao.read(owner, "device-calendar"))
             assertNull(dao.read(owner, "life-home"))
             assertNull(dao.anniversaries(owner))

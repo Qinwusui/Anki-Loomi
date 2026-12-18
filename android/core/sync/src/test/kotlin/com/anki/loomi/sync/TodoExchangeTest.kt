@@ -1,0 +1,39 @@
+package com.anki.loomi.sync
+
+import com.anki.loomi.model.*
+import java.security.GeneralSecurityException
+import java.time.Instant
+import org.junit.Assert.*
+import org.junit.Test
+
+/** 文件不携带身份和授权。 */
+class TodoExchangeTest {
+    private val plan = Plan("排班", "2027-01-01", "09:00", "10:00", "UTC")
+    private val task = Todo("工作", date = plan.date, time = plan.start, zone = "UTC")
+    private val data = Exchange(listOf(task), listOf(plan))
+
+    @Test fun authenticatedBoundedAndRandomized(): Unit {
+        val password = messageKey().toCharArray()
+        val bytes = data.encrypt(password)
+        assertFalse(bytes.decodeToString().contains("排班"))
+        assertFalse(bytes.contentEquals(data.encrypt(password)))
+        assertEquals(data, decryptExchange(bytes.inputStream(), password))
+        try { decryptExchange(bytes.inputStream(), messageKey().toCharArray()); fail() } catch (_: GeneralSecurityException) {}
+        bytes[bytes.lastIndex]++
+        try { decryptExchange(bytes.inputStream(), password); fail() } catch (_: GeneralSecurityException) {}
+        bytes[0]++
+        try { decryptExchange(bytes.inputStream(), password); fail() } catch (_: IllegalArgumentException) {}
+        try { decryptExchange(ByteArray(1_500_001).inputStream(), password); fail() } catch (_: IllegalArgumentException) {}
+        try { data.copy(plans = listOf(plan.copy(start = ""))).encrypt(password); fail() } catch (_: IllegalArgumentException) {}
+    }
+
+    @Test fun dueOnlyBeforeDeadlineAndOncePerDate(): Unit {
+        val now = Instant.parse("2027-01-01T08:51:00Z")
+        val row = TodoItem("id", "me", 0, task)
+        val stored = TodoStore(listOf(row), mapOf("id" to TodoAlarm(10)))
+        val result = stored.remind(listOf(row), now) { it == 1 }
+        assertEquals(plan.date, result.alarms["id"]?.sent)
+        assertEquals(result, result.remind(listOf(row), now) { fail(); false })
+        assertEquals(stored, stored.remind(listOf(row.copy(task = task.complete())), now) { fail(); false })
+    }
+}

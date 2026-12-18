@@ -21,12 +21,13 @@ import java.time.LocalDate
 /** 持久化稳定名称，待开放项可以排序，但不占用首页位置。 */
 enum class LifeShortcut(val label: String, val available: Boolean = true) {
     Calendar("日历"), Chat("聊天"), Decision("一起决定"), Finance("账本"),
-    Todo("待办", false), Shopping("购物", false), Chores("家务", false),
+    Todo("待办"), Shopping("购物", false), Chores("家务", false),
     Habit("打卡", false), Travel("旅行", false), Collection("收藏", false)
 }
 
 /** 生活首页的宿主事件、刷新及偏好操作。 */
 sealed interface LifeAction {
+    data class Tasks(val intent: TodoIntent) : LifeAction
     data class Calendar(val intent: CalendarIntent) : LifeAction
     data object Start : LifeAction
     data object Stop : LifeAction
@@ -56,7 +57,7 @@ data class LifePreferences(
         LifeAction.Skip -> copy(seen = true)
         is LifeAction.Pin -> move(action.item, 0)
         is LifeAction.Move -> move(action.item, sorted.indexOf(action.item) + action.delta)
-        LifeAction.Refresh, LifeAction.Start, LifeAction.Stop, is LifeAction.Calendar -> this
+        LifeAction.Refresh, LifeAction.Start, LifeAction.Stop, is LifeAction.Tasks, is LifeAction.Calendar -> this
     }
 
     private fun move(item: LifeShortcut, position: Int): LifePreferences {
@@ -96,6 +97,7 @@ data class LifeHomeState(
     val datesFailed: Boolean = false,
     val localFailed: Boolean = false,
     val saving: Boolean = false,
+    val todos: TodoState = TodoState(),
     val calendar: CalendarState = CalendarState(),
 )
 
@@ -114,11 +116,19 @@ internal class LifeHomeModel(
     private val calendar = CalendarController(api, sync, io, day, { rows }, { state.value.calendar },
         { change -> reduce { copy(calendar = calendar.change()) } }, ::emit, ::perform)
 
+    private val todos = TodoController(api, sync, io, { state.value.todos },
+        { change -> reduce { copy(todos = todos.change()) } }, ::emit, { calendar.dispatch(CalendarIntent.Refresh) }, ::perform)
+
     override fun accept(intent: LifeAction): Unit {
         when (intent) {
-            is LifeAction.Calendar -> calendar.dispatch(intent.intent)
+            is LifeAction.Tasks -> todos.dispatch(intent.intent)
+            is LifeAction.Calendar -> {
+                calendar.dispatch(intent.intent)
+                if (intent.intent is CalendarIntent.Start) todos.start(intent.intent.session)
+            }
             LifeAction.Stop -> {
                 calendar.stop()
+                todos.stop()
                 active?.cancel()
                 refresh?.cancel()
             }

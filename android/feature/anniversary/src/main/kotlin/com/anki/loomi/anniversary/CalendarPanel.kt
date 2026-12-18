@@ -29,7 +29,7 @@ private data class Editor(val row: PersonalPlan?, val anchor: LocalDate?, val da
 
 /** 月视图显示点选日，周与列表按时间顺序列出所选范围内的安排。 */
 @Composable
-internal fun CalendarPanel(s: CalendarState, today: LocalDate, send: (CalendarIntent) -> Unit): Unit {
+internal fun CalendarPanel(s: CalendarState, today: LocalDate, exchange: () -> Unit, send: (CalendarIntent) -> Unit): Unit {
     val member = LocalMember.current
     val date = s.selected ?: today
     val enabled = member.writable && s.ready && !s.busy
@@ -85,7 +85,10 @@ internal fun CalendarPanel(s: CalendarState, today: LocalDate, send: (CalendarIn
                 LifeButton("今天", "cal.today") { send(CalendarIntent.Browse(today, s.mode)) }
                 LifeButton(if (all) "返回日期" else "管理全部", "cal.manage") { all = !all }
             }
-            LifeButton("系统日历同步", "cal.device", enabled = enabled) { device = true }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                LifeButton("系统日历同步", "cal.device", enabled = enabled) { device = true }
+                LifeButton("加密交换", "cal.exchange", enabled = enabled, click = exchange)
+            }
             Muted(if (s.online) "新增仅本机 · 同步或邀请前请核对内容" else "仅本机 · 联网且服务支持后可同步或邀请")
             if (s.failed || !s.online) LifeButton("刷新日历", "cal.retry") { send(CalendarIntent.Refresh) }
         }
@@ -158,7 +161,7 @@ private fun CalendarItem.syncLabel(): String = if (revision == 0L) "仅本机" e
 
 /** 邀请和迁移使用同一预览，含所有单次例外。提醒不属于预览协议。 */
 @Composable
-private fun PlanPreview(plan: Plan): Unit {
+internal fun PlanPreview(plan: Plan): Unit {
     Heading("${plan.kind.label} · ${plan.title}")
     Text("${plan.date}  ${plan.start}–" + (if (plan.end <= plan.start) "次日 " else "") + "${plan.end}  ${plan.zone}")
     val rhythm = remember(plan) {
@@ -360,5 +363,5 @@ private fun Plan.replaceChange(change: DayChange): Plan =
 @Preview
 @Composable
 private fun CalendarPreview(): Unit {
-    FluentGlassTheme { CalendarPanel(CalendarState(ready = true), LocalDate.of(2026, 12, 18)) {} }
+    FluentGlassTheme { CalendarPanel(CalendarState(ready = true), LocalDate.of(2026, 12, 18), {}) {} }
 }

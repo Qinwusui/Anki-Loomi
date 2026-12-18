@@ -30,6 +30,8 @@ import com.anki.loomi.anniversary.LifeHomeScreen
 import com.anki.loomi.anniversary.LifeHomeState
 import com.anki.loomi.anniversary.CalendarState
 import com.anki.loomi.anniversary.CalendarIntent
+import com.anki.loomi.anniversary.TodoIntent
+import com.anki.loomi.anniversary.TodoState
 import java.time.LocalDate
 import com.anki.loomi.anniversary.LifeAction
 import com.anki.loomi.anniversary.LifePreferences
@@ -226,6 +228,52 @@ class FluentHostTest {
         ui.runOnIdle {
             val event = (sent.single() as LifeAction.Calendar).intent as CalendarIntent.Device
             assertEquals(DeviceChoice(change, DeviceDirection.ToSystem), event.choice)
+        }
+    }
+
+    /** 交换预览须逐条选择，完全重复的日程不能再次导入。 */
+    @Test fun encryptedExchangeRequiresExplicitSelections(): Unit {
+        val sent = mutableListOf<LifeAction>()
+        val duplicate = Plan("值班", "2026-12-18", "21:00", "08:00", "UTC")
+        val local = PersonalPlan(CalendarItem("local", "mine", 0, PlanStatus.Private, duplicate))
+        val change = duplicate.copy(start = "22:00")
+        val task = Todo("准备")
+        val state = LifeHomeState(preferences = LifePreferences(listOf("Todo")),
+            todos = TodoState(ready = true, preview = Exchange(listOf(task), listOf(duplicate, change))),
+            calendar = CalendarState(ready = true, all = listOf(local)))
+        paired { LifeHomeScreen(state, { sent.add(it) }, {}, {}, {}) }
+        node("life.quick.Todo").performClick()
+        node("todo.exchange").performClick()
+        node("exchange.import").performScrollTo().assertIsNotEnabled()
+        node("exchange.plan.0").performScrollTo().assertIsNotEnabled()
+        node("exchange.plan.1").performScrollTo().performClick()
+        node("exchange.import").performScrollTo().performClick()
+        ui.runOnIdle {
+            val action = (sent.single() as LifeAction.Tasks).intent as TodoIntent.Import
+            assertEquals(Exchange(emptyList(), listOf(change)), action.selected)
+        }
+    }
+
+    /** 待处理先展示指派，再确认接受。本机添加不会触发指派。 */
+    @Test fun todoConsentAndDraft(): Unit {
+        val sent = mutableListOf<LifeAction>()
+        val item = TodoItem("one", "other", 1, Todo("周末"), requestedBy = "other")
+        val state = LifeHomeState(preferences = LifePreferences(listOf("Todo")),
+            todos = TodoState(ready = true, online = true, rows = listOf(item)))
+        paired { LifeHomeScreen(state, { sent.add(it) }, {}, {}, {}) }
+        node("life.pending").performClick()
+        node("todo.accept.one").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(LifeAction.Tasks(TodoIntent.Change(item, TodoAction.Accept)), sent.single()) }
+        node("sheet.close").performClick()
+        node("life.quick.Todo").performClick()
+        node("todo.add").performClick()
+        node("todo.title").performTextInput("出门")
+        node("todo.steps").performScrollTo().performTextInput("带伞")
+        node("todo.save").performScrollTo().performClick()
+        ui.runOnIdle {
+            val action = (sent.last() as LifeAction.Tasks).intent as TodoIntent.Save
+            assertEquals(Todo("出门", listOf(TodoStep("带伞"))), action.task)
+            assertNull(action.before)
         }
     }
 

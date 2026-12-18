@@ -12,6 +12,37 @@ import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 待办只允许当前会话，旧服务不伪造邀请成功，接口不传本机提醒和经期。 */
+    @Test fun todosScopeAndLegacyServer(): Unit = runTest {
+        val plan = Todo("准备")
+        val change = TodoChange("pair", "id", 0, TodoAction.Save, plan)
+        var calls = 0
+        val engine = MockEngine { request ->
+            calls++
+            assertEquals("/api/v1/todos", request.url.encodedPath)
+            if (request.method == HttpMethod.Get) {
+                assertTrue(request.body.toByteArray().isEmpty())
+                respondOk("""{"couple":"pair","items":[]}""")
+            } else {
+                val body = request.body.toByteArray().decodeToString()
+                assertEquals(change, codec.decodeFromString<TodoChange>(body))
+                assertEquals(setOf("title"),
+                    codec.parseToJsonElement(body).jsonObject.getValue("task").jsonObject.keys)
+                respond("", HttpStatusCode.NotFound)
+            }
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try { api.changeTodo(change, "old"); fail() }
+            catch (e: RequestFailure) { assertEquals(401, e.status) }
+            assertEquals("pair", api.todos("s").couple)
+            try { api.changeTodo(change, "s"); fail() }
+            catch (e: RequestFailure) { assertEquals(404, e.status) }
+        }
+        assertEquals(2, calls)
+    }
+
+
     /** 日历只允许当前会话，旧服务不伪造邀请成功，接口不传本机提醒和经期。 */
     @Test fun calendarScopeAndLegacyServer(): Unit = runTest {
         val plan = Plan("值班", "2026-12-18", "22:00", "07:00", "UTC")

@@ -20,6 +20,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
@@ -32,6 +33,9 @@ internal sealed interface ImportAction {
     data class Open(val member: Membership, val ledger: State) : ImportAction
     data object Close : ImportAction
     data class Files(val uris: List<Uri>) : ImportAction
+    data class SkipNotice(val digest: String) : ImportAction
+    data class Start(val rules: PaymentRules) : ImportAction
+    data object Pause : ImportAction
     data object Save : ImportAction
     data object Retry : ImportAction
     data object ReviewUndo : ImportAction
@@ -41,6 +45,9 @@ internal sealed interface ImportAction {
     data class Link(val chosen: Transaction) : ImportAction
 
     sealed interface Edit : ImportAction
+    data object Settings : Edit
+    data object ReviewNotices : Edit
+    data class PairNotice(val index: Int) : Edit
     data object Normal : Edit
     data object None : Edit
     data class Toggle(val index: Int) : Edit
@@ -61,11 +68,24 @@ internal data class BillState(
     val batch: String = "", val undo: List<UndoBill>? = null, val checked: Set<String> = emptySet(),
     val checking: BillLine? = null, val duplicate: BillMatch? = null, val busy: Boolean = false, val notice: String = "",
     val progress: Int = 0,
+    val inbox: PaymentInbox = PaymentInbox(), val settings: Boolean = false,
+    val reviewingNotices: Boolean = false, val active: Boolean = false,
 ) {
     val lines: List<BillLine> get() = journal.filter { it.batch == batch }.sortedBy { it.index }
 
     /** 纯预览修改，确认前不会向服务端发送内容。 */
     fun edit(action: ImportAction.Edit): BillState = when (action) {
+        ImportAction.Settings -> copy(settings = true)
+        ImportAction.ReviewNotices -> copy(
+            rows = reviewBills(inbox.pending, history, journal, ZoneId.systemDefault()), reviewingNotices = true,
+        )
+        is ImportAction.PairNotice -> {
+            val chosen = rows.getOrNull(action.index)
+            val id = chosen?.candidate?.digest
+            if (id == null) this else copy(rows = rows.mapIndexed { index, row ->
+                if (row.candidate?.digest == id) row.copy(linked = index == action.index && !row.linked) else row
+            })
+        }
         ImportAction.Normal -> copy(rows = rows.selectNormal())
         ImportAction.None -> copy(rows = rows.map { it.copy(bill = it.bill.copy(selected = false)) })
         is ImportAction.Toggle -> copy(rows = rows.mapIndexed { i, row ->
@@ -81,7 +101,7 @@ internal data class BillState(
             checking != null -> copy(checking = null, duplicate = null)
             undo != null -> copy(undo = null, checked = emptySet())
             batch.isNotEmpty() -> copy(batch = "", notice = "")
-            else -> copy(rows = emptyList(), notice = "")
+            else -> copy(rows = emptyList(), notice = "", settings = false, reviewingNotices = false)
         }
     }
 }
@@ -91,12 +111,14 @@ internal class BillImportModel(
     private val api: Api, private val sync: Sync, private val app: Application, private val io: CoroutineDispatcher,
 ) : ScreenModel<BillState, ImportAction>(BillState()) {
     private var task: Job? = null
+    private var observing: Job? = null
     private var session = ""
     private val zone = ZoneId.systemDefault()
 
     override fun accept(intent: ImportAction): Unit {
         if (intent == ImportAction.Close) {
             task?.cancel()
+            observing?.cancel()
             session = ""
             reduce { BillState() }
             return
@@ -113,11 +135,28 @@ internal class BillImportModel(
                     val auth = api.sessions.first()
                     require(auth != null && auth.user.id == member.uid && member.writable)
                     session = auth.sessionId
+                    observeInbox(member)
                     val journal = load(member.key)
                     require(valid(member))
                     reduce { copy(journal = journal, account = editable.find { it.id == journal.firstOrNull()?.account }?.id
                         ?: editable.firstOrNull()?.id.orEmpty()) }
                     if (journal.any { it.stage == Stage.Saved } || editable.isEmpty()) online()
+                }
+            }
+            is ImportAction.Start -> work {
+                require(intent.rules.valid && app.paymentGranted())
+                changeInbox { it.copy(rules = intent.rules, activeSession = paymentDigest(session),
+                    started = System.currentTimeMillis()) }
+                reduce { copy(settings = false) }
+            }
+            ImportAction.Pause -> work { changeInbox { it.copy(activeSession = "") } }
+            is ImportAction.SkipNotice -> work {
+                require(state.value.reviewingNotices && state.value.rows.any { it.bill.digest == intent.digest })
+                changeInbox { it.consume(setOf(intent.digest)) }
+                reduce {
+                    val remaining = rows.filterNot { it.bill.digest == intent.digest }
+                    copy(rows = remaining, reviewingNotices = remaining.isNotEmpty(),
+                        category = if (remaining.isEmpty()) null else category)
                 }
             }
             is ImportAction.Files -> work { preview(intent.uris) }
@@ -157,6 +196,34 @@ internal class BillImportModel(
             }
             ImportAction.Undo -> work { undo() }
         }
+    }
+
+    /** 只在导入页存活期间订阅本机草稿，收到新事件时不改变正在核对的列表。 */
+    private fun observeInbox(owner: Membership) {
+        observing?.cancel()
+        observing = perform {
+            withContext(io) {
+                sync.archive().observePaymentInbox(owner.key).distinctUntilChanged().collect { payload ->
+                    if (valid(owner)) showInbox(payload.toInbox())
+                }
+            }
+        }
+    }
+
+    private fun showInbox(value: PaymentInbox) {
+        val enabled = value.activeSession == paymentDigest(session)
+        reduce { copy(inbox = value, active = enabled) }
+    }
+
+    /** 与系统监听写入串行，保留打开面板后新到的其他通知。 */
+    private suspend fun changeInbox(lines: List<BillLine> = emptyList(), edit: (PaymentInbox) -> PaymentInbox) {
+        val owner = state.value.owner
+        val value = sync.updateInbox(owner.key, lines) {
+            require(valid(owner))
+            edit(it)
+        }
+        require(valid(owner))
+        showInbox(value)
     }
 
     /** IO 失败保留当前预览。已发请求之后，恢复动作只从持久化结果继续。 */
@@ -223,7 +290,7 @@ internal class BillImportModel(
                 failed += i + 1
             }
         }
-        val reviewed = reviewBills(parsed, current.history, current.journal, zone)
+        val reviewed = current.previewFiles(parsed, zone)
         require(valid(current.owner))
         reduce {
             copy(rows = reviewed.ifEmpty { rows }, category = null,
@@ -260,18 +327,21 @@ internal class BillImportModel(
         val target = s.accounts.single { it.id == s.account }
         val refreshed = reviewBills(s.rows.map { it.bill }, s.history, s.journal, zone)
         val changed = refreshed.mapIndexed { i, row ->
-            if (row.bill.selected && row.match != null && row.match != s.rows[i].match)
-                row.copy(bill = row.bill.copy(selected = false)) else row
+            val old = s.rows[i]
+            if (row.bill.selected && row.match != null && row.match != old.match)
+                old.copy(bill = row.bill.copy(selected = false), match = row.match) else old.copy(match = row.match)
         }
-        if (changed != refreshed) {
+        if (changed.indices.any { changed[it].bill.selected != refreshed[it].bill.selected }) {
             reduce { copy(rows = changed, notice = "发现新增重复，请核对后再保存。") }
             return
         }
         val lines = newBatch(messageKey(), now(), refreshed.map { it.bill }, target, s.owner)
         require(valid(s.owner))
-        sync.saveBillImports(s.owner.key, lines.map { it.snapshot(s.owner.key) })
+        val ids = s.consumedNotices()
+        if (ids.isEmpty()) sync.saveBillImports(s.owner.key, lines.map { it.snapshot(s.owner.key) })
+        else changeInbox(lines) { it.consume(ids) }
         require(valid(s.owner))
-        reduce { copy(rows = emptyList(), batch = lines.first().batch, journal = lines + journal) }
+        reduce { copy(rows = emptyList(), batch = lines.first().batch, journal = lines + journal, reviewingNotices = false) }
         submit(lines)
     }
 

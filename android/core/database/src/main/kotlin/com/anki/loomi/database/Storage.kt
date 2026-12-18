@@ -134,6 +134,10 @@ interface ArchiveDao {
     @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section=:section")
     suspend fun read(key: String, section: String): String?
 
+    /** 只观察本人当前配对的通知草稿，供导入卡片展示待核对总数。 */
+    @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section='bill-notices'")
+    fun observePaymentInbox(key: String): Flow<String?>
+
     /** 导入按行归档，整批首次写入使用同一个 Room 事务。 */
     @Upsert suspend fun saveBillImports(rows: List<Snapshot>): Unit
 
@@ -142,7 +146,7 @@ interface ArchiveDao {
     suspend fun billImports(key: String): List<String>
 
     /** 仅清理本账号已解除的配对，不影响其他用户和其他档案。 */
-    @Query("DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep AND (section GLOB 'bill-import/*' OR section IN ('accounts','transactions'))")
+    @Query("DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep AND (section GLOB 'bill-import/*' OR section IN ('accounts','transactions','bill-notices'))")
     suspend fun clearOldFinance(uid: String, keep: String): Unit
 
     /** posts 的最近一次同步结果。 */

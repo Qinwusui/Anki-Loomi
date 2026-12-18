@@ -25,7 +25,9 @@ internal data class BillMatch(
 )
 
 @Immutable
-internal data class BillReview(val bill: Bill, val match: BillMatch? = null)
+internal data class BillReview(
+    val bill: Bill, val match: BillMatch? = null, val candidate: Bill? = null, val linked: Boolean = false,
+)
 
 /** 在文件与在线流水之间共用商户、方向、金额索引；缺时分时以本地自然日为精度。 */
 private data class Fingerprint(val shop: String, val kind: String, val cents: Long, val day: Long)

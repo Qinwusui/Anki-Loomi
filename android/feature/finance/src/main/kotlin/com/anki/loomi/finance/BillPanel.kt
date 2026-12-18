@@ -35,7 +35,7 @@ internal fun BillRoute(ledger: State, member: Membership, close: () -> Unit): Un
     }
     if (state.owner.key != member.key) return
     val back = {
-        if (state.busy || (state.rows.isEmpty() && state.batch.isEmpty())) close()
+        if (state.busy || (state.rows.isEmpty() && state.batch.isEmpty() && !state.settings)) close()
         else vm.accept(ImportAction.Back)
     }
     FluentSheet("账单导入", back, Modifier.testTag("import.sheet"), sheetGesturesEnabled = false) {
@@ -54,10 +54,11 @@ internal fun BillPanel(s: BillState, pick: () -> Unit, close: () -> Unit, send: 
     Column(Modifier.fillMaxWidth().fillMaxHeight(.88f).imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (s.notice.isNotEmpty()) Text(s.notice, Modifier.testTag("import.notice"))
         if (s.busy) Muted(if (s.progress == 0) "正在处理…" else "已处理 ${s.progress} 笔 · 关闭可暂停")
-        key(s.batch, s.rows.isNotEmpty(), changed != null, s.checking) {
+        key(s.batch, s.rows.isNotEmpty(), changed != null, s.checking, s.settings) {
             LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("import.list"),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 when {
+                    s.settings -> item { PaymentSettings(s, send) }
                     changed != null -> {
                         item {
                             Heading("撤销 ${changed.size} 笔中的 ${changed.approved(s.checked).size} 笔")
@@ -128,7 +129,7 @@ internal fun BillPanel(s: BillState, pick: () -> Unit, close: () -> Unit, send: 
                             Actions {
                                 Action("选择正常交易", "import.normal", !s.busy) { send(ImportAction.Normal) }
                                 Action("全不选", "import.none", !s.busy) { send(ImportAction.None) }
-                                Action("重选文件", "import.pick", !s.busy, pick)
+                                if (!s.reviewingNotices) Action("重选文件", "import.pick", !s.busy, pick)
                             }
                             Actions {
                                 for (target in s.accounts) Action(
@@ -164,6 +165,7 @@ internal fun BillPanel(s: BillState, pick: () -> Unit, close: () -> Unit, send: 
                                 Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("import.pick"),
                                 enabled = !s.busy && s.accounts.isNotEmpty(), onClick = pick)
                         }
+                        item { PaymentCard(s, send) }
                         if (batches.isNotEmpty()) item { Heading("本机导入记录") }
                         items(batches.values.toList(), key = { it.first().batch }) { batch ->
                             val head = batch.first()
@@ -209,6 +211,15 @@ private fun PreviewLine(index: Int, row: BillReview, s: BillState, send: (Import
     HorizontalDivider()
     Heading("${index + 1} · ${bill.merchant.ifEmpty { "未提供商户" }} · ${bill.direction} ¥${money(bill.amount)}")
     Muted("${bill.source} · ${bill.time} · ${bill.category} · ${bill.status}")
+    if (s.reviewingNotices) {
+        Action("跳过并移除草稿", "payments.skip.$index", !s.busy) { send(ImportAction.SkipNotice(bill.digest)) }
+    }
+    row.candidate?.let { notice ->
+        Muted("可能是同一笔 · ${notice.summary()}")
+        Action(if (row.linked) "解除关联" else "关联通知，保存后合为一笔", "payments.pair.$index", !s.busy) {
+            send(ImportAction.PairNotice(index))
+        }
+    }
     if (bill.problem.isNotEmpty()) Muted(bill.problem)
     if (bill.special) Muted("特殊交易 · 手动选择将按原收支方向记账")
     if (original != null) {

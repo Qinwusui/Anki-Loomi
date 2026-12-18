@@ -1,6 +1,10 @@
 package com.anki.loomi.finance
 
 import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.ComponentName
+import org.robolectric.Shadows.shadowOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -90,13 +94,16 @@ class BillPanelTest {
             val dao = db.archive()
             val line = BillLine("batch", 1, 1, readBills(csv.toByteArray(), zone).first(), "mine", Stage.Uncertain)
             val rows = listOf("me/one", "me/two", "you/one").map { line.snapshot(it) }
-            dao.saveBillImports(rows)
+            val drafts = PaymentInbox(pending = listOf(line.bill.copy(source = "微信通知")))
+            dao.saveBillImports(rows + rows.map { drafts.snapshot(it.owner) })
             dao.put(Snapshot("me/one", "other", "safe"))
             for (row in rows) {
                 dao.saveAccounts(row.owner, emptyList())
                 dao.saveTransactions(row.owner, emptyList())
             }
             dao.clearOldFinance("me", "me/two")
+            assertNull(dao.read("me/one", "bill-notices"))
+            assertEquals(drafts, codec.decodeFromString<PaymentInbox>(dao.read("me/two", "bill-notices")!!))
             assertNull(dao.accounts("me/one"))
             assertNull(dao.transactions("me/one"))
             assertNotNull(dao.accounts("me/two"))
@@ -108,5 +115,86 @@ class BillPanelTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test fun notificationCardAllowsReviewSkipAndImportWithoutPermission() {
+        val item = readBills(csv.toByteArray(), zone).first().copy(source = "微信通知")
+        var state by mutableStateOf(BillState(accounts = listOf(Account(id = "a")), account = "a",
+            inbox = PaymentInbox(pending = listOf(item))))
+        var pick = false
+        var skip = ""
+        ui.setContent {
+            FluentGlassTheme {
+                BillPanel(state, { pick = true }, {}) { action ->
+                    when (action) {
+                        is ImportAction.Edit -> state = state.edit(action)
+                        is ImportAction.SkipNotice -> skip = action.digest
+                        else -> error("未授权时不可写入")
+                    }
+                }
+            }
+        }
+        fun click(tag: String) {
+            ui.onNodeWithTag("import.list").performScrollToNode(hasTestTag(tag))
+            ui.onNodeWithTag(tag).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        }
+        ui.onNodeWithText("猫店", substring = true).assertDoesNotExist()
+        click("import.pick")
+        click("payments.settings")
+        ui.onNodeWithTag("payments.start").assertIsNotEnabled()
+        click("payments.back")
+        click("payments.review")
+        ui.onNodeWithTag("import.save").assertIsNotEnabled()
+        click("payments.skip.0")
+        ui.runOnIdle {
+            assertTrue(pick)
+            assertEquals(item.digest, skip)
+        }
+    }
+
+    @Test fun grantStillRequiresExplicitSourceAndRuleAndRevocationDisablesCapture() {
+        val context = RuntimeEnvironment.getApplication()
+        val service = ComponentName(context, PaymentListener::class.java)
+        val manager = shadowOf(context.getSystemService(NotificationManager::class.java))
+        manager.setNotificationListenerAccessGranted(service, true)
+        assertTrue(context.paymentGranted())
+        var accepted: PaymentRules? = null
+        ui.setContent {
+            FluentGlassTheme {
+                BillPanel(BillState(settings = true), {}, {}) { action ->
+                    if (action is ImportAction.Start) accepted = action.rules
+                }
+            }
+        }
+        fun click(tag: String) {
+            ui.onNodeWithTag(tag).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        }
+        ui.onNodeWithTag("payments.start").assertIsNotEnabled()
+        click("payments.source.Cmb")
+        ui.onNodeWithTag("payments.start").assertIsNotEnabled()
+        click("payments.example")
+        ui.onNodeWithTag("payments.sample").performTextInput("支出5元，商户：小饭馆")
+        click("payments.trial")
+        ui.onNodeWithTag("payments.result").assertExists()
+        ui.onNodeWithText("小饭馆", substring = true).assertDoesNotExist()
+        click("payments.start")
+        ui.runOnIdle { assertEquals(setOf(PaymentSource.Cmb), accepted?.enabled) }
+        manager.setNotificationListenerAccessGranted(service, false)
+        assertFalse(context.paymentGranted())
+    }
+
+    @Test fun rejectNotificationsWithSensitiveExpandedOrSummaryContent() {
+        val notification = Notification()
+        notification.extras.putString(Notification.EXTRA_TITLE, "微信支付")
+        notification.extras.putString(Notification.EXTRA_TEXT, "支付成功8元")
+        assertNotNull(notification.paymentText())
+        for (field in listOf(Notification.EXTRA_BIG_TEXT, Notification.EXTRA_SUB_TEXT,
+            Notification.EXTRA_TITLE_BIG, Notification.EXTRA_SUMMARY_TEXT)) {
+            notification.extras.putString(field, "验证码")
+            assertNull(notification.paymentText())
+            notification.extras.remove(field)
+        }
+        notification.flags = Notification.FLAG_GROUP_SUMMARY
+        assertNull(notification.paymentText())
     }
 }

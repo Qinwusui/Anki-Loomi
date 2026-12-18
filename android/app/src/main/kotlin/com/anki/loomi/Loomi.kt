@@ -96,7 +96,8 @@ class LoomiDelegate(
                     exports.deleteRecursively()
                 } else {
                     val expired = System.currentTimeMillis() - 86_400_000L
-                    exports.listFiles()?.filter { it.lastModified() < expired }?.forEach { it.deleteRecursively() }
+                    // 旧版匿名目录和新版分区目录均按单份导出过期，避免删除同一分区的新文件。
+                    exports.walkBottomUp().filter { it.isFile && it.lastModified() < expired }.forEach { it.delete() }
                 }
             }
         }

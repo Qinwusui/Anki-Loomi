@@ -22,7 +22,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.encodeToString
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
-import java.io.File
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.time.Instant
 import java.time.LocalDate
@@ -39,7 +39,7 @@ sealed interface ChatNotice {
 internal fun Membership.financeRetention(confirmedAbsent: Boolean = false): String? = when {
     uid.isBlank() -> null
     paired && pair.id.isNotBlank() -> key
-    pair.status == "pending" || pair.status == "archived" -> ""
+    pair.id.isNotBlank() && pair.status in setOf("pending", "archived") -> ""
     confirmedAbsent && pair == Couple() -> ""
     else -> null
 }
@@ -147,11 +147,15 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     suspend fun refresh(): Membership = gate.withLock {
         val session = api.sessions.first()
         val next = if (session?.user?.hasGender != true) Membership() else Membership(session.user.id, api.couple())
-        if (session?.sessionId == api.sessions.first()?.sessionId) {
+        // 老服务、代理或不存在的路由都可能返回同样的 404。只有当前登录的二次证明可清档。
+        val absent = session != null && next.uid.isNotBlank() && next.pair == Couple() &&
+            api.confirmUnpaired(session.sessionId)
+        val login = api.sessions.first()
+        if (session?.sessionId == login?.sessionId && session?.user?.id == login?.user?.id) {
             current.value = next
             saveWidgetMeta(next)
-            // 只处理本次登录已完成的在线查询，404 由 Api.couple 映射为默认 Couple。
-            val keep = next.financeRetention(confirmedAbsent = session?.user?.hasGender == true)
+            safely { retryPurges() }
+            val keep = next.financeRetention(confirmedAbsent = absent)
             if (keep != null && lastArchiveScope != (next.uid to keep)) safely {
                 archive().clearOldFinance(next.uid, keep)
                 archive().clearOldLife(next.uid, keep)
@@ -167,6 +171,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     /** 在应用进程作用域中启动。轮询弥补配对状态没有 WS 事件的问题。 */
     suspend fun run(): Unit = coroutineScope {
         launch { readings() }
+        launch { safely { retryPurges() } }
         launch { safely { scheduled.clearStaging() } }
         launch { safely { archive().clearPresence() } }
         launch {
@@ -349,24 +354,30 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         if (member.value.key == identity.key) removeOriginal(timeline(), identity, id, at)
     }
 
-    /** 先提交不可逆占位，再清理原件、缩略图与系统打开的临时副本。 */
+    /** 启动即重试，不要求联网。只消费此前已经确认撤回的应用私有文件。 */
+    private suspend fun retryPurges(): Unit = receiveLock.withLock {
+        val dao = timeline()
+        for (pending in dao.pendingPurges()) {
+            finishPurge(dao, pending.owner, pending.section, codec.decodeFromString(pending.payload))
+        }
+    }
+
+    /** 删除与通知可能因取消中断，直至全部文件确认消失才移除重试标记。 */
+    private suspend fun finishPurge(dao: TimelineDao, owner: String, section: String, ids: Set<String>): Unit {
+        if (withContext(io) { context.purgeChatMedia(owner, ids) }) dao.dropIndex(owner, section)
+    }
+
+    /** 原消息和待清理媒体 ID 在同一事务内交接。重复事件仍应重试失败的文件清理。 */
     private suspend fun removeOriginal(dao: TimelineDao, identity: Membership, id: String, at: Long): Unit {
         val key = identity.key
-        if (dao.metadata(key, "chat-recall/$id") != null) return
-        val seq = dao.sequenceOf(key, id)
-        val old = seq?.let { dao.storedPayload(key, it) }?.let { codec.decodeFromString<Message>(it) }
-        val media = old?.cacheIds().orEmpty()
-        dao.markRecalled(key, id, at)
+        val known = dao.metadata(key, "chat-recall/$id") != null
+        if (!known) dao.markRecalled(key, id, at)
+        val section = "chat-purge/$id"
+        val payload = dao.metadata(key, section)
+        if (known && payload == null) return
+        val media = payload?.let { codec.decodeFromString<Set<String>>(it) }.orEmpty()
         notices.emit(ChatNotice.Recall(identity.pair.id, id, media))
-        if (media.isNotEmpty()) withContext(io) {
-            val directory = ownerDirectory(File(context.cacheDir, "session-media"), key)
-            for (name in media) {
-                File(directory, "$name.bin").delete()
-                File(directory, "$name.tmp").delete()
-            }
-            // 旧版本临时导出路径随机，无法反查附件 ID。
-            File(context.cacheDir, "chat-exports").deleteRecursively()
-        }
+        if (payload != null) finishPurge(dao, key, section, media)
     }
 
     /** 已读消息也可能在离线时撤回。旧服没有撤回接口时，按收藏所在的历史页核对。 */
@@ -389,7 +400,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             for (seq in seqs.sorted()) {
                 if (seq <= end) continue
                 if (api.sessions.first()?.sessionId != session || member.value.key != identity.key) return
-                val page = api.history(seq - 1)
+                val page = api.scheduledHistory(session, seq - 1)
                 if (page.any { it.coupleId != identity.pair.id }) return
                 for (row in page) row.recalledAt?.let { recalled(identity, row.id, it) }
                 end = page.lastOrNull()?.seq ?: seq
@@ -399,9 +410,37 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
 
     /** 网络请求不占用配对锁。写入前复核身份，撤回标记和收藏在同一事务中检查。 */
     suspend fun saveStars(key: String, session: String, remote: List<ChatStar>? = null,
-        before: ChatStar? = null, local: ChatStar? = null): Unit = gate.withLock {
-        checkFavoriteOwner(key, session)
-        timeline().saveStars(key, remote, before, local)
+        before: ChatStar? = null, local: ChatStar? = null): Unit {
+        if (local != null && before == null) {
+            val identity = gate.withLock {
+                checkFavoriteOwner(key, session)
+                require(timeline().metadata(key, "chat-recall/${local.message}") == null)
+                current.value
+            }
+            verifyLocalStar(identity, session, local)
+        }
+        gate.withLock {
+            checkFavoriteOwner(key, session)
+            timeline().saveStars(key, remote, before, local)
+        }
+    }
+
+    /** 旧服没有撤回流，首次加入本机收藏前必须回查原页。仅网络不可达时允许离线副本。 */
+    private suspend fun verifyLocalStar(identity: Membership, session: String, row: ChatStar): Unit {
+        require(row.seq > 0 && row.local)
+        val page = try {
+            api.scheduledHistory(session, row.seq - 1)
+        } catch (_: IOException) {
+            currentCoroutineContext().ensureActive()
+            return
+        }
+        val original = page.firstOrNull()?.takeIf {
+            it.seq == row.seq && it.id == row.message && it.coupleId == identity.pair.id
+        } ?: throw RequestFailure(409, "暂时无法核对原消息，请刷新")
+        original.recalledAt?.let {
+            recalled(identity, original.id, it)
+            throw RequestFailure(410, "原消息已撤回")
+        }
     }
 
     /** 仅允许相同关系回写完整账本，与归档清理共用配对锁。 */

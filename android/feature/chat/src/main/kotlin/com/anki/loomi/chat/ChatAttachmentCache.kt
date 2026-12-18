@@ -41,3 +41,14 @@ internal fun List<ChatListItem>.containsAttachment(id: String): Boolean = any { 
         (item.mediaId == id || item.attachments.any { it.mediaId == id } ||
             mdMediaRegex.findAll(item.contentMd).any { it.groupValues[1] == id })
 }
+
+/** 预览权限可能在手动下载期间撤销。完成后先检查文件发布权限，确保过期原件被清除。 */
+internal suspend fun loadManualMedia(
+    visible: () -> Boolean,
+    fetch: suspend () -> File,
+    canPublish: suspend (File) -> Boolean,
+): File? {
+    if (!visible()) return null
+    val file = fetch()
+    return file.takeIf { canPublish(it) && visible() }
+}

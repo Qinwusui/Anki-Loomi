@@ -8,6 +8,7 @@ import com.anki.loomi.database.Snapshot
 import com.anki.loomi.database.Outbox
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
+import com.anki.loomi.sync.chatExportDirectory
 import com.anki.loomi.sync.ChatNotice
 import com.anki.loomi.sync.FavoriteChange
 import com.anki.loomi.sync.Sync
@@ -34,6 +35,72 @@ import org.robolectric.annotation.SQLiteMode
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class ReadingDatabaseTest {
+    /** 模拟撤回事务刚提交便被杀进程，复用数据库再启动，其他导出件保持可读。 */
+    @Test fun recoverPendingMediaAndVerifyOldServerSource(): Unit = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(app, LoomiDatabase::class.java).build()
+        try {
+            val api = mock(Api::class.java)
+            val storage = mock(Storage::class.java)
+            `when`(storage.open()).thenReturn(db)
+            `when`(api.sessions).thenReturn(flowOf(Session(User("me", gender = "female"), "sid", "", "", 0)))
+            val pair = Couple("pair", status = "active", partnerId = "other")
+            `when`(api.couple()).thenReturn(pair, pair, pair.copy(id = "new"))
+            val io = StandardTestDispatcher(testScheduler)
+            val sync = Sync(api, storage, app, io)
+            val key = sync.refresh().key
+            val dao = db.timeline()
+            val original = Message("mid", "pair", "other", "client", 1, "voice", mediaId = "audio", readAt = 1)
+            val second = original.copy(id = "two", clientMsgId = "c2", seq = 2, mediaId = "audio2")
+            dao.receive(key, listOf(original, second))
+            fun file(path: String) = app.cacheDir.resolve(path).also { it.parentFile!!.mkdirs(); it.writeText("copy") }
+            val audio = file("session-media/$key/audio.bin")
+            fun exported(owner: String, id: String) = app.chatExportDirectory(app.cacheDir.resolve("session-media/$owner/$id.bin"))
+                .resolve("rand/doc").also { it.parentFile!!.mkdirs(); it.writeText("export") }
+            val exported = exported(key, "audio")
+            val retained = exported(key, "another")
+            val other = exported("other/pair", "audio")
+            dao.markRecalled(key, "mid", 3)
+            val restarted = Sync(api, storage, app, io)
+            restarted.refresh()
+            assertFalse(audio.exists())
+            assertFalse(exported.exists())
+            assertTrue(retained.exists())
+            assertTrue(other.exists())
+            `when`(api.scheduledHistory("sid", 1)).thenReturn(listOf(second.copy(recalledAt = 4)))
+            try {
+                restarted.saveStars(key, "sid", local = ChatStar("two", 2, false, "old"))
+                fail()
+            } catch (e: RequestFailure) { assertEquals(410, e.status) }
+            assertTrue(dao.stars(key).first().isEmpty())
+            assertEquals(4L, codec.decodeFromString<Message>(dao.storedPayload(key, 2)!!).recalledAt)
+            restarted.refresh()
+            assertFalse(retained.exists())
+            assertTrue(other.exists())
+        } finally { db.close() }
+    }
+
+    /** 老接口的宽泛 404 和空对象都映射成空关系，不能当作解除证明。 */
+    @Test fun missingCoupleAloneDoesNotPurge(): Unit = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(app, LoomiDatabase::class.java).build()
+        try {
+            val api = mock(Api::class.java)
+            val storage = mock(Storage::class.java)
+            `when`(storage.open()).thenReturn(db)
+            `when`(api.sessions).thenReturn(flowOf(Session(User("me", gender = "female"), "sid", "", "", 0)))
+            `when`(api.couple()).thenReturn(Couple())
+            `when`(api.confirmUnpaired("sid")).thenReturn(false, true)
+            val sync = Sync(api, storage, app, StandardTestDispatcher(testScheduler))
+            val key = "me/pair"
+            db.timeline().enqueue(Outbox("pending", key, "draft"))
+            sync.refresh()
+            assertNotNull(db.timeline().next(key))
+            sync.refresh()
+            assertNull(db.timeline().next(key))
+        } finally { db.close() }
+    }
+
     /** 只有当前登录在线确认的配对变更才能清档，失败、冷静期和退出均保留历史。 */
     @Test fun archiveOnlyAfterConfirmation(): Unit = runTest {
         val app = RuntimeEnvironment.getApplication()
@@ -61,6 +128,7 @@ class ReadingDatabaseTest {
             val drafts = app.getSharedPreferences("loomi_chat_drafts", Application.MODE_PRIVATE)
             drafts.edit().putString(key, "secret").apply()
             val star = ChatStar("mid", 1, false, "private")
+            `when`(api.scheduledHistory("sid", 0)).thenReturn(listOf(row))
             sync.saveStars(key, "sid", local = star)
             sync.refresh()
             assertEquals(1, dao.stars(key).first().size)
@@ -107,6 +175,7 @@ class ReadingDatabaseTest {
             cache.resolve("small.bin").writeText("a")
             dao.receive(key, listOf(original))
             val star = ChatStar("mid", 1, false, "private")
+            `when`(api.scheduledHistory("sid", 0)).thenReturn(listOf(original))
             sync.saveStars(key, "sid", local = star)
             assertTrue(dao.stars("other/pair").first().isEmpty())
             try { sync.saveStars(key, "obsolete", local = star); fail() } catch (_: IllegalArgumentException) {}
@@ -123,6 +192,7 @@ class ReadingDatabaseTest {
             assertTrue(dao.stars(key).first().isEmpty())
             try { sync.saveStars(key, "sid", local = star); fail() } catch (_: IllegalArgumentException) {}
             dao.receive(key, listOf(original.copy(id = "two", seq = 2)))
+            `when`(api.scheduledHistory("sid", 1)).thenReturn(listOf(original.copy(id = "two", seq = 2)))
             sync.saveStars(key, "sid", local = star.copy(message = "two", seq = 2))
             sync.refresh()
             assertTrue(dao.stars(key).first().isEmpty())

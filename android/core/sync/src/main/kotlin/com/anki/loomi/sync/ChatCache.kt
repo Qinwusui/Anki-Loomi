@@ -3,23 +3,40 @@ package com.anki.loomi.sync
 import android.content.Context
 import androidx.core.content.edit
 import java.io.File
-import com.anki.loomi.model.Message
-import com.anki.loomi.model.chatAttachments
+import java.security.MessageDigest
+import java.util.Base64
 
-private val mediaLink = Regex("loomi://media/([a-zA-Z0-9_-]+)")
 private val mediaName = Regex("[A-Za-z0-9_-]{1,128}")
 
-/** 缓存名称仅来自协议允许的 ID，绝不拼接附件名或原始路径。 */
-internal fun Message.cacheIds(): Set<String> = buildSet {
-    mediaId?.let(::add)
-    quotePostMediaId?.let(::add)
-    quoteTxReceiptMediaId?.let(::add)
-    for (item in chatAttachments()) {
-        add(item.mediaId)
-        add(item.thumbId)
+/** FileProvider 交给外部应用的路径不能直接包含账号、配对或媒体 ID。 */
+private fun segment(value: String): String {
+    require(mediaName.matches(value))
+    val digest = MessageDigest.getInstance("SHA-256").digest(value.encodeToByteArray())
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+}
+
+/** 只从本应用收到的聊天原件推导导出位置，每份临时副本在该目录内另建随机子目录。 */
+fun Context.chatExportDirectory(original: File): File {
+    val pair = requireNotNull(original.parentFile)
+    val user = requireNotNull(pair.parentFile)
+    require(user.parentFile == File(cacheDir, "session-media") && original.extension == "bin")
+    return File(cacheDir, "chat-exports/${segment(user.name)}/${segment(pair.name)}/${segment(original.nameWithoutExtension)}")
+}
+
+/** 删除成功或本来已不存在才允许移除持久化清理记录。 */
+internal fun Context.purgeChatMedia(key: String, media: Set<String>): Boolean {
+    val root = ownerDirectory(File(cacheDir, "session-media"), key)
+    var complete = true
+    for (id in media) {
+        require(mediaName.matches(id))
+        val source = File(root, "$id.bin")
+        val staging = File(root, "$id.tmp")
+        val exports = chatExportDirectory(source)
+        if (source.exists() && !source.delete()) complete = false
+        if (staging.exists() && !staging.delete()) complete = false
+        if (exports.exists() && !exports.deleteRecursively()) complete = false
     }
-    for (match in mediaLink.findAll(contentMd)) add(match.groupValues[1])
-    removeAll { !mediaName.matches(it) }
+    return complete
 }
 
 /** 仅清理应用私有的账号分区，绝不遍历用户选择的原始文件。 */
@@ -31,6 +48,9 @@ internal fun Context.clearArchivedChat(uid: String, keep: String): Unit {
         val user = File(root, uid)
         user.listFiles()?.filter { "${uid}/${it.name}" != keep }?.forEach { it.deleteRecursively() }
     }
+    val exports = File(cacheDir, "chat-exports/${segment(uid)}")
+    val retained = keep.substringAfter('/', "").takeIf { it.isNotBlank() }?.let(::segment)
+    exports.listFiles()?.filter { it.name != retained }?.forEach { it.deleteRecursively() }
     val drafts = getSharedPreferences("loomi_chat_drafts", Context.MODE_PRIVATE)
     val removed = drafts.all.keys.filter { it.startsWith("$uid/") && it != keep }
     if (removed.isNotEmpty()) drafts.edit { removed.forEach { remove(it) } }

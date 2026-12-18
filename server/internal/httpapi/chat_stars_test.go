@@ -1,6 +1,10 @@
 package httpapi
 
-import "testing"
+import (
+	"github.com/google/uuid"
+	"net/http"
+	"testing"
+)
 
 // TestChatStars checks private isolation, compare-and-swap, and recall across both folders.
 func TestChatStars(t *testing.T) {
@@ -57,4 +61,30 @@ func TestChatStars(t *testing.T) {
 	if len(s.request("GET", "/chat/recalls?couple="+cid, b, nil, 200)["rows"].([]any)) != 1 {
 		t.Fatal("missing reconnect tombstone")
 	}
+}
+
+// TestPairAbsenceProof distinguishes an authenticated absence from generic or stale 404s.
+func TestPairAbsenceProof(t *testing.T) {
+	s := setup(t)
+	a := s.login("a")
+	tokenA := token(a)
+	checkProof := func(path, auth string, status int, want bool) {
+		req, err := http.NewRequestWithContext(t.Context(), "GET", s.server.URL+"/api/v1"+path, nil)
+		check(t, err)
+		nonce := uuid.NewString()
+		req.Header.Set("Authorization", "Bearer "+auth)
+		req.Header.Set("X-Loomi-Pair-Check", nonce)
+		res, err := http.DefaultClient.Do(req)
+		check(t, err)
+		defer func() { check(t, res.Body.Close()) }()
+		proof := res.Header.Get("X-Loomi-Unpaired")
+		if res.StatusCode != status || (want && (proof != nonce || res.Header.Get("Cache-Control") != "no-store")) || (!want && proof != "") {
+			t.Fatal("untrusted absence proof", res.StatusCode)
+		}
+	}
+	checkProof("/couple", tokenA, 404, true)
+	checkProof("/couple", "", 401, false)
+	checkProof("/unknown", tokenA, 404, false)
+	s.pair(tokenA, token(s.login("b")))
+	checkProof("/couple", tokenA, 200, false)
 }

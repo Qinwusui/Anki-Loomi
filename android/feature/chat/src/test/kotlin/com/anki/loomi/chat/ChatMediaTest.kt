@@ -32,6 +32,23 @@ class ChatMediaTest {
         attachmentsJson = codec.encodeToString(listOf(attachment)),
     )
 
+    /** 手动加载期间的撤回应阻止原件重新发布。 */
+    @Test fun manualDownloadChecksAccessAfterFetch(): Unit = runTest {
+        val target = temporary.newFile("voice.bin")
+        var visible = true
+        val result = loadManualMedia({ visible }, {
+            target.writeText("temporary")
+            visible = false
+            target
+        }) { file ->
+            if (!visible) file.delete()
+            visible
+        }
+        assertNull(result)
+        assertFalse(target.exists())
+        assertNull(loadManualMedia({ false }, { error("已撤回") }) { true })
+    }
+
     /** 同一批可以分别取消，文件音频保持文件类型，并且拒绝越界和日历冲突。 */
     @Test fun batchCreatesIndividualJobsAndLimitsSelection(): Unit {
         val jobs = standaloneTransfers(owner, listOf(photo, audio), 1000)

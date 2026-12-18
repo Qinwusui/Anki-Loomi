@@ -218,6 +218,19 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun configure(value: AdminSettings): AdminSettings =
         call("admin/settings", codec.encodeToString(value), HttpMethod.Put)
 
+    /** 旧接口的普通 404 只用于展示未配对。清档必须收到本次已认证查询的唯一响应。 */
+    suspend fun confirmUnpaired(session: String): Boolean = withContext(io) {
+        val challenge = messageKey()
+        val response = authorized(session) { token ->
+            client.get("$base/api/v1/couple") {
+                bearerAuth(token)
+                header("X-Loomi-Pair-Check", challenge)
+                header(HttpHeaders.CacheControl, "no-cache")
+            }
+        }
+        response.status == HttpStatusCode.NotFound && response.headers["X-Loomi-Unpaired"] == challenge
+    }
+
     suspend fun couple(): Couple = try { call<Couple>("couple") }
         catch (e: RequestFailure) { if (e.status == 404) Couple() else throw e }
     suspend fun updateCoupleMeta(value: CoupleMetaInput): Couple = call("couple/meta", codec.encodeToString(value), HttpMethod.Put)

@@ -1625,7 +1625,11 @@ class ChatViewModel(
             }
             is Intent.Open -> perform {
                 require(intent.id.matches(Regex("[a-f0-9-]{36}")))
-                val file = api.cachedMedia(intent.id, cache)
+                val file = loadManualMedia(
+                    visible = { state.value.items.containsAttachment(intent.id) },
+                    fetch = { api.cachedMedia(intent.id, cache) },
+                    canPublish = { canPublish(intent.id, it) },
+                ) ?: return@perform
                 reduce { copy(media = media + (intent.id to file)) }
             }
             is Intent.Dial -> {

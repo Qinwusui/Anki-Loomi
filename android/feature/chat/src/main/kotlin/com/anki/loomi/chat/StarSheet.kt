@@ -9,6 +9,9 @@ import androidx.compose.ui.tooling.preview.Preview
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.ChatStar
 
+/** 首次输入时固定来源版本。刷新只能带来候选，不能替换用户核对过的版本。 */
+private data class TagEdit(val original: ChatStar?, val tags: String)
+
 /** 切换范围时重置输入。每次只渲染一页，避免长收藏列表撑满弹层。 */
 @Composable
 internal fun StarSheet(view: StarView, send: (Intent) -> Unit): Unit {
@@ -35,7 +38,7 @@ internal fun StarSheet(view: StarView, send: (Intent) -> Unit): Unit {
         val ready = view.access == StarAccess.Online
         val checking = view.access == StarAccess.Checking
         if (checking) Text("正在核对撤回与收藏…")
-        if (view.access == StarAccess.Local) Text("暂未连接收藏服务。新增仅本机保存，联网后可逐条确认同步。")
+        if (view.access == StarAccess.Local) Text("暂未连接收藏服务。离线时无法核对撤回，新增仅保存在本机，联网后可逐条确认同步。")
         if (view.error.isNotEmpty()) Text(view.error)
         if (target != null) {
             val existing = view.items.firstOrNull {
@@ -44,19 +47,37 @@ internal fun StarSheet(view: StarView, send: (Intent) -> Unit): Unit {
             }
             val old = existing?.star
             val base = old ?: ChatStar(target.message, target.seq, shared, "")
-            var tags by remember(base.key, target, old != null) { mutableStateOf(base.tags) }
+            var draft by remember(target, shared) { mutableStateOf<TagEdit?>(null) }
+            val edit = draft
+            val tags = edit?.tags ?: base.tags
+            val changed = edit != null && edit.original != old
             val conflict = view.items.conflict(base)
             val editable = enabled && !checking && (ready || base.local)
             if (!checking && old != null) Text("${if (old.local) "仅本机" else if (ready) "已同步" else "上次同步"} · ${existing.preview}")
-            if (view.selected && old == null) {
+            if (!changed && view.selected && old == null) {
                 Text("收藏已变化，请返回列表核对")
             } else {
                 FluentInput("标签（可选，空格分隔）", tags, Modifier.testTag("chat.stars.tags")) {
-                    if (editable && it.length <= 100 && it.none(Char::isISOControl)) tags = it
+                    if (editable && it.length <= 100 && it.none(Char::isISOControl)) {
+                        draft = edit?.copy(tags = it) ?: TagEdit(old, it)
+                    }
                 }
                 val row = base.copy(tags = tags.trim())
                 val local = !ready || old?.local == true
-                FluentButton(when {
+                if (changed) {
+                    Text("你的输入：${row.tags.ifBlank { "无标签" }}")
+                    val latest = old?.tags?.ifBlank { "无标签" } ?: "已移除"
+                    Text("最新收藏：$latest", Modifier.testTag("chat.stars.latest"))
+                    FluentButton("保留最新收藏", ButtonStyle.Tonal, Modifier.testTag("chat.stars.accept"),
+                        enabled = enabled && !checking) {
+                        draft = null
+                        if (old == null) submit(StarAction.Edit(null))
+                    }
+                    FluentButton(if (old == null) "确认重新收藏" else "确认用我的输入替换最新标签",
+                        ButtonStyle.Primary, Modifier.testTag("chat.stars.replace"), enabled = editable) {
+                        submit(StarAction.Change(row, old))
+                    }
+                } else FluentButton(when {
                     view.busy -> "正在处理…"
                     local -> "保存到本机"
                     shared -> "确认同步到共同收藏"
@@ -64,7 +85,7 @@ internal fun StarSheet(view: StarView, send: (Intent) -> Unit): Unit {
                 }, ButtonStyle.Primary, Modifier.testTag("chat.stars.save"), enabled = editable) {
                     submit(StarAction.Change(row, old))
                 }
-                if (old != null && old.local && ready) {
+                if (!changed && old != null && old.local && ready) {
                     Text("本机标签：${row.tags.ifBlank { "无" }}")
                     Text("线上标签：${conflict?.tags?.ifBlank { "无" } ?: "尚未收藏"}")
                     FluentButton(if (conflict != null) "确认用本机标签替换线上标签" else "确认同步此条",
@@ -72,7 +93,7 @@ internal fun StarSheet(view: StarView, send: (Intent) -> Unit): Unit {
                         submit(StarAction.Change(row, old, publish = true, expectedRemote = conflict))
                     }
                 }
-                if (old != null) FluentButton(when {
+                if (!changed && old != null) FluentButton(when {
                     old.local -> "移除本机副本"
                     old.shared -> "为双方移除此收藏"
                     else -> "取消个人收藏"

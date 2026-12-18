@@ -28,6 +28,32 @@ import org.robolectric.annotation.GraphicsMode
 class ChatStarsUiTest {
     @get:Rule val ui = createComposeRule()
 
+    /** 另一端先保存时，刷新不得把新版本号静默配给原编辑内容。 */
+    @Test fun refreshRequiresExplicitChoice(): Unit {
+        val member = Membership("me", Couple("pair", status = "active", partnerId = "other"))
+        val before = ChatStar("m", 1, true, "old", "r1")
+        val latest = before.copy(tags = "partner", revision = "r2")
+        val events = mutableListOf<Intent>()
+        val view = mutableStateOf(StarView(true, before, listOf(StarItem(before, "original")), StarAccess.Online, selected = true))
+        ui.setContent {
+            FluentGlassTheme {
+                CompositionLocalProvider(LocalMember provides member) {
+                    ChatScreen(State(stars = view.value)) { events.add(it) }
+                }
+            }
+        }
+        ui.onNodeWithTag("chat.stars.tags").performTextReplacement("mine")
+        ui.runOnIdle { view.value = view.value.copy(items = listOf(StarItem(latest, "original"))) }
+        ui.onNodeWithTag("chat.stars.save").assertDoesNotExist()
+        ui.onNodeWithTag("chat.stars.latest").assertTextContains("partner", substring = true)
+        ui.onNodeWithTag("chat.stars.tags").assertTextContains("mine")
+        ui.onNodeWithTag("chat.stars.replace").performScrollTo().performClick()
+        ui.runOnIdle { assertTrue(events.contains(Intent.Stars(StarAction.Change(latest.copy(tags = "mine"), latest)))) }
+        ui.onNodeWithTag("chat.stars.accept").performScrollTo().performClick()
+        ui.onNodeWithTag("chat.stars.tags").assertTextContains("partner")
+        ui.onNodeWithTag("chat.stars.save").assertExists()
+    }
+
     @Test fun scopeMigrationAndOriginal(): Unit {
         val member = Membership("me", Couple("pair", status = "active", partnerId = "other"))
         val message = Message("m", "pair", "other", "client", 1, "text", "original")

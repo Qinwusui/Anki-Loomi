@@ -16,6 +16,22 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
+private val mediaLink = Regex("loomi://media/([a-zA-Z0-9_-]+)")
+private val mediaName = Regex("[A-Za-z0-9_-]{1,128}")
+
+/** 缓存名称仅来自协议允许的 ID，绝不拼接附件名或原始路径。 */
+private fun Message.cacheIds(): Set<String> = buildSet {
+    mediaId?.let(::add)
+    quotePostMediaId?.let(::add)
+    quoteTxReceiptMediaId?.let(::add)
+    for (item in chatAttachments()) {
+        add(item.mediaId)
+        add(item.thumbId)
+    }
+    for (match in mediaLink.findAll(contentMd)) add(match.groupValues[1])
+    removeAll { !mediaName.matches(it) }
+}
+
 /** 每条消息和游标都限定在同一账号和配对内。 */
 @Entity(primaryKeys = ["owner", "seq"])
 data class StoredMessage(val owner: String, val seq: Long, val payload: String)
@@ -106,7 +122,7 @@ interface TimelineDao {
     suspend fun clearCursors(uid: String, keep: String): Unit
     @Query("""DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep
         AND (section GLOB 'chat-star/*' OR section GLOB 'chat-recall/*' OR section GLOB 'receipt.*'
-        OR section IN ('chat.media.jobs', 'chat.read.progress'))""")
+        OR section GLOB 'chat-purge/*' OR section IN ('chat.media.jobs', 'chat.read.progress'))""")
     suspend fun clearChatMetadata(uid: String, keep: String): Unit
 
     /** 已在线确认的归档才允许原文、索引、撤回标记与待发送记录一并销毁。 */
@@ -172,6 +188,10 @@ interface TimelineDao {
         WHERE owner=:owner AND json_extract(payload,'$.quote_msg_id')=:id""")
     suspend fun unlinkPending(owner: String, id: String): Unit
 
+    /** 与撤回占位同事务创建，进程中断后只需重试这些不含原文的 ID。 */
+    @Query("SELECT * FROM Snapshot WHERE section GLOB 'chat-purge/*'")
+    suspend fun pendingPurges(): List<Snapshot>
+
     /** 先于原消息到达的撤回也要落盘。按精确 ID 查找，不受同一消息被多次引用影响。 */
     @Atomic
     suspend fun markRecalled(owner: String, msgId: String, recalledAt: Long): Unit {
@@ -183,6 +203,8 @@ interface TimelineDao {
         unlinkPending(owner, msgId)
         val seq = sequenceOf(owner, msgId) ?: return
         val msg = codec.decodeFromString<Message>(requireNotNull(storedPayload(owner, seq)))
+        val media = msg.cacheIds()
+        if (media.isNotEmpty()) index(Snapshot(owner, "chat-purge/$msgId", codec.encodeToString(media)))
         put(StoredMessage(owner, seq, codec.encodeToString(msg.tombstone(msg.recalledAt ?: recalledAt))))
     }
 

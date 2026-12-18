@@ -12,6 +12,33 @@ import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 代理错误、旧端通用 404、空响应和重复使用旧证明都不能销毁数据。 */
+    @Test fun onlyFreshAuthenticatedAbsenceCanClear(): Unit = runTest {
+        var count = 0
+        var previous = ""
+        val engine = MockEngine { request ->
+            val nonce = requireNotNull(request.headers["X-Loomi-Pair-Check"])
+            assertEquals("Bearer old-access", request.headers[HttpHeaders.Authorization])
+            when (++count) {
+                1 -> respond("<html>missing</html>", HttpStatusCode.NotFound)
+                2 -> respond("""{"error":"not_found"}""", HttpStatusCode.NotFound)
+                3 -> respondOk("{}")
+                4 -> {
+                    previous = nonce
+                    respond("{}", HttpStatusCode.NotFound, headersOf("X-Loomi-Unpaired", nonce))
+                }
+                else -> respond("{}", HttpStatusCode.NotFound, headersOf("X-Loomi-Unpaired", previous))
+            }
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try { api.confirmUnpaired("other"); fail() } catch (e: RequestFailure) { assertEquals(401, e.status) }
+            repeat(3) { assertFalse(api.confirmUnpaired("s")) }
+            assertTrue(api.confirmUnpaired("s"))
+            assertFalse(api.confirmUnpaired("s"))
+        }
+    }
+
     /** 个人修改只带本人明确提交的标签，不携带原消息或本机路径。 */
     @Test fun chatStarProtocol(): Unit = runTest {
         val patch = StarChange("pair", "id", false, "标签")

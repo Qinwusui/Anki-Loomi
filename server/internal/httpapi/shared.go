@@ -3,7 +3,9 @@ package httpapi
 import (
 	"com.anki.loomi/server/internal/store"
 	"context"
+	"errors"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"strings"
 )
 
@@ -88,6 +90,17 @@ func (a *API) couple(c *gin.Context) (any, error) {
 		action = "cancel"
 	}
 	pair, e := a.Pairs.Pair(c.Request.Context(), user(c).ID, action, arg)
+	// Only a fresh, authenticated lookup can authorize clearing local history.
+	// A generic proxy/NoRoute 404 has no challenge response. Older clients keep the same status.
+	if action == "get" {
+		c.Header("Cache-Control", "no-store")
+		if errors.Is(e, store.Missing) {
+			challenge := c.GetHeader("X-Loomi-Pair-Check")
+			if id, err := uuid.Parse(challenge); err == nil && id.String() == challenge {
+				c.Header("X-Loomi-Unpaired", challenge)
+			}
+		}
+	}
 	if e == nil && action == "unbind" {
 		// Every unbind invalidates both screens, even when neither user shared.
 		// Uniform delivery reveals nothing about either user's history or grants.

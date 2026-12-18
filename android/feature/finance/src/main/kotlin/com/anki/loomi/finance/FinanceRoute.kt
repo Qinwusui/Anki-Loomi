@@ -49,6 +49,7 @@ fun FinanceRoute(
     val vm = koinViewModel<FinanceViewModel>()
     val state by vm.state.collectAsStateWithLifecycle()
     Notices(vm.effects)
+    MonitorBudgets(state, LocalMember.current)
     FinanceScreen(
         s = state,
         targetTransactionId = targetTransactionId,
@@ -76,6 +77,19 @@ fun FinanceScreen(
     onQuoteToChat: (QuotedTransaction) -> Unit = {},
     send: (Intent) -> Unit,
 ): Unit {
+    LedgerContent(s, targetTransactionId, targetTransactionTick, onTransactionTargetConsumed, onQuoteToChat, send) {
+        close -> BudgetRoute(close)
+    }
+}
+
+/** 将预算面板的装配留给路由，账本仍只处理打开和返回。 */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun LedgerContent(
+    s: State, targetTransactionId: String?, targetTransactionTick: Int, onTransactionTargetConsumed: () -> Unit,
+    onQuoteToChat: (QuotedTransaction) -> Unit, send: (Intent) -> Unit,
+    budget: @Composable (() -> Unit) -> Unit,
+): Unit {
     val member = LocalMember.current
     val life = LocalLifeAI.current
     val p = LocalFluentPalette.current
@@ -84,6 +98,8 @@ fun FinanceScreen(
     val editable = remember(s.accounts, member.uid) { s.accounts.filter { it.editableBy(member.uid) } }
     val pools = remember(s.accounts, member.uid) { s.accounts.groupBy { it.pool(member.uid) } }
     // 关闭或切换配对时销毁分析会话，明细授权不进入保存状态。
+    var tools by remember(member.key, member.writable) { mutableStateOf(false) }
+    var budgeting by remember(member.key, member.writable) { mutableStateOf(false) }
     var importing by rememberSaveable(member.key, member.writable) { mutableStateOf(false) }
     var analysis by remember(member.key, member.writable) { mutableStateOf(false) }
     var editor by rememberSaveable { mutableStateOf<Editor?>(null) }
@@ -123,6 +139,8 @@ fun FinanceScreen(
         val id = targetTransactionId ?: return@LaunchedEffect
         analysis = false
         importing = false
+        budgeting = false
+        tools = false
         pendingTargetTxId = id
         if (editor == Editor.Record) send(Intent.CancelRecord)
         editor = null
@@ -163,6 +181,16 @@ fun FinanceScreen(
     fun create() {
         if (f.source.isNotBlank()) edit(Form())
         editor = Editor.Account
+    }
+    if (budgeting && member.writable) budget { budgeting = false }
+    if (tools && member.writable) {
+        FluentSheet("全部", { tools = false }, Modifier.testTag("finance.all")) {
+            Action("预算", "budget.open") { tools = false; budgeting = true }
+            if (life != null) {
+                Action("智能记账", "receipt.open") { tools = false; life.open("receipt") }
+            }
+            Action("AI 账单分析", "bill.open") { tools = false; analysis = true }
+        }
     }
     if (importing && member.writable) {
         BillRoute(s, member) {
@@ -210,14 +238,7 @@ fun FinanceScreen(
                     IconPill(Icons.Rounded.Refresh, "刷新", "finance.refresh") { send(Intent.Refresh) }
                 }
                 if (member.writable) {
-                    Actions {
-                        if (life != null) {
-                            FluentButton("智能记账", ButtonStyle.Primary, Modifier.testTag("receipt.open"),
-                                Icons.Rounded.AutoAwesome) { life.open("receipt") }
-                        }
-                        FluentButton("AI 账单分析", ButtonStyle.Tonal, Modifier.testTag("bill.open"),
-                            Icons.Rounded.AutoAwesome) { analysis = true }
-                    }
+                    Action("全部", "finance.tools") { tools = true }
                 }
                 if (s.summary.isEmpty()) Muted("本月暂无流水")
                 s.summary.forEach { summary ->

@@ -1,12 +1,14 @@
 package com.anki.loomi.finance
 
 import com.anki.loomi.model.*
+import java.time.Clock
 import org.koin.core.module.Module
 import org.koin.dsl.module
 import org.koin.core.module.dsl.viewModel
 /** 注册本模块的构造器及作用域。 */
 class FinanceBindings : KoinModuleProvider {
     override val bindings: Module = module {
+        viewModel { BudgetModel(LocalBudgetStore(get()), get(), Clock.systemDefaultZone()) }
         viewModel { BillImportModel(get(), get(), get(), get()) }
         viewModel { AnalysisModel(get(), get()) }
         viewModel { FinanceViewModel(get(), get(), get(), get()) }

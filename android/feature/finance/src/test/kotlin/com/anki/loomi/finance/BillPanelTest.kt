@@ -101,10 +101,14 @@ class BillPanelTest {
             dao.saveBillImports(rows + rows.map { drafts.snapshot(it.owner) })
             dao.put(Snapshot("me/one", "other", "safe"))
             for (row in rows) {
+                dao.put(Snapshot(row.owner, "budgets", "local"))
                 dao.saveAccounts(row.owner, emptyList())
                 dao.saveTransactions(row.owner, emptyList())
             }
             dao.clearOldFinance("me", "me/two")
+            assertNull(dao.read("me/one", "budgets"))
+            assertEquals("local", dao.read("me/two", "budgets"))
+            assertEquals("local", dao.read("you/one", "budgets"))
             assertNull(dao.read("me/one", "bill-notices"))
             assertEquals(drafts, codec.decodeFromString<PaymentInbox>(dao.read("me/two", "bill-notices")!!))
             assertNull(dao.accounts("me/one"))

@@ -225,6 +225,10 @@ fun ChatScreen(
 ): Unit {
     val member = LocalMember.current
     var sheet by rememberSaveable { mutableStateOf<Sheet?>(null) }
+    val image = s.imageText
+    if (image != null && image.target.owner == member.key && member.writable && !LocalCycleHidden.current) {
+        ImageTextSheet(image, send)
+    }
     if (s.creation.source != null && member.writable && !LocalCycleHidden.current) {
         CreationSheet(s.creation, openBatch, onOpenFinanceTransaction, openLife, send)
     }
@@ -527,7 +531,7 @@ fun ChatScreen(
                                     pageReady = s.pageReady,
                                     initialUnread = s.initialUnread,
                                     canRead = member.writable && sheet == null && s.bot.page == null && !confirm && !moreOpen &&
-                                        !fullEditorOpen && s.creation.source == null && !s.stars.open && previewPhoto == null && s.openedMedia == null &&
+                                        !fullEditorOpen && s.imageText == null && s.creation.source == null && !s.stars.open && previewPhoto == null && s.openedMedia == null &&
                                         reactPickerTarget == null && selection.uris.isEmpty() &&
                                         s.receipt == null && !LocalChatCovered.current && !requestCall &&
                                         !s.searching && s.targetSeq == 0L && LocalNoticeJump.current == null,
@@ -1496,7 +1500,13 @@ private fun ChatBubbleRow(
     val maxSwipePx = with(density) { 64.dp.toPx() }
     val thresholdPx = with(density) { 42.dp.toPx() }
     var triggered by remember(item.stableKey) { mutableStateOf(false) }
-    var menuOpen by remember(item.stableKey) { mutableStateOf(false) }
+    val owner = LocalMember.current.key
+    val images = remember(item) { item.imageIds() }
+    var menuOpen by remember(owner, item.stableKey) { mutableStateOf(false) }
+    var pressedImage by remember(owner, item.stableKey) { mutableStateOf<String?>(null) }
+    val imageMenu: ((String) -> Unit)? = if (writable && images.isNotEmpty() && !LocalCycleHidden.current) {
+        { id -> if (id in images) { pressedImage = id; menuOpen = true } }
+    } else null
     val highlightColor by animateColorAsState(
         targetValue = if (highlighted) p.primary.copy(.18f) else Color.Transparent,
         animationSpec = tween(250),
@@ -1561,10 +1571,10 @@ private fun ChatBubbleRow(
                                 .then(if (standaloneCard) Modifier else Modifier.clip(shape).then(fill))
                                 .combinedClickable(
                                     enabled = actionable || (item.status == MsgStatus.Failed && item.transfer == null),
-                                    onLongClick = if (actionable) ({ menuOpen = true }) else null,
+                                    onLongClick = if (actionable) ({ pressedImage = null; menuOpen = true }) else null,
                                 ) {
                                     if (item.status == MsgStatus.Failed) onRetry(item.stableKey)
-                                    else menuOpen = true
+                                    else { pressedImage = null; menuOpen = true }
                                 }
                                 .then(if (standaloneCard) Modifier else Modifier.padding(horizontal = 13.dp, vertical = 9.dp)),
                             verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -1635,7 +1645,7 @@ private fun ChatBubbleRow(
                                     val scheme = MaterialTheme.colorScheme
                                     MaterialTheme(colorScheme = scheme.copy(onSurface = ink, onBackground = ink, onSurfaceVariant = ink)) {
                                         CompositionLocalProvider(LocalContentColor provides ink) {
-                                            BubbleMarkdown(item, onMediaAction)
+                                            BubbleMarkdown(item, onMediaAction, imageMenu)
                                         }
                                     }
                                 }
@@ -1658,7 +1668,7 @@ private fun ChatBubbleRow(
                                     )
                                 }
                             } else {
-                                BubbleAttachments(item, ink, onMediaAction)
+                                BubbleAttachments(item, ink, onMediaAction, imageMenu)
                             }
                         }
 
@@ -1704,6 +1714,12 @@ private fun ChatBubbleRow(
                             onOpenMoreReactions = {
                                 menuOpen = false
                                 onOpenReactPicker(item.messageId)
+                            },
+                            imageIds = images.filter { pressedImage == null || it == pressedImage },
+                            onReadImage = { id ->
+                                menuOpen = false
+                                val target = ChatImage(owner, ChatSource(item.messageId, item.seq), id)
+                                onMediaAction(Intent.Image(ImageAction.Read(target)))
                             },
                             onCreate = {
                                 menuOpen = false
@@ -2246,6 +2262,8 @@ private fun MessageGlassMenuPopup(
     onDismiss: () -> Unit,
     onReact: (String, String) -> Unit,
     onOpenMoreReactions: () -> Unit,
+    imageIds: List<String>,
+    onReadImage: (String) -> Unit,
     onCreate: () -> Unit,
     onStar: () -> Unit,
     onCopy: () -> Unit,
@@ -2345,6 +2363,16 @@ private fun MessageGlassMenuPopup(
                         if (showQuote && item.seq > 0 && writable && !item.recalled) {
                             if (!LocalCycleHidden.current && !item.isCycleCard && item.chatCard == null &&
                                 item.msgType != "system") {
+                                for ((index, id) in imageIds.withIndex()) {
+                                    val suffix = if (imageIds.size > 1) ".${index + 1}" else ""
+                                    MessageGlassActionItem(
+                                        icon = Icons.Rounded.Image,
+                                        label = if (imageIds.size > 1) "识别第${index + 1}张文字" else "识别图片文字",
+                                        tint = p.primary,
+                                        modifier = Modifier.testTag("chat.imageText.${item.messageId}$suffix"),
+                                        onClick = { onReadImage(id) },
+                                    )
+                                }
                                 MessageGlassActionItem(
                                     icon = Icons.Rounded.Add,
                                     label = "创建或查看事项",

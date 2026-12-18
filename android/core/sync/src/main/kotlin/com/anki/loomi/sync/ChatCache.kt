@@ -23,6 +23,12 @@ fun Context.chatExportDirectory(original: File): File {
     return File(cacheDir, "chat-exports/${segment(user.name)}/${segment(pair.name)}/${segment(original.nameWithoutExtension)}")
 }
 
+/** 识别下载独立于普通预览，撤回可凭原件编号找回中断下载的临时文件。 */
+fun imageTextDirectory(cache: File, id: String): File {
+    require(mediaName.matches(id))
+    return File(cache, "$id.ocr")
+}
+
 /** 删除成功或本来已不存在才允许移除持久化清理记录。 */
 internal fun Context.purgeChatMedia(key: String, media: Set<String>): Boolean {
     val root = ownerDirectory(File(cacheDir, "session-media"), key)
@@ -31,6 +37,8 @@ internal fun Context.purgeChatMedia(key: String, media: Set<String>): Boolean {
         require(mediaName.matches(id))
         val source = File(root, "$id.bin")
         val staging = File(root, "$id.tmp")
+        val images = imageTextDirectory(root, id)
+        if (images.exists() && !images.deleteRecursively()) complete = false
         val exports = chatExportDirectory(source)
         if (source.exists() && !source.delete()) complete = false
         if (staging.exists() && !staging.delete()) complete = false

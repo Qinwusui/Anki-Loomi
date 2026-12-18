@@ -173,6 +173,10 @@ class ReadingDatabaseTest {
             val cache = app.cacheDir.resolve("session-media/$key")
             cache.mkdirs()
             cache.resolve("small.bin").writeText("a")
+            // 下载时进程中断，后续收到撤回也要清掉尚未识别的原图。
+            val pending = cache.resolve("original.ocr")
+            pending.mkdirs()
+            pending.resolve("staged.part").writeText("a")
             dao.receive(key, listOf(original))
             val star = ChatStar("mid", 1, false, "private")
             `when`(api.scheduledHistory("sid", 0)).thenReturn(listOf(original))
@@ -187,6 +191,7 @@ class ReadingDatabaseTest {
             `when`(api.chatRecalls("sid", "pair", 0)).thenReturn(listOf(ChatRecall("mid", 1, 7)))
             sync.reconcileRecalls(member, "sid")
             assertFalse(cache.resolve("small.bin").exists())
+            assertFalse(pending.exists())
             assertTrue(dao.stars(key).first().isEmpty())
             sync.saveStars(key, "sid", remote = remote)
             assertTrue(dao.stars(key).first().isEmpty())

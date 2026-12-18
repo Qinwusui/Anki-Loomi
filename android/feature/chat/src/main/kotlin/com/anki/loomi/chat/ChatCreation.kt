@@ -8,7 +8,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlinx.coroutines.*
 
-/** 预览只住在聊天会话内。金额手填，拒绝科学计数法及超过分的精度。 */
+/** 预览只住在聊天会话内。金额可修改，拒绝科学计数法及超过分的精度。 */
 @Immutable data class CreationForm(
     val kind: CreationKind = CreationKind.Task, val title: String = "",
     val day: String = "", val start: String = "", val end: String = "", val zone: String = "",
@@ -52,6 +52,15 @@ internal fun CreationBook.form(clock: Clock): CreationForm {
         account = accounts.firstOrNull(), time = time.ledgerTime(clock.zone))
 }
 
+/** 图片账单使用通用标题，不将原文、商家或图片链接带入共享备注。 */
+internal fun CreationBook.billForm(clock: Clock, payment: ScannedPayment?): CreationForm {
+    val form = form(clock).copy(kind = CreationKind.Bill, title = "图片账单")
+    if (payment == null) return form
+    val time = payment.occurred(seconds.takeIf { it > 0 } ?: clock.instant().epochSecond, clock.zone)
+    return form.copy(amount = formatMoneyCents(payment.cents), income = payment.kind(null) == "income",
+        category = payment.category.ifBlank { form.category }, time = time.ledgerTime(clock.zone))
+}
+
 /** 提交时防止重复点击。返回或撤回会清空预览及其来源。 */
 @Immutable data class CreationView(
     val source: ChatSource? = null, val book: CreationBook? = null, val form: CreationForm = CreationForm(),
@@ -73,9 +82,12 @@ internal class ChatCreation(
     private val launch: (suspend CoroutineScope.() -> Unit) -> Job,
 ) {
     private var job: Job? = null
+    // 初次加载失败时保留核对字段供重试，不保留原文和商户。
+    private var pendingPayment: ScannedPayment? = null
 
     fun clear(): Unit {
         job?.cancel()
+        pendingPayment = null
         reduce(CreationView())
     }
 
@@ -106,6 +118,14 @@ internal class ChatCreation(
         }
     }
 
+    /** 只打开待核对表单，有关联时沿用原有详情页和解绑流程。 */
+    fun reviewImage(source: ChatSource, payment: ScannedPayment?, session: String): Unit {
+        if (state().source != null) return
+        pendingPayment = payment?.copy(merchant = "")
+        val view = CreationView(source = source, form = CreationForm(kind = CreationKind.Bill))
+        load(view, session, CreationChange.LoadBills)
+    }
+
     private fun load(view: CreationView, session: String, change: CreationChange) {
         val source = view.source ?: return
         reduce(view.copy(busy = true, note = "", failed = false))
@@ -113,7 +133,12 @@ internal class ChatCreation(
             try {
                 val book = sync.chatCreation(member.key, session, source, change, bills)
                 ensureActive()
-                val form = if (view.book == null) book.form(Clock.systemDefaultZone()) else view.form
+                val form = when {
+                    view.book != null -> view.form
+                    change == CreationChange.LoadBills -> book.billForm(Clock.systemDefaultZone(), pendingPayment)
+                    else -> book.form(Clock.systemDefaultZone())
+                }
+                pendingPayment = null
                 val note = when (change) {
                     CreationChange.Load, CreationChange.LoadBills -> ""
                     is CreationChange.Add -> "已保存并关联"

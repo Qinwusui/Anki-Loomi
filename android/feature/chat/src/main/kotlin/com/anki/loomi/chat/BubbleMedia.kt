@@ -3,6 +3,7 @@ package com.anki.loomi.chat
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,7 +56,7 @@ internal fun MutableSet<String>.addVisibleThumbnails(item: BubbleItem): Unit {
 
 /** 还原该气泡自己的本地图片占位符。相邻两条图文的 [图片1] 不能相互覆盖。 */
 @Composable
-internal fun BubbleMarkdown(item: BubbleItem, onAction: (Intent) -> Unit): Unit {
+internal fun BubbleMarkdown(item: BubbleItem, onAction: (Intent) -> Unit, menu: ((String) -> Unit)?): Unit {
     val tag = "bubble." + item.stableKey
     val parts = item.transfer?.parts.orEmpty()
     if (parts.isEmpty() && "loomi://media/" !in item.contentMd) {
@@ -83,14 +84,15 @@ internal fun BubbleMarkdown(item: BubbleItem, onAction: (Intent) -> Unit): Unit 
     val open: ((String) -> Unit)? = if (item.transfer == null) {
         { id -> onAction(Intent.OpenAttachment(id, "image")) }
     } else null
-    CompositionLocalProvider(LocalMediaLoader provides thumbnails, LocalInlineMediaOpen provides open) {
+    CompositionLocalProvider(LocalMediaLoader provides thumbnails, LocalInlineMediaOpen provides open,
+        LocalInlineMediaLongClick provides menu) {
         LoomiMarkdown(text, tag)
     }
 }
 
 /** 独立附件在一个气泡中展示一张卡片；图文只追加一次整条消息的上传进度。 */
 @Composable
-internal fun BubbleAttachments(item: BubbleItem, ink: Color, onAction: (Intent) -> Unit): Unit {
+internal fun BubbleAttachments(item: BubbleItem, ink: Color, onAction: (Intent) -> Unit, menu: ((String) -> Unit)?): Unit {
     val transfer = item.transfer
     if (item.msgType == "image" || item.msgType == "video" || item.msgType == "file") {
         val id = item.mediaId
@@ -106,7 +108,8 @@ internal fun BubbleAttachments(item: BubbleItem, ink: Color, onAction: (Intent) 
             } else null
             val progress = id?.let { LocalInlineProgress.current[it] }
             val modifier = if (request == null) Modifier.testTag("media.pending.${transfer?.id}")
-                else Modifier.testTag("media.${request.id}").clickable(enabled = progress == null) { onAction(request) }
+                else Modifier.testTag("media.${request.id}").combinedClickable(enabled = progress == null,
+                    onLongClick = if (menu == null) null else ({ menu(request.id) })) { onAction(request) }
             if (item.msgType == "file") {
                 DocumentCard(
                     metadata?.name ?: part?.pick?.name.orEmpty(),

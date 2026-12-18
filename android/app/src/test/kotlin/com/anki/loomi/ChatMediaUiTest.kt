@@ -2,10 +2,13 @@ package com.anki.loomi
 
 import android.app.Application
 import androidx.compose.runtime.*
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import com.anki.loomi.chat.*
 import com.anki.loomi.chat.State
+import com.anki.loomi.sync.ChatSource
+import com.anki.loomi.sync.ImageText
 import com.anki.loomi.model.ChatAttachment
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.*
@@ -43,6 +46,59 @@ class ChatMediaUiTest {
             mediaId = "raw".takeIf { type != "markdown" }, createdAt = now(),
             attachmentsJson = meta?.let { codec.encodeToString(listOf(it)) })
         return State(items = buildChatItems(listOf(row), emptyList(), "me"))
+    }
+
+    /** 点击图片打开原图，长按只弹菜单，不能擅自读取或发起识别。 */
+    @Test fun imageLongPressOffersLocalTextOnlyForLiveImages(): Unit {
+        state = received("image", null)
+        open()
+        node("media.raw").performSemanticsAction(SemanticsActions.OnLongClick)
+        node("chat.imageText.m").assertExists()
+        ui.runOnIdle {
+            assertTrue(events.none { it is Intent.OpenAttachment || it is Intent.Create })
+            state = received("video", file.copy(kind = "video"))
+        }
+        node("chat.imageText.m").assertDoesNotExist()
+    }
+
+    /** 长按目标不默认选第一张。预览与使用结果分开处理。 */
+    @Test fun inlineLongPressReadsOnlySelectedOriginalAndOffersExplicitActions(): Unit {
+        val images = listOf(file.copy(kind = "image"), file.copy(mediaId = "second", thumbId = "small", kind = "image"))
+        val row = Message("m", "pair", "other", "client", 1, "markdown",
+            "![甲](loomi://media/raw) ![乙](loomi://media/second)", attachmentsJson = codec.encodeToString(images))
+        val target = ChatImage(member.key, ChatSource("m", 1), "second")
+        state = State(items = buildChatItems(listOf(row), emptyList(), "me"))
+        open()
+        node("inline.second").performSemanticsAction(SemanticsActions.OnLongClick)
+        node("chat.imageText.m").performSemanticsAction(SemanticsActions.OnClick)
+        ui.runOnIdle {
+            assertEquals(listOf(Intent.Image(ImageAction.Read(target))), events.filterIsInstance<Intent.Image>())
+            state = state.copy(imageText = ImageTextView(target, ImageText.Found("本机识别", listOf(ScannedPayment(456, "收入")))))
+        }
+        ui.onNodeWithText("本机识别").assertExists()
+        ui.runOnIdle { assertEquals(1, events.filterIsInstance<Intent.Image>().size) }
+        node("imageText.copy").performClick()
+        node("imageText.bill.0").performClick()
+        ui.runOnIdle {
+            assertTrue(Intent.Image(ImageAction.Copy(target)) in events)
+            assertTrue(Intent.Image(ImageAction.Bill(target, 0)) in events)
+            assertTrue(events.none { it is Intent.Create || it is Intent.OpenAttachment })
+            state = state.copy(imageText = ImageTextView(target.copy(owner = "other/pair"), ImageText.Found("不应展示", emptyList())))
+        }
+        ui.onNodeWithText("不应展示").assertDoesNotExist()
+    }
+
+    /** 识别面板覆盖期间，底下的新消息不能被标记已读。 */
+    @Test fun imageTextSheetDoesNotAdvanceReadPosition(): Unit {
+        val target = ChatImage(member.key, ChatSource("m", 1), "raw")
+        state = received("image", null).copy(pageReady = true, imageText = ImageTextView(target, ImageText.Empty))
+        open()
+        node("imageText.manual").assertExists()
+        ui.runOnIdle {
+            assertTrue(events.none { it is Intent.Viewed })
+            state = state.copy(imageText = null)
+        }
+        ui.runOnIdle { assertTrue(Intent.Viewed(1) in events) }
     }
 
     @Test fun localMarkdownIsRenderedAndNeverRequestsTheOriginalUntilSent() {

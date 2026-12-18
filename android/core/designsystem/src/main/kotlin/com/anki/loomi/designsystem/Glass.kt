@@ -52,6 +52,8 @@ val LocalMember: ProvidableCompositionLocal<Membership> = compositionLocalOf { M
 val LocalMediaLoader: ProvidableCompositionLocal<(String) -> File?> = compositionLocalOf { { null } }
 /** 聊天图片列表只取缩略图，点击时交给消息宿主按原始 ID 加载大图。 */
 val LocalInlineMediaOpen: ProvidableCompositionLocal<((String) -> Unit)?> = compositionLocalOf { null }
+/** 仅聊天宿主提供图片长按菜单。其他 Markdown 预览沿用单击行为。 */
+val LocalInlineMediaLongClick: ProvidableCompositionLocal<((String) -> Unit)?> = compositionLocalOf { null }
 val LocalInlineProgress: ProvidableCompositionLocal<Map<String, Int>> = compositionLocalOf { emptyMap() }
 val LocalMyAvatarFile: ProvidableCompositionLocal<File?> = compositionLocalOf { null }
 val LocalPartnerAvatarFile: ProvidableCompositionLocal<File?> = compositionLocalOf { null }
@@ -299,6 +301,7 @@ fun LoomiMarkdown(text: String, tag: String): Unit {
     var previewFile by remember { mutableStateOf<Any?>(null) }
     val loader = LocalMediaLoader.current
     val open = LocalInlineMediaOpen.current
+    val longClick = LocalInlineMediaLongClick.current
     val downloads = LocalInlineProgress.current
     val displayText = remember(text, expanded) {
         if (expanded || text.length <= 400) text else {
@@ -324,15 +327,21 @@ fun LoomiMarkdown(text: String, tag: String): Unit {
                 val file = loader(mid)
                 val remote = open != null && !mid.startsWith("local:")
                 val progress = downloads[mid]
+                val menu: (() -> Unit)? = if (remote && longClick != null) ({ longClick(mid) }) else null
                 if (file != null) {
                     Box(contentAlignment = Alignment.Center) {
                         LoomiImage(file, m.groupValues[1].ifBlank { "图片" },
                             Modifier.fillMaxWidth().heightIn(max = 220.dp).clip(RoundedCornerShape(12.dp))
-                                .testTag("inline.$mid").clickable(enabled = progress == null) {
+                                .testTag("inline.$mid").combinedClickable(enabled = progress == null, onLongClick = menu) {
                                     if (remote) open?.invoke(mid) else previewFile = file
                                 }, contentScale = ContentScale.Crop)
                         if (progress != null) PillBadge("下载 $progress%", Tone.Primary,
                             Modifier.testTag("inline.download.$mid"))
+                    }
+                } else if (menu != null && progress == null) {
+                    GlassSurface(Modifier.testTag("inline.$mid").clip(CircleShape)
+                        .combinedClickable(onLongClick = menu) { open?.invoke(mid) }, pill = true) {
+                        Text("查看图片", Modifier.padding(14.dp))
                     }
                 } else if (remote) {
                     Action(if (progress == null) "查看图片" else "下载 $progress%", "inline.$mid",

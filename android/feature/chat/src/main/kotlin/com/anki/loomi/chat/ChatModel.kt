@@ -1,7 +1,10 @@
 package com.anki.loomi.chat
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.os.PersistableBundle
 import android.net.Uri
 import androidx.compose.runtime.Immutable
 import com.anki.loomi.model.*
@@ -185,9 +188,11 @@ data class State(
     val preparingImages: Boolean = false,
     val bot: BotUi = BotUi(),
     val creation: CreationView = CreationView(),
+    val imageText: ImageTextView? = null,
 )
 
 sealed interface Intent {
+    data class Image(val action: ImageAction) : Intent
     data class Create(val action: CreationAction) : Intent
     data class Stars(val action: StarAction) : Intent
     data class Schedule(val action: ScheduleAction) : Intent
@@ -269,7 +274,7 @@ private val fullDateFmt = DateTimeFormatter.ofPattern("yyyy年M月d日")
 
 const val NUDGE_SENTINEL: String = "[[loomi:nudge]]"
 
-private val QUOTE_MD_IMG_REGEX = Regex("!\\[[^\\]]*]\\(loomi://media/([a-zA-Z0-9_-]+)\\)")
+internal val QUOTE_MD_IMG_REGEX = Regex("!\\[[^\\]]*]\\(loomi://media/([a-zA-Z0-9_-]+)\\)")
 private val QUOTE_RAW_URI_REGEX = Regex("loomi://media/[a-zA-Z0-9_-]+")
 /** 历史内嵌链接中可能出现的媒体 ID，由列表和下载入口统一解析。 */
 internal val mdMediaRegex = Regex("loomi://media/([a-zA-Z0-9_-]+)")
@@ -601,6 +606,8 @@ class ChatViewModel(
     private val member = sync.member.value
     private val creation = ChatCreation(member, sync, bills, { state.value.creation },
         { next -> reduce { copy(creation = next) } }, ::perform)
+    private val imageText = ChatImageText({ state.value.imageText }, { next -> reduce { copy(imageText = next) } },
+        ::canReadImage, ::readImage, ::copyImageText, creation::reviewImage, ::perform)
     private val stars = ChatStars(member, api, sync, io, { state.value.stars },
         { change -> reduce { copy(stars = stars.change()) } }, ::perform, ::emit)
     private val expiredMedia = mutableSetOf<String>()
@@ -688,6 +695,7 @@ class ChatViewModel(
                 val active = sessionId?.takeIf { current.writable && current.key == member.key }
                 if (active != scheduleSession) {
                     scheduleSession = active
+                    imageText.clear()
                     creation.clear()
                     stars.clear()
                     schedulePreviewJob?.cancel()
@@ -701,6 +709,8 @@ class ChatViewModel(
                 // 先清掉旧页并取消在途读取，撤回事务已经提交，下一次读取只会见到占位。
                 if (state.value.searching) search(state.value.search)
                 if (state.value.creation.source?.message == notice.id) creation.clear()
+                val image = state.value.imageText?.target
+                if (image != null && (image.source.message == notice.id || image.id in notice.media)) imageText.clear()
                 stars.recalled(notice.id)
                 cycles.forget(notice.id)
                 expiredMedia.addAll(notice.media)
@@ -878,6 +888,10 @@ class ChatViewModel(
                     })
                 }.collect { page ->
                 val items = page.items
+                state.value.imageText?.target?.let { target ->
+                    if (items.none { it is BubbleItem && it.messageId == target.source.message &&
+                            it.seq == target.source.seq && target.id in it.imageIds() }) imageText.clear()
+                }
                 val previews = pendingPreviews(items)
                 reduce { copy(items = items, hasMore = page.hasMore, media = media - pendingUris + previews,
                     pageReady = true) }
@@ -1005,6 +1019,44 @@ class ChatViewModel(
                 }
             }
         }
+    }
+
+    /** 除了可见气泡，还要核对原配对的持久化撤回标记、原件和登录会话。 */
+    private suspend fun canReadImage(target: ChatImage, session: String): Boolean {
+        if (member.key != target.owner || session != scheduleSession || currentSession() != session) return false
+        val timeline = sync.timeline()
+        val payload = timeline.storedPayload(target.owner, target.source.seq) ?: return false
+        val row = codec.decodeFromString<Message>(payload)
+        if (timeline.metadata(target.owner, "chat-recall/${target.source.message}") != null) return false
+        return currentSession() == session && session == scheduleSession && target.id !in expiredMedia &&
+            target.matches(row, sync.member.value) && state.value.items.any {
+                it is BubbleItem && it.messageId == target.source.message && it.seq == target.source.seq &&
+                    target.id in it.imageIds()
+            }
+    }
+
+    /** 主动读取时只下载原件。新下载使用短期私有文件，避免撤回后重建缓存。 */
+    private suspend fun readImage(target: ChatImage, session: String): ImageText = withContext(io) {
+        val existing = cachedAttachment(cache, target.id, null)
+        if (existing != null) return@withContext SafeImages.readText(existing::inputStream)
+        val folder = imageTextDirectory(cache, target.id)
+        folder.mkdirs()
+        val file = File.createTempFile("image-text-", ".part", folder)
+        try {
+            api.downloadAttachment(target.id, file, session) {}
+            ensureActive()
+            SafeImages.readText(file::inputStream)
+        } finally {
+            file.delete()
+            folder.delete()
+        }
+    }
+
+    /** 只有主动复制才进入系统剪贴板，敏感标记隐藏系统浮窗中的内容。 */
+    private fun copyImageText(text: String): Unit {
+        val clip = ClipData.newPlainText("图片文字", text)
+        clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+        requireNotNull(context.getSystemService(ClipboardManager::class.java)).setPrimaryClip(clip)
     }
 
     /** 点击才下载原件。按 ID 去重，同时完成的多次点击按完成顺序逐个交给界面。 */
@@ -1258,7 +1310,10 @@ class ChatViewModel(
     /** 聊天窗口退出后不阻塞已经离屏的预览。 */
     internal fun mediaWindow(active: Boolean) {
         transfers.chatActive(active)
-        if (!active) sync.flushReading(member.key)
+        if (!active) {
+            imageText.clear()
+            sync.flushReading(member.key)
+        }
     }
 
     /** 直接扩大到包含目标的窗口，避免逐页加载时错误曝光最新消息。 */
@@ -1405,6 +1460,7 @@ class ChatViewModel(
             return
         }
         when (intent) {
+            is Intent.Image -> imageText.accept(intent.action, scheduleSession ?: return)
             is Intent.Create -> creation.accept(intent.action, scheduleSession ?: return)
             is Intent.Stars -> stars.accept(intent.action, scheduleSession ?: return)
             is Intent.SchedulePreview -> {

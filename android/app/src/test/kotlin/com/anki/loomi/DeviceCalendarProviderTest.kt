@@ -96,7 +96,31 @@ class DeviceCalendarProviderTest {
             val export = DeviceChoice(scan().single(), DeviceDirection.ToSystem)
             assertTrue(scan(export).isEmpty())
             assertTrue(scan().isEmpty())
-            system.execSQL("UPDATE events SET title='改期' WHERE calendar_id=2")
+            // 模拟系统重建成功，收到结果后撤权，关联尚未更新。
+            system.execSQL("UPDATE events SET _id=8 WHERE calendar_id=2")
+            val rebind = scan().single()
+            assertEquals(DeviceDifference.Recover, rebind.difference)
+            assertTrue(scan(DeviceChoice(rebind, DeviceDirection.ToSystem)).isEmpty())
+            assertTrue(scan().isEmpty())
+            // 结束时区单独变化时不能覆盖系统内容，全天和系统系列同样计入提示。
+            val changed = item.copy(plan = plan.copy(title = "本机改名"))
+            sync.editCalendar(key, "sid") { listOf(PersonalPlan(changed, 30)) }
+            val unsafe = DeviceChoice(scan().single(), DeviceDirection.ToSystem)
+            system.execSQL("UPDATE events SET eventEndTimezone='Asia/Tokyo' WHERE calendar_id=2")
+            try { scan(unsafe); fail() } catch (_: IllegalArgumentException) { }
+            system.execSQL("INSERT INTO events (calendar_id,title,dtstart,dtend,eventTimezone,allDay) VALUES(2,'全天',1797584400000,1797588000000,'UTC',1)")
+            system.execSQL("INSERT INTO events (calendar_id,title,dtstart,dtend,eventTimezone,rrule) VALUES(2,'定期',1797584400000,1797588000000,'UTC','FREQ=DAILY')")
+            val skipped = sync.devicePreview(key, "sid", date)
+            assertEquals(3, skipped.unsupported)
+            assertTrue(skipped.changes.isEmpty())
+            system.rawQuery("SELECT title,eventEndTimezone FROM events WHERE calendar_id=2 ORDER BY _id", null).use {
+                assertTrue(it.moveToNext())
+                assertEquals("夜班", it.getString(0))
+                assertEquals("Asia/Tokyo", it.getString(1))
+            }
+            system.execSQL("DELETE FROM events WHERE calendar_id=2 AND (allDay=1 OR rrule IS NOT NULL)")
+            sync.editCalendar(key, "sid") { listOf(PersonalPlan(item, 30)) }
+            system.execSQL("UPDATE events SET title='改期',eventEndTimezone='UTC' WHERE calendar_id=2")
             val stale = DeviceChoice(scan().single(), DeviceDirection.ToApp)
             system.execSQL("UPDATE events SET title='再次改期' WHERE calendar_id=2")
             try { scan(stale); fail() } catch (_: IllegalArgumentException) { }

@@ -55,6 +55,10 @@ internal fun DeviceCalendarPanel(s: CalendarState, date: LocalDate, send: (Calen
                     send(CalendarIntent.Device(date))
                 } else request.launch(permissions)
             }
+            if (s.device != null && s.deviceUnsupported > 0) {
+                Text("专用日历共 ${s.deviceUnsupported} 项保持原样。全天、系统重复、起止时区不同或无法完整转换的事件不参与同步。",
+                    Modifier.testTag("device.unsupported"))
+            }
             if (s.device?.isEmpty() == true) Muted("所选月份暂无可处理的差异")
         }
         items(s.device.orEmpty(), key = { it.token }) { change ->
@@ -108,6 +112,8 @@ private fun DeviceDifferenceCard(change: DeviceChange, enabled: Boolean, online:
                     LifeButton(label, "device.toApp.$token", enabled = enabled && (!remote || online)) {
                         choose(DeviceDirection.ToApp)
                     }
+                } else if (change.app == null && change.before != null) {
+                    Muted("该期次与当前规则不兼容。已保留系统副本，不会覆盖现有日程。")
                 } else Muted("无法完整导入。请核对标题和时间，重复安排仅支持单次改期或取消。")
             }
         }

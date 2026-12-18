@@ -42,6 +42,31 @@ class DeviceCalendarTest {
         assertTrue(compare(listOf(local), listOf(event.copy(slot = null))).isEmpty())
     }
 
+    /** 系统删除后重建即使丢回执，唯一稳定标识也能重新核对。 */
+    @Test fun recreatedRowRecoversWithOrWithoutPriorSystemToken(): Unit {
+        for (previous in listOf(base, base.copy(tag = null), base.copy(tag = "previous-id"))) {
+            val restored = compare(listOf(local), listOf(event.copy(id = 8)), listOf(previous)).single()
+            assertEquals(DeviceDifference.Recover, restored.difference)
+            assertEquals(8L, restored.event!!.id)
+        }
+        assertTrue(compare(listOf(local), listOf(event.copy(id = 8), event.copy(id = 9))).isEmpty())
+        val changed = compare(listOf(local), listOf(event.copy(id = 8, slot = event.slot!!.copy(title = "变更"))))
+        assertEquals(DeviceDifference.Import, changed.single().difference)
+    }
+
+    /** 旧期次不能覆盖同 ID 的新单次安排，也不能改变另一种不兼容的循环规则。 */
+    @Test fun staleSeriesAnchorNeverOverwritesSinglePlan(): Unit {
+        val series = item.copy(plan = plan.copy(rhythm = Rhythm.Weekly))
+        val firstWeek = compare(listOf(PersonalPlan(series)), emptyList(), emptyList()).first()
+        val link = base.copy(anchor = firstWeek.anchor, tag = firstWeek.token)
+        val previous = event.copy(tag = firstWeek.token)
+        val current = item.copy(plan = plan.copy(title = "保留单次"))
+        val offer = compare(listOf(PersonalPlan(current)), listOf(previous), listOf(link))
+            .single { it.anchor.isNotEmpty() }
+        assertFalse(offer.importable)
+        assertThrows(IllegalArgumentException::class.java) { offer.importPlan(current) }
+    }
+
     @Test fun deletedOnEitherSideIsAnExplicitDecision(): Unit {
         val system = compare(listOf(local), emptyList()).single()
         assertEquals(DeviceDifference.Delete, system.difference)

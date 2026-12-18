@@ -37,7 +37,7 @@ data class CalendarState(
     val mode: CalendarMode = CalendarMode.Month, val dates: List<CalendarLine> = emptyList(),
     val soon: List<AgendaDate> = emptyList(), val inbox: List<CalendarItem> = emptyList(),
     val ownDays: List<LocalDate> = emptyList(), val partnerDays: List<LocalDate> = emptyList(),
-    val device: List<DeviceChange>? = null, val deviceIssue: String = "",
+    val device: List<DeviceChange>? = null, val deviceIssue: String = "", val deviceUnsupported: Int = 0,
     val all: List<PersonalPlan> = emptyList(), val problem: String = "",
 )
 
@@ -262,10 +262,10 @@ internal class CalendarController(
         update { copy(busy = true, deviceIssue = "") }
         mutation = launchTask {
             try {
-                val result = sync.deviceCalendar(member.key, expected, intent.date, choice)
+                val result = sync.devicePreview(member.key, expected, intent.date, choice)
                 ensureActive()
                 if (!valid() || started != generation || expected != session) return@launchTask
-                update { copy(device = result) }
+                update { copy(device = result.changes, deviceUnsupported = result.unsupported) }
                 if (choice != null) {
                     reload = true
                     if (choice.direction == DeviceDirection.ToApp) sync.armCalendar(expected)

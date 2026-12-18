@@ -32,7 +32,11 @@ data class DeviceSlot(val title: String, val start: Long, val end: Long, val zon
 }
 
 /** 不支持的系统事件保留行号，避免误判已删除。 */
-@Immutable data class DeviceEvent(val id: Long, val tag: String?, val slot: DeviceSlot?)
+@Immutable data class DeviceEvent(val id: Long, val tag: String?, val slot: DeviceSlot?,
+    val endZone: String? = null)
+
+/** [unsupported] 统计专用日历中无法双向表达的事件，其中重复项可能跨越任意月份。 */
+@Immutable data class DevicePreview(val changes: List<DeviceChange>, val unsupported: Int)
 
 /** 只在当前配对的加密档案保存上一次双方一致的投影。 */
 @Immutable @Serializable
@@ -61,6 +65,8 @@ enum class DeviceDirection { ToSystem, ToApp }
         val original = current?.plan
         val target = event?.slot?.plan()
         if (original == null) return requireNotNull(target)
+        // 同一 ID 可在编辑后从循环变为单次。原系列的锚点绝不能重写现有单次安排。
+        require((original.rhythm == Rhythm.Once) == anchor.isEmpty())
         if (original.rhythm == Rhythm.Once) return target?.copy(kind = original.kind)
         if (target != null) require(target.title == original.title && target.zone == original.zone)
         val day = if (target == null) DayChange(anchor) else DayChange(anchor, target.date, target.start, target.end)
@@ -122,17 +128,24 @@ internal fun deviceChanges(
         if (current != null && !current.allowed()) continue
         val link = bound[key]
         val token = UUID.nameUUIDFromBytes("$id/$anchor".toByteArray()).toString()
-        val candidates = tagged[link?.tag ?: token].orEmpty()
+        // 旧日程从系统恢复成本机副本后会更换 ID。下一次重建写入的是当前 ID 对应的新标识。
+        val priorTag = link?.tag
+        val candidates = if (priorTag != null && priorTag != token)
+            tagged[priorTag].orEmpty() + tagged[token].orEmpty()
+        else tagged[token].orEmpty()
         if (candidates.size > 1) continue
-        val event = if (link != null) byRow[link.row] else candidates.singleOrNull()
-        if (link != null && (event != null && event.tag != link.tag || candidates.any { it.id != link.row })) continue
+        val previous = link?.let { byRow[it.row] }
+        if (previous != null && (previous.tag != link.tag || candidates.any { it.id != previous.id })) continue
+        // 系统重建已删除事件后可能丢回执。仅允许用本日历唯一、且未被其他关联占用的标识恢复。
+        val event = previous ?: candidates.singleOrNull()
+        if (previous == null && event?.id in reserved) continue
         if (event != null && event.slot == null) continue
         val app = slots[key] ?: current?.plan?.linkedSlot(anchor)
         val system = event?.slot
         val base = link?.base
         if (listOfNotNull(app, system, base).none { it.visible() }) continue
         val difference = when {
-            app == system && (app != base || link == null) -> DeviceDifference.Recover
+            app == system && (app != base || link == null || event?.id != link.row) -> DeviceDifference.Recover
             app == system -> continue
             app != base && system != base -> DeviceDifference.Conflict
             link != null && (app == null || system == null) -> DeviceDifference.Delete

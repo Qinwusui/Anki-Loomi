@@ -387,7 +387,11 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
 
     /** 仅在日历页显式授权后调用。预览和确认共用配对锁，确认必须重新读取两端并核对原预览。 */
     suspend fun deviceCalendar(key: String, session: String, date: LocalDate,
-        choice: DeviceChoice? = null): List<DeviceChange> = withContext(io) {
+        choice: DeviceChoice? = null): List<DeviceChange> = devicePreview(key, session, date, choice).changes
+
+    /** 除可处理差异外，一并返回专用日历中已保留原样的事件数量。 */
+    suspend fun devicePreview(key: String, session: String, date: LocalDate,
+        choice: DeviceChoice? = null): DevicePreview = withContext(io) {
         gate.withLock {
             val identity = current.value
             suspend fun checkOwner() {
@@ -415,18 +419,18 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                 dao.put(binding())
             }
             var rows = dao.read(key, "calendar")?.let { codec.decodeFromString<List<PersonalPlan>>(it) }.orEmpty()
-            suspend fun preview(): List<DeviceChange> {
+            suspend fun preview(): DevicePreview {
                 checkOwner()
                 val events = provider.events(calendar)
                 val changes = deviceChanges(identity.uid, rows, events, book.links, date, ZoneId.systemDefault())
                 provider.checkAccess()
                 checkOwner()
-                return changes
+                return DevicePreview(changes, events.count { it.slot == null })
             }
-            val changes = preview()
-            if (choice == null) return@withLock changes
+            val available = preview()
+            if (choice == null) return@withLock available
             val change = choice.change
-            require(change in changes)
+            require(change in available.changes)
             var id = change.item ?: messageKey()
             var event = change.event
             var anchor = change.anchor

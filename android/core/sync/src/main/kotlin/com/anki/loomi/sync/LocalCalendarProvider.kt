@@ -89,15 +89,22 @@ internal class LocalCalendarProvider(private val context: Context, private val a
     suspend fun events(id: Long): List<DeviceEvent> {
         check(lookup() == id)
         val columns = arrayOf(E._ID, E._SYNC_ID, E.TITLE, E.DTSTART, E.DTEND, E.EVENT_TIMEZONE,
-            E.ALL_DAY, E.RRULE, E.RDATE, E.ORIGINAL_ID, E.STATUS, E.CALENDAR_ID)
+            E.ALL_DAY, E.RRULE, E.RDATE, E.ORIGINAL_ID, E.STATUS, E.CALENDAR_ID, E.EVENT_END_TIMEZONE)
         val events = read(adapter(E.CONTENT_URI), columns, "${E.CALENDAR_ID}=? AND ${E.DELETED}=0", arrayOf(id.toString())) { c ->
             check(c.getLong(11) == id)
             val zone = c.getString(5)
-            val timed = !c.isNull(2) && !c.isNull(3) && !c.isNull(4) && zone in ZoneId.getAvailableZoneIds() &&
+            val endZone = c.getString(12)
+            val timed = (endZone.isNullOrEmpty() || endZone == zone) &&
+                !c.isNull(2) && !c.isNull(3) && !c.isNull(4) && zone in ZoneId.getAvailableZoneIds() &&
                 c.getInt(6) == 0 && c.getString(7).isNullOrEmpty() && c.getString(8).isNullOrEmpty() &&
                 c.isNull(9) && c.getInt(10) != E.STATUS_CANCELED
             val slot = if (timed) DeviceSlot(c.getString(2), c.getLong(3), c.getLong(4), zone) else null
-            DeviceEvent(c.getLong(0), c.getString(1), slot)
+            // 截断到分钟或丢失结束日期会让后续单向改名悄悄改写系统时间。
+            val exact = try {
+                slot?.plan()
+                slot
+            } catch (_: IllegalArgumentException) { null }
+            DeviceEvent(c.getLong(0), c.getString(1), exact, endZone)
         }
         // 读取期间日历可能被移除，不能将空结果传播为批量删除。
         check(lookup() == id)
@@ -118,7 +125,7 @@ internal class LocalCalendarProvider(private val context: Context, private val a
                 put(E.DTSTART, next.start)
                 put(E.DTEND, next.end)
                 put(E.EVENT_TIMEZONE, next.zone)
-                put(E.EVENT_END_TIMEZONE, next.zone)
+                if (old == null || old.slot?.zone != next.zone) put(E.EVENT_END_TIMEZONE, next.zone)
             }
         }
         if (old == null) {
@@ -136,6 +143,7 @@ internal class LocalCalendarProvider(private val context: Context, private val a
             ops += ContentProviderOperation.newAssertQuery(E.CONTENT_URI).withSelection(where, values)
                 .withValue(E._SYNC_ID, old.tag).withValue(E.TITLE, slot.title).withValue(E.DTSTART, slot.start)
                 .withValue(E.DTEND, slot.end).withValue(E.EVENT_TIMEZONE, slot.zone).withValue(E.ALL_DAY, 0)
+                .withValue(E.EVENT_END_TIMEZONE, old.endZone)
                 .withValue(E.RRULE, null).withValue(E.RDATE, null).withValue(E.ORIGINAL_ID, null)
                 .withExpectedCount(1).build()
             val op = if (next == null) ContentProviderOperation.newDelete(uri)
@@ -147,6 +155,7 @@ internal class LocalCalendarProvider(private val context: Context, private val a
         checkAccess()
         if (next == null) return null
         val row = old?.id ?: ContentUris.parseId(checkNotNull(result.uri))
-        return DeviceEvent(row, if (old == null) change.token else old.tag, next)
+        val endZone = if (old == null || old.slot?.zone != next.zone) next.zone else old.endZone
+        return DeviceEvent(row, if (old == null) change.token else old.tag, next, endZone)
     }
 }

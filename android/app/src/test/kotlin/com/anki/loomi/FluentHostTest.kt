@@ -213,10 +213,11 @@ class FluentHostTest {
         val link = DeviceLink("one", "", 2, "test", slot.copy(title = "曾经"))
         val change = DeviceChange("one", "", "token", null, null, row, link, DeviceDifference.Conflict)
         val state = LifeHomeState(today = today, preferences = LifePreferences(),
-            calendar = CalendarState(ready = true, device = listOf(change)))
+            calendar = CalendarState(ready = true, device = listOf(change), deviceUnsupported = 3))
         paired { LifeHomeScreen(state, { sent.add(it) }, {}, {}, {}) }
         node("life.pending").performScrollTo().performClick()
         node("life.device").performScrollTo().performClick()
+        node("device.unsupported").performScrollTo().assertTextContains("3", substring = true)
         node("device.toSystem.token").performScrollTo().performClick()
         ui.runOnIdle { assertTrue(sent.isEmpty()) }
         node("device.cancel.token").performScrollTo().performClick()

@@ -14,6 +14,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import java.time.DateTimeException
 import java.time.LocalDate
 
@@ -140,21 +141,37 @@ internal class LifeHomeModel(
         }
     }
 
+    /** 读失败时保持未加载状态，拒绝写入。仅已读到但无法解析的内容可回退默认顺序。 */
+    private suspend fun restorePreferences(): Boolean {
+        if (state.value.preferences != null) return true
+        val saved = try {
+            sync.archive().read(owner, "life-home")
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            LoomiLogger.warn(e)
+            return false
+        }
+        val restored = try {
+            saved?.let { codec.decodeFromString<LifePreferences>(it) } ?: LifePreferences()
+        } catch (_: SerializationException) {
+            emit("本机排序无法解析，已显示默认顺序。调整后可重新保存。")
+            LifePreferences()
+        }
+        reduce { copy(preferences = restored) }
+        return true
+    }
+
     /** 先展示本机档案。断网时保留日期并在待处理中给出明确重试入口。 */
     private fun load(): Unit {
         if (refresh?.isActive == true) return
         refresh = perform {
             render()
+            val preferencesReady = restorePreferences()
             try {
-                val archive = sync.archive()
-                if (state.value.preferences == null) {
-                    val saved = archive.read(owner, "life-home")
-                    val prefs = saved?.let { codec.decodeFromString<LifePreferences>(it) } ?: LifePreferences()
-                    reduce { copy(preferences = prefs) }
-                }
-                rows = archive.anniversaries(owner).orEmpty()
+                // 两份档案独立读取，偏好暂不可用也要继续加载离线纪念日。
+                rows = sync.archive().anniversaries(owner).orEmpty()
                 render()
-                reduce { copy(localFailed = false) }
+                reduce { copy(localFailed = !preferencesReady) }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 LoomiLogger.warn(e)

@@ -127,3 +127,57 @@ func TestShoppingCheckout(t *testing.T) {
 		}
 	}
 }
+
+// TestResolveCheckout fences late writes, checks receipts after deletion and validates expense links.
+func TestResolveCheckout(t *testing.T) {
+	s := setup(t)
+	a, b := token(s.login("a")), token(s.login("b"))
+	s.pair(a, b)
+	pair := s.request("GET", "/location/share", a, nil, 200)["couple_id"]
+	acct := s.request("POST", "/finance/accounts", a, obj{"pool_type": "shared", "name": "x"}, 200)["id"]
+	id := uuid.NewString()
+	task := obj{"title": "tea", "shopping": obj{"list": "x", "unit": "bag", "quantity": "1"}}
+	post := func(who string, in obj, status int) obj {
+		in["couple"] = pair
+		return s.request("POST", "/todos", who, in, status)
+	}
+	post(a, obj{"id": id, "action": "Save", "task": task}, 200)
+	post(a, obj{"id": id, "revision": 1, "action": "Claim"}, 200)
+	order := uuid.NewString()
+	resolve := func(who string, status int) obj {
+		return post(who, obj{"action": "ResolveCheckout", "id": order}, status)
+	}
+	stopped := resolve(a, 200)
+	if stopped["resolved"] != order || stopped["committed"] == true {
+		t.Fatal("missing cancellation fence")
+	}
+	cart := obj{"order": order, "items": []obj{{"id": id, "revision": 2}}, "seconds": 1800000000, "account": acct, "total": 3000, "parts": []obj{{"category": "tea", "amount": 3000}}}
+	pay := func(status int) { post(a, obj{"action": "Checkout", "checkout": cart}, status) }
+	pay(409)
+	order = uuid.NewString()
+	cart["order"] = order
+	expense := func(who string, amount int) any {
+		return s.request("POST", "/finance/transactions", who, obj{"account_id": acct, "tx_type": "expense", "amount_cents": amount, "category": "tea", "occurred_at": 1800000000}, 200)["id"]
+	}
+	cart["link"] = expense(b, 3000)
+	pay(409)
+	cart["link"] = expense(a, 1)
+	pay(409)
+	linked := expense(a, 3000)
+	cart["link"] = linked
+	pay(200)
+	if len(s.request("GET", "/finance/transactions", a, nil, 200)["rows"].([]any)) != 3 {
+		t.Fatal("linked charge duplicated")
+	}
+	resolve(b, 403)
+	post(a, obj{"action": "Delete", "id": id, "revision": 3}, 200)
+	got := resolve(a, 200)
+	if got["resolved"] != order || got["committed"] != true || got["receipt"].([]any)[0] != linked {
+		t.Fatal("lost receipt")
+	}
+	s.request("DELETE", "/finance/transactions/"+linked.(string), a, nil, 200)
+	got = resolve(a, 200)
+	if got["committed"] != true || got["receipt"].([]any)[0] != "" {
+		t.Fatal("stale receipt after undo")
+	}
+}

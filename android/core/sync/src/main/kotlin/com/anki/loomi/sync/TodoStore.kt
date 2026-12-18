@@ -15,7 +15,14 @@ data class TodoAlarm(val minutes: Int, val sent: String = "")
 
 /** 仅保留未发布的私有草稿和本人提醒，协作内容每次联网重取。 */
 @Serializable
-data class TodoStore(val drafts: List<TodoItem> = emptyList(), val alarms: Map<String, TodoAlarm> = emptyMap()) {
+data class TodoStore(val drafts: List<TodoItem> = emptyList(), val alarms: Map<String, TodoAlarm> = emptyMap(),
+    val publishing: Set<String> = emptySet()) {
+    /** 发布前在配对锁内对比完整草稿。意外中止后先重试同步，禁止同时按本机商品付款。 */
+    fun publish(row: TodoItem, uid: String): TodoStore {
+        require(row.revision == 0L && row in drafts && row.purchasable(uid))
+        return copy(publishing = publishing + row.id)
+    }
+
     /** 在配对锁内按实际截止瞬间去重。通知权限关闭时不写已提醒。 */
     internal fun remind(rows: List<TodoItem>, now: Instant, notify: (Int) -> Boolean): TodoStore {
         val due = rows.filter {
@@ -45,7 +52,7 @@ data class TodoStore(val drafts: List<TodoItem> = emptyList(), val alarms: Map<S
 internal fun TodoStore.purchase(products: List<TodoItem>, uid: String, order: String): TodoStore {
     val ids = products.map { it.id }.toSet()
     require(order.isNotBlank() && ids.size == products.size && products.size in 1..50 &&
-        products.all { it.revision == 0L && it.purchasable(uid) && it in drafts } &&
+        products.all { it.revision == 0L && it.purchasable(uid) && it in drafts && it.id !in publishing } &&
         products.map { it.task.shopping?.list }.distinct().size == 1)
     return copy(drafts = drafts.map { if (it.id in ids) it.copy(task = it.task.copy(done = true), order = order) else it })
 }

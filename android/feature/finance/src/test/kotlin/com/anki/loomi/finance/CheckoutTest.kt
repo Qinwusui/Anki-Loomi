@@ -2,8 +2,6 @@ package com.anki.loomi.finance
 
 import com.anki.loomi.model.*
 import java.time.ZoneOffset
-import java.io.IOException
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
@@ -26,18 +24,54 @@ class CheckoutTest {
         val done = item.copy(revision = 3, task = item.task.copy(done = true), assignee = "me",
             order = "o", transactions = listOf("t"))
         val book = TodoBook("pair", listOf(done), true)
-        var attempts = 0
-        val found = request.commit(owner, { attempts++; throw IOException() }, { book }, { listOf(tx) })
+        val found = request.receipt(book,owner,listOf(tx))
         assertEquals(listOf(tx), found)
-        assertEquals(1, attempts)
         listOf(done.copy(order = "other"), done.copy(assignee = "other"), done.copy(transactions = emptyList())).forEach {
             assertThrows(IllegalArgumentException::class.java) { request.receipt(book.copy(items = listOf(it)), owner, listOf(tx)) }
         }
         assertThrows(IllegalArgumentException::class.java) { request.receipt(book, owner, listOf(tx.copy(amountCents = 300))) }
-        try {
-            request.commit(owner, { throw CancellationException() }, { error("cancelled") }, { error("cancelled") })
-            fail()
-        } catch (_: CancellationException) {}
+    }
+
+    /** 重启后按原号核实拆分，原通知无法再进入普通导入、文件关联和第二个购物清单。 */
+    @Test fun heldNoticeSurvivesRestartUntilDefinitiveOutcome(): Unit {
+        val notice = Bill("微信", "商户", form.time, 99, "支出", 3000, "食品", "", "digest", eventDigest = "event")
+        val input = form.copy(total = "30", notice = notice, parts = listOf(Part("食品","10"),Part("日用","20")))
+        val rows = listOf(item.copy(revision = 2, assignee = owner.uid))
+        val lines = newBatch("o", 99, plan(input, rows)!!, account, owner)
+        val held = HeldCheckout.create(owner, rows, lines, notice, null)
+        val box = PaymentInbox().add(notice).reserve(held).snapshot(owner.key).payload.toInbox()
+        assertEquals(held, box.held)
+        assertTrue(box.pending.isEmpty())
+        assertTrue(box.add(notice.copy(digest = "update")).pending.isEmpty())
+        assertThrows(IllegalArgumentException::class.java) { box.consume(setOf(notice.digest)) }
+        assertThrows(IllegalArgumentException::class.java) { box.reserve(held) }
+        val no = TodoBook("pair", emptyList(), shopping = true, resolved = "o")
+        assertEquals(listOf(notice), box.finish(no, owner).first.pending)
+        assertThrows(IllegalArgumentException::class.java) { box.finish(no.copy(resolved = "other"), owner) }
+        val txs = lines.map { line -> Transaction("t"+line.index, "pair","id", operatorId = "me", txType = "expense",
+            amountCents = line.bill.amount, category = line.bill.category, occurredAt = line.bill.seconds, note = "购物") }
+        val yes = no.copy(committed = true, receipt = listOf("t0","t1"), posted = txs)
+        val result = box.finish(yes,owner)
+        assertNull(result.first.held)
+        assertTrue(result.first.pending.isEmpty())
+        assertEquals(txs,result.second.map { it.transaction })
+        val removed = box.finish(yes.copy(receipt = listOf("", "t1"), posted = txs.drop(1)),owner)
+        assertEquals(listOf(Stage.Removed,Stage.Saved), removed.second.map { it.stage })
+        assertThrows(IllegalArgumentException::class.java) { box.finish(yes,owner.copy(uid = "other")) }
+    }
+
+    @Test fun priorExpenseLinkIsRecheckedAndNotOwnedByImportUndo(): Unit {
+        val line = newBatch("o", 99, plan(form)!!,account,owner).single()
+        val tx = Transaction("t","pair","id",operatorId = "me",txType = "expense",amountCents = 301,
+            category = "旧账",note = "原备注",occurredAt = line.bill.seconds)
+        val linked = form.copy(link = tx)
+        assertEquals("旧账", plan(linked)!!.single().category)
+        assertNull(plan(linked.copy(link = tx.copy(operatorId = "partner"))))
+        assertNull(plan(linked.copy(link = tx.copy(amountCents = 300))))
+        assertNull(plan(linked.copy(link = tx.copy(accountId = "other"))))
+        assertNull(plan(linked.copy(link = tx.copy(coupleId = "old"))))
+        val historical = line.copy(stage = Stage.Saved,transaction = tx, existing = true)
+        assertTrue(undoReview(listOf(historical),listOf(tx),listOf(account),owner).isEmpty())
     }
 
     @Test fun singlePaymentHidesPrivateFieldsAndLinksOnlyAfterChoice(): Unit {

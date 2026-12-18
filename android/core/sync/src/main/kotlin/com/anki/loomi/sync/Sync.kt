@@ -366,6 +366,20 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         archive().saveBillImports(rows)
     }
 
+    private val purchaseUpdates = MutableStateFlow(0L)
+    /** 页面留在前台期间，即使直接关闭核对弹层也能获知已购状态。 */
+    val purchaseChanges: StateFlow<Long> = purchaseUpdates.asStateFlow()
+
+    /** 共享购物每次持久化都在配对锁内核对当前登录和分区。 */
+    suspend fun saveCheckoutArchive(key: String, session: String, order: String, rows: List<Snapshot>): Unit =
+        gate.withLock {
+            require(current.value.writable && current.value.acceptsFinance(key) && order.isNotBlank() && rows.isNotEmpty())
+            require(rows.all { it.owner == key && (it.section == "bill-notices" || it.section.startsWith("bill-import/$order/")) })
+            val dao = archive()
+            require(api.sessions.first()?.sessionId == session)
+            dao.saveBillImports(rows)
+        }
+
     /** 本地购物、已选支付通知和导入批次同一事务落盘。必须先持有通知锁。 */
     suspend fun reservePurchase(key: String, session: String, products: List<TodoItem>, order: String,
         rows: List<Snapshot>): Unit = gate.withLock {
@@ -377,6 +391,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         val next = old.purchase(products, member.uid, order)
         require(api.sessions.first()?.sessionId == session)
         dao.saveBillImports(rows + lifeSnapshot(key, "todos", codec.encodeToString(next)))
+        purchaseUpdates.update { it + 1 }
     }
 
     /** 待办与日历共用配对锁，隔离会话和冷静期。 */
@@ -387,7 +402,8 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                 require(identity.writable && identity.acceptsFinance(key) && api.sessions.first()?.sessionId == session)
                 val dao = archive()
                 val old = dao.read(key, "todos")?.let { codec.decodeFromString<TodoStore>(it) } ?: TodoStore()
-                val next = edit(old)
+                val edited = edit(old)
+                val next = edited.copy(publishing = edited.publishing.intersect(edited.drafts.map { it.id }.toSet()))
                 require(next.drafts.distinctBy { it.id }.size == next.drafts.size && next.drafts.all {
                     it.owner == identity.uid && it.revision == 0L && it.task.valid() &&
                         it.assignee.isEmpty() && it.requestedBy.isEmpty()

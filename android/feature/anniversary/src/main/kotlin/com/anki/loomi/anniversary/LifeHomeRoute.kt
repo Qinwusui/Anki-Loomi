@@ -75,6 +75,7 @@ fun LifeHomeScreen(
         (if (state.datesFailed || state.localFailed) 1 else 0)
     var panel by rememberSaveable(member.key) { mutableStateOf<Panel?>(null) }
     fun close() {
+        if (panel == Panel.Shopping) send(LifeAction.Tasks(TodoIntent.Refresh))
         if (panel == Panel.Exchange) send(LifeAction.Tasks(TodoIntent.Dismiss))
         panel = null
     }

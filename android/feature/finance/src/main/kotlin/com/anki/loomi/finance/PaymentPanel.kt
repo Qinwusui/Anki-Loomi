@@ -23,6 +23,12 @@ internal fun PaymentCard(state: BillState, send: (ImportAction) -> Unit): Unit {
     val count = state.inbox.pending.size
     Heading("通知记账 · 仅本机")
     Text("待核对 $count 笔", Modifier.testTag("payments.count"))
+    state.inbox.held?.let { held ->
+        Muted("上次共享购物结果未明。核对仅查询原操作，未成交才解除占用，不会重新记账。")
+        Action("核对共享购物 · ¥${money(held.request.checkout.total)}", "payments.recover", !state.busy) {
+            send(ImportAction.Recover(held))
+        }
+    }
     if (count >= MAX_PENDING_PAYMENTS) Muted("已满，核对或跳过后才能继续接收。")
     Actions {
         if (count > 0) Action("核对通知", "payments.review", !state.busy) { send(ImportAction.ReviewNotices) }

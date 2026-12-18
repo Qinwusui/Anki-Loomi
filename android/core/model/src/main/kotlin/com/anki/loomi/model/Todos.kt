@@ -64,10 +64,12 @@ data class TodoItem(
 /** 同一配对的完整可见清单。 */
 @Immutable @Serializable
 data class TodoBook(val couple: String, val items: List<TodoItem>,
-    val shopping: Boolean = false, val posted: List<Transaction> = emptyList())
+    val shopping: Boolean = false, val posted: List<Transaction> = emptyList(),
+    val recoverable: Boolean = false, val resolved: String = "", val committed: Boolean = false,
+    val receipt: List<String> = emptyList())
 
 /** 取回指派与放弃认领分别授权。 */
-@Serializable enum class TodoAction { Save, Claim, Release, Assign, Cancel, Accept, Decline, Delete }
+@Serializable enum class TodoAction { Save, Claim, Release, Assign, Cancel, Accept, Decline, Delete, ResolveCheckout }
 
 /** 写入必须携带用户预览的版本。 */
 @Immutable @Serializable

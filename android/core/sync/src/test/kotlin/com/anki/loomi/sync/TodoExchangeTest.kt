@@ -16,7 +16,10 @@ class TodoExchangeTest {
     @Test fun purchaseReservesOnlyOnceAndExchangeNeverCopiesReceipt(): Unit {
         val row = TodoItem("a", "me", 0, Todo("茶", shopping = Product("小店", "1", "包")))
         val store = TodoStore(listOf(row))
+        val publishing = store.publish(row, "me")
+        assertThrows(IllegalArgumentException::class.java) { publishing.purchase(listOf(row), "me", "order") }
         val next = store.purchase(listOf(row), "me", "order")
+        assertThrows(IllegalArgumentException::class.java) { next.publish(row, "me") }
         val bought = next.drafts.single()
         assertTrue(bought.task.done)
         assertEquals("order", bought.order)

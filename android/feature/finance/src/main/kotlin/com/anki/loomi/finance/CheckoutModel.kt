@@ -19,6 +19,7 @@ internal data class CheckoutState(
     val notices: List<Bill> = emptyList(), val scanned: List<Long> = emptyList(),
     val zone: ZoneId = ZoneId.systemDefault(), val busy: Boolean = false, val problem: String = "",
     val result: List<BillLine> = emptyList(), val duplicates: List<Transaction> = emptyList(),
+    val held: HeldCheckout? = null,
 ) {
     /** 预览中只列支出。未填写总价时允许直接选择通知金额。 */
     fun candidates(): List<Bill> = notices.filter {
@@ -31,6 +32,7 @@ internal sealed interface CheckoutIntent {
     data class Open(val owner: Membership, val session: String) : CheckoutIntent
     data object Close : CheckoutIntent
     data object Reload : CheckoutIntent
+    data class Recover(val held: HeldCheckout) : CheckoutIntent
     data class Edit(val form: CheckoutForm) : CheckoutIntent
     data class Scan(val uri: Uri) : CheckoutIntent
     data class Confirm(val rows: List<TodoItem>, val preview: CheckoutForm) : CheckoutIntent
@@ -57,9 +59,15 @@ internal class CheckoutModel(private val api: Api, private val sync: Sync, priva
                 reduce { CheckoutState() }
             }
             is CheckoutIntent.Edit -> if (!state.value.busy && state.value.result.isEmpty()) {
-                reduce { copy(form = intent.form, duplicates = emptyList(), problem = "") }
+                reduce { copy(form = intent.form, duplicates = if (intent.form.link != form.link) duplicates else emptyList(), problem = "") }
             }
             CheckoutIntent.Reload -> runAction { load(it) }
+            is CheckoutIntent.Recover -> runAction { token ->
+                require(intent.held == state.value.held)
+                val lines = resolve(token, intent.held)
+                load(token)
+                reduce { copy(result = lines, problem = if (lines.isEmpty()) "未成交，已解除占用，请重新核对" else "") }
+            }
             is CheckoutIntent.Scan -> runAction { token ->
                 val amounts = SafeImages.readReceipt(app, intent.uri).payments
                     .filter { it.kind(null) == "expense" && it.cents in 1..99_999_999_999_999L }
@@ -99,7 +107,10 @@ internal class CheckoutModel(private val api: Api, private val sync: Sync, priva
     }
 
     private suspend fun load(token: CheckoutIntent.Open) {
-        val notices = sync.archive().read(token.owner.key, "bill-notices").toInbox().pending
+        val box = sync.archive().read(token.owner.key, "bill-notices").toInbox()
+        val notices = box.pending
+        checkSession(token)
+        reduce { copy(held = box.held) }
         val accounts = api.accounts().filter { it.canImport(token.owner) }
         checkSession(token)
         reduce {
@@ -107,6 +118,29 @@ internal class CheckoutModel(private val api: Api, private val sync: Sync, priva
             copy(accounts = accounts, notices = notices, form = form.copy(account = account?.id.orEmpty(),
                 notice = form.notice?.takeIf { it in notices }), duplicates = emptyList())
         }
+    }
+
+    /** 只核对原号。明确未成交时由服务端先封闭原操作，再恢复被占用的通知。 */
+    private suspend fun resolve(token: CheckoutIntent.Open, order: HeldCheckout): List<BillLine> =
+        sync.resolveShared(token.owner, token.session, order) { api.changeTodo(order.query(), token.session) }
+
+    /** 先持久化本人付款意图，任何中断都保留操作号。缺少核对接口的旧服务不发起共享付款。 */
+    private suspend fun commit(token: CheckoutIntent.Open, rows: List<TodoItem>, lines: List<BillLine>,
+        form: CheckoutForm): List<BillLine> {
+        val book = api.todos(token.session)
+        require(book.recoverable && book.couple == token.owner.pair.id && rows.all { it in book.items })
+        val held = HeldCheckout.create(token.owner, rows, lines, form.notice, form.link)
+        sync.reserveShared(token.owner, token.session, held)
+        checkSession(token)
+        reduce { copy(held = held, notices = emptyList()) }
+        val direct = try {
+            val response = api.checkout(held.request, token.session)
+            val posted = held.request.receipt(response, token.owner, response.posted)
+            response.copy(resolved = held.request.checkout.order, committed = true, receipt = posted.map { it.id })
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
+        return if (direct == null) resolve(token, held) else
+            sync.resolveShared(token.owner, token.session, held) { direct }
     }
 
     /** 对照在线账本后如有同额支出，需本人再确认。共享商品走配对事务，本机走 F01。 */
@@ -122,29 +156,29 @@ internal class CheckoutModel(private val api: Api, private val sync: Sync, priva
         val bills = requireNotNull(form.plan(rows, owner, listOf(account), s.zone))
         val seconds = bills.first().seconds
         val total = bills.sumOf { it.amount }
-        val matches = api.transactions().filter { tx ->
-            tx.coupleId == owner.pair.id && tx.accountId == account.id && tx.txType == "expense" &&
-                tx.amountCents == total && tx.occurredAt in (seconds - 3600)..(seconds + 3600)
-        }
+        val time = form.time.ledgerSeconds(s.zone, form.notice?.seconds) ?: seconds
+        val matches = api.transactions().filter { tx -> tx.matches(owner, account.id, total, time) }
         checkSession(token)
-        if (matches != s.duplicates && matches.isNotEmpty()) {
+        if (form.link != null && form.link !in matches) {
+            reduce { copy(form = form.copy(link = null), duplicates = matches, problem = "原流水已变化，请重新核对") }
+            return
+        }
+        if (form.link == null && matches != s.duplicates && matches.isNotEmpty()) {
             reduce { copy(duplicates = matches) }
             return
         }
-        val order = messageKey()
-        val lines = newBatch(order, clock.instant().epochSecond, bills, account, owner)
-        val saved = sync.reserveCheckout(owner.key, token.session, rows, lines, form.notice) {
-            val cart = Checkout(order, rows.map { CartItem(it.id, it.revision) }, account.id, seconds, total,
-                bills.map { ExpensePart(it.category, it.amount) })
-            val request = CheckoutRequest(owner.pair.id, cart, "Checkout")
-            val posted = request.commit(owner, { api.checkout(request, token.session) },
-                { api.todos(token.session) }, { api.transactions() })
-            checkSession(token)
-            posted
+        val lines = newBatch(messageKey(), clock.instant().epochSecond, bills, account, owner)
+        val saved = if (rows.first().revision == 0L)
+            sync.reserveLocal(owner, token.session, rows, lines, form.notice, form.link)
+        else commit(token, rows, lines, form)
+        if (saved.isEmpty()) {
+            load(token)
+            reduce { copy(problem = "未成交，请刷新商品和流水后重新核对") }
+            return
         }
         checkSession(token)
-        reduce { copy(result = saved, notices = emptyList(), scanned = emptyList(), duplicates = emptyList(), form = CheckoutForm()) }
-        if (rows.first().revision == 0L) {
+        reduce { copy(result = saved, held = null, notices = emptyList(), scanned = emptyList(), duplicates = emptyList(), form = CheckoutForm()) }
+        if (rows.first().revision == 0L && form.link == null) {
             submitBills(saved, { checkSession(token); true }, { line ->
                 sync.saveBillImports(owner.key, listOf(line.snapshot(owner.key)))
                 checkSession(token)

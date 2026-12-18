@@ -194,7 +194,11 @@ func (s *scope) storeTodo(ctx context.Context, v store.TodoItem, revision int64,
 
 // Todos resolves the current pair after each write. Events carry no task data.
 func (s *scope) Todos(ctx context.Context, in *store.TodoChange) (book store.TodoBook, changed bool, err error) {
-	book = store.TodoBook{Couple: s.cid, Items: []store.TodoItem{}, Shopping: true}
+	book = store.TodoBook{Couple: s.cid, Items: []store.TodoItem{}, Shopping: true, Recoverable: true}
+	if in != nil && in.Action == "ResolveCheckout" {
+		err = s.resolveCheckout(ctx, in, &book)
+		return book, false, err
+	}
 	if in != nil && in.Action == "Checkout" {
 		book.Posted, err = s.checkout(ctx, in)
 		if err != nil {

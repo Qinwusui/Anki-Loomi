@@ -93,6 +93,41 @@ class BillPanelTest {
         ui.runOnIdle { assertEquals(CheckoutIntent.Confirm(listOf(row), s.form), events.single()) }
     }
 
+    /** 关联本人现有支出可以预览后解除，未决订单只能发出核对请求。 */
+    @Test fun purchaseLinksAndRecoveryUseExplicitActions(): Unit {
+        val owner = Membership("me", Couple("pair", status = "active"))
+        val account = Account("mine", "pair", "me", "personal", "钱包", 0, "CNY")
+        val row = TodoItem("a", "me", 1, Todo("米", shopping = Product("日常","1","袋")), assignee = "me")
+        val form = CheckoutForm("3.00", "2026-12-01 20:00:00", account.id)
+        val bill = form.plan(listOf(row), owner, listOf(account), zone)!!.single()
+        val tx = Transaction("t", "pair", account.id, operatorId = "me", txType = "expense",
+            amountCents = 300, occurredAt = bill.seconds, category = "日用")
+        val held = HeldCheckout.create(owner,listOf(row),listOf(BillLine("o",1,0,bill,account.id)),null,null)
+        var s by mutableStateOf(CheckoutState(form, listOf(account), zone = zone, duplicates = listOf(tx)))
+        val events = mutableListOf<CheckoutIntent>()
+        ui.setContent {
+            FluentGlassTheme { Column {
+                CheckoutPanel(s, owner, listOf(row), {}, {}, {}, {}) {
+                    if (it is CheckoutIntent.Edit) s = s.copy(form = it.form) else events.add(it)
+                }
+            } }
+        }
+        fun click(tag: String) { ui.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.OnClick) }
+        click("pay.existing.t")
+        ui.runOnIdle { assertEquals(tx, s.form.link) }
+        click("pay.unlink.tx")
+        ui.runOnIdle { assertNull(s.form.link); assertTrue(events.isEmpty()) }
+        click("pay.existing.t")
+        click("pay.confirm")
+        ui.runOnIdle {
+            assertEquals(CheckoutIntent.Confirm(listOf(row), form.copy(link = tx)), events.single())
+            s = s.copy(held = held)
+        }
+        ui.onNodeWithTag("pay.confirm").assertDoesNotExist()
+        click("pay.recover")
+        ui.runOnIdle { assertEquals(CheckoutIntent.Recover(held), events.last()) }
+    }
+
     @Test fun selectingNormalOnlySavesOneAndCategoryIsApplied() {
         val account = Account("mine", "pair", "me", "personal", "钱包", 0, "CNY")
         var state by mutableStateOf(BillState(accounts = listOf(account), account = "mine",

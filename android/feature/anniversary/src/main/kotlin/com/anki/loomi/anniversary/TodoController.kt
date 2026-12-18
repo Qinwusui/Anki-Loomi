@@ -30,7 +30,7 @@ data class TodoState(
     val saved: Int = 0, val problem: String = "", val conflict: TodoIntent.Save? = null,
     val preview: Exchange? = null, val checking: Boolean = false, val scope: Long = 0,
     val reselect: Boolean = false, val unresolved: String = "",
-    val shopping: Boolean = false,
+    val shopping: Boolean = false, val publishing: Set<String> = emptySet(),
 ) {
     /** 已发布事项每次重读，不显示待确认的指派为已认领。 */
     fun inbox(uid: String): List<TodoItem> = rows.filter { it.requestedBy.isNotEmpty() && it.requestedBy != uid }
@@ -76,6 +76,9 @@ internal class TodoController(
         session = id
         if (!active()) return
         watcher = launchTask {
+            launch {
+                sync.purchaseChanges.collect { if (it > 0L) refresh() }
+            }
             launch {
                 api.events.collect {
                     if ((it.type == "todos.changed" || (it.type == "finance.event" && state().rows.any { row -> row.transactions.isNotEmpty() })) && (it.couple_id.isBlank() || it.couple_id == member.pair.id)) refresh()
@@ -171,7 +174,7 @@ internal class TodoController(
             draft.copy(id = fresh)
         }
         val ids = (kept + items).filter { it.task.date.isNotEmpty() }.mapTo(hashSetOf()) { it.id }
-        return TodoStore(kept, alarms.filterKeys { it in ids })
+        return copy(drafts = kept, alarms = alarms.filterKeys { it in ids })
     }
 
     private fun validate(book: TodoBook): Unit {
@@ -187,7 +190,7 @@ internal class TodoController(
 
     private fun show(store: TodoStore, items: List<TodoItem>?): Unit = update {
         val next = (store.drafts + items.orEmpty()).sortedWith(compareBy({ it.task.done }, { it.task.deadline() == null }, { it.task.deadline() }))
-        copy(rows = next, ready = true, online = items != null, minutes = store.alarms.mapValues { it.value.minutes },
+        copy(rows = next, ready = true, online = items != null, publishing = store.publishing, minutes = store.alarms.mapValues { it.value.minutes },
             conflict = conflict?.takeIf { save -> items?.any { it.id == save.before?.id } == true })
     }
 
@@ -314,6 +317,10 @@ internal class TodoController(
         val remoteRows = if (remote && (save == null || task != before?.task)) {
             val request = TodoChange(member.pair.id, id, requireNotNull(before).revision, action,
                 task.takeIf { action == TodoAction.Save })
+            // 勾选后可直接关闭弹层，不能信任仍在组合树里的未购快照。
+            if (task.shopping != null && before.revision == 0L && action == TodoAction.Save) {
+                sync.editTodos(member.key, session) { it.publish(before, member.uid) }
+            }
             val response = api.changeTodo(request, session)
             currentCoroutineContext().ensureActive()
             validate(response)

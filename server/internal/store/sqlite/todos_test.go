@@ -136,3 +136,32 @@ func TestCheckoutRace(t *testing.T) {
 		return e
 	}))
 }
+
+// TestShoppingMigrationFrom22 opens a real pre-receipt database and keeps its existing todos.
+func TestShoppingMigrationFrom22(t *testing.T) {
+	d := fixture(t)
+	ctx := t.Context()
+	id := uuid.NewString()
+	must(t, d.Within(ctx, "a", true, func(g store.Group) error {
+		_, _, e := g.Todos.Todos(ctx, &store.TodoChange{ID: id, Couple: g.Pair.ID, Action: "Save", Task: &store.Todo{Title: "old"}})
+		return e
+	}))
+	_, err := d.db.ExecContext(ctx, "DROP TRIGGER clear_shopping_orders; DROP TABLE shopping_receipts; DROP TABLE shopping_orders; PRAGMA user_version=22")
+	must(t, err)
+	file := filepath.Join(t.TempDir(), "v22.db")
+	must(t, d.Backup(ctx, file))
+	opened, err := Open(ctx, file, config.Config{Master: d.key})
+	must(t, err)
+	defer func() { must(t, opened.Close()) }()
+	must(t, opened.Within(ctx, "a", true, func(g store.Group) error {
+		book, _, e := g.Todos.Todos(ctx, nil)
+		if e != nil {
+			return e
+		}
+		if len(book.Items) != 1 || book.Items[0].ID != id || !book.Recoverable {
+			t.Fatal("existing task lost")
+		}
+		_, _, e = g.Todos.Todos(ctx, &store.TodoChange{Couple: g.Pair.ID, Action: "ResolveCheckout", ID: uuid.NewString()})
+		return e
+	}))
+}

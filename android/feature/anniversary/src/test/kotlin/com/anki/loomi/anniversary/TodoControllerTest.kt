@@ -40,6 +40,7 @@ class TodoControllerTest {
         val member = Membership("me", Couple("pair", status = "active", partnerId = "other"))
         val api = mock(Api::class.java)
         val sync = mock(Sync::class.java)
+        `when`(sync.purchaseChanges).thenReturn(MutableStateFlow(0L))
         `when`(sync.member).thenReturn(MutableStateFlow(member))
         `when`(sync.editTodos(eq(member.key) ?: "", eq("sid") ?: "", anyEdit())).thenReturn(TodoStore())
         `when`(api.events).thenReturn(MutableSharedFlow<Envelope>())
@@ -70,6 +71,7 @@ class TodoControllerTest {
         val step = Todo("带伞")
         val remote = TodoItem("shared", "other", 1, step)
         val updated = remote.copy(revision = 2, task = step.copy(title = "改了"))
+        `when`(sync.purchaseChanges).thenReturn(MutableStateFlow(0L))
         `when`(sync.member).thenReturn(MutableStateFlow(member))
         `when`(sync.editTodos(eq(member.key) ?: "", eq("sid") ?: "", anyEdit())).thenReturn(TodoStore(listOf(local)))
         `when`(api.events).thenReturn(MutableSharedFlow<Envelope>())
@@ -107,6 +109,7 @@ class TodoControllerTest {
         val member = Membership("me", Couple("pair", status = "active", partnerId = "other"))
         val api = mock(Api::class.java)
         val sync = mock(Sync::class.java)
+        `when`(sync.purchaseChanges).thenReturn(MutableStateFlow(0L))
         `when`(sync.member).thenReturn(MutableStateFlow(member))
         `when`(sync.editTodos(eq(member.key) ?: "", eq("sid") ?: "", anyEdit())).thenReturn(TodoStore())
         `when`(api.events).thenReturn(MutableSharedFlow<Envelope>())
@@ -185,6 +188,33 @@ class TodoControllerTest {
         val advanced = before.copy(revision = 2, task = initial.complete().copy(steps = listOf(TodoStep("下期", true))))
         assertEquals(advanced.task, retry.preview(advanced).task)
         assertTrue(TodoRetry(TodoIntent.Save(before, latest.task, 0)).reselect)
+    }
+
+    /** 直接关闭核对弹层后，同一宿主仍须反映已预留的本机商品。 */
+    @Test fun reservationRefreshesWithoutReturningThroughCheckoutBackButton(): Unit = runTest {
+        val member = Membership("me", Couple("pair", status = "active", partnerId = "other"))
+        val row = TodoItem("a", member.uid, 0, Todo("米", shopping = Product("食材", "1", "袋")))
+        val bought = row.copy(task = row.task.copy(done = true), order = "o")
+        val api = mock(Api::class.java)
+        val sync = mock(Sync::class.java)
+        val changes = MutableStateFlow(0L)
+        `when`(sync.purchaseChanges).thenReturn(changes)
+        `when`(sync.member).thenReturn(MutableStateFlow(member))
+        var data = TodoStore(listOf(row))
+        `when`(sync.editTodos(eq(member.key) ?: "", eq("sid") ?: "", anyEdit())).thenAnswer { data }
+        `when`(api.events).thenReturn(MutableSharedFlow<Envelope>())
+        `when`(api.cardOnline).thenReturn(MutableStateFlow(false))
+        var state = TodoState()
+        val controller = TodoController(api, sync, StandardTestDispatcher(testScheduler), { state }, { state = state.it() },
+            {}, {}, { backgroundScope.launch(block = it) })
+        controller.start("sid")
+        runCurrent()
+        assertEquals(listOf(row), state.rows)
+        data = TodoStore(listOf(bought))
+        changes.value++
+        runCurrent()
+        assertEquals(listOf(bought), state.rows)
+        controller.stop()
     }
 
     private fun anyEdit(): (TodoStore) -> TodoStore = any<(TodoStore) -> TodoStore>() ?: { it }

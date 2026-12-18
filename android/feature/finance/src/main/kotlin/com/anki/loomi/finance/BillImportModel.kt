@@ -39,6 +39,7 @@ internal sealed interface ImportAction {
     data class Files(val uris: List<Uri>) : ImportAction
     data class SkipNotice(val digest: String) : ImportAction
     data class Start(val rules: PaymentRules) : ImportAction
+    data class Recover(val held: HeldCheckout) : ImportAction
     data object Pause : ImportAction
     data object Save : ImportAction
     data object Retry : ImportAction
@@ -161,6 +162,14 @@ internal class BillImportModel(
                 changeInbox { it.copy(rules = intent.rules, activeSession = proof,
                     started = System.currentTimeMillis()) }
                 reduce { copy(settings = false) }
+            }
+            is ImportAction.Recover -> work {
+                val owner = state.value.owner
+                require(valid(owner) && state.value.inbox.held == intent.held)
+                val result = sync.resolveShared(owner, session, intent.held) { api.changeTodo(intent.held.query(), session) }
+                reloadJournal(owner)
+                reduce { copy(notice = if (result.isEmpty()) "未成交，已解除占用，可重新核对"
+                    else "已核实成交，撤销的流水不会重复入账", batch = result.firstOrNull()?.batch.orEmpty()) }
             }
             ImportAction.Pause -> work { changeInbox { it.afterAccessChange(false) } }
             is ImportAction.SkipNotice -> work {

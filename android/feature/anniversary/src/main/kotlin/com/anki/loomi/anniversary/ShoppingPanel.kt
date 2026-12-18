@@ -48,7 +48,7 @@ internal fun ShoppingPanel(s: TodoState, exchange: () -> Unit, checkout: Checkou
     val rows = remember(s.rows) { s.rows.filter { it.task.shopping != null } }
     var refs by remember(member.key) { mutableStateOf(emptySet<CartItem>()) }
     var paying by remember(member.key) { mutableStateOf(false) }
-    val selected = remember(rows, refs, member.uid) { rows.selection(refs, member.uid) }
+    val selected = remember(rows, refs, member.uid, s.publishing) { rows.filterNot { it.id in s.publishing }.selection(refs, member.uid) }
     if (paying) {
         checkout(selected) { paying = false; refs = emptySet(); send(TodoIntent.Refresh) }
         return
@@ -68,6 +68,8 @@ internal fun ShoppingPanel(s: TodoState, exchange: () -> Unit, checkout: Checkou
     }
     Muted(if (s.online && s.shopping) "新商品仅本机。同步后请先认领，再按同一清单一起结账。"
         else "仅本机。联网且服务支持购物后可同步、认领和指派。")
+    // 已成交的购物单可能已被删除，核对未决付款不能依赖再次勾选原商品。
+    LifeButton("核对未决付款", "shop.recover", enabled = enabled) { refs = emptySet(); paying = true }
     if (refs.isNotEmpty() && selected.isEmpty()) {
         Muted("所选商品已变化，请重新勾选")
         LifeButton("清空选择", "shop.clear") { refs = emptySet() }
@@ -108,6 +110,7 @@ private fun ShoppingRow(row: TodoItem, s: TodoState, chosen: Boolean, selectable
     fun change(action: TodoAction) { send(TodoIntent.Change(row, action)) }
     TodoSummary(row.task)
     Muted(when {
+        id in s.publishing -> "待同步 · 请联网刷新或重试同步"
         local -> "仅本机 · 本人"
         row.assignee == uid -> "已同步 · 我负责"
         row.assignee.isNotEmpty() -> "已同步 · 伴侣负责"
@@ -121,7 +124,7 @@ private fun ShoppingRow(row: TodoItem, s: TodoState, chosen: Boolean, selectable
             LifeButton("查看流水 ${i + 1}", "shop.tx.$id.$i") { open(tx) }
         }
     } else {
-        if (row.purchasable(uid)) LifeButton(if (chosen) "取消选择" else "选为已购", "shop.pick.$id",
+        if (row.purchasable(uid) && id !in s.publishing) LifeButton(if (chosen) "取消选择" else "选为已购", "shop.pick.$id",
             enabled = selectable && enabled, subject = row.task.title, click = toggle)
         when {
             local -> LifeButton("确认同步给双方", "shop.sync.$id", enabled = enabled && s.online && s.shopping) { change(TodoAction.Save) }

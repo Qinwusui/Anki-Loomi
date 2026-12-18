@@ -18,6 +18,8 @@ import org.koin.compose.viewmodel.koinViewModel
 @Composable
 fun CheckoutRoute(rows: List<TodoItem>, session: String, back: () -> Unit, open: (String) -> Unit): Unit {
     val vm = koinViewModel<CheckoutModel>()
+    // 只按首次进入时是否勾选判断，避免相机返回清单重载时误进恢复态。
+    val recoveryOnly = remember { rows.isEmpty() }
     val state by vm.state.collectAsStateWithLifecycle()
     val member = LocalMember.current
     DisposableEffect(vm, member.key, session) {
@@ -31,6 +33,15 @@ fun CheckoutRoute(rows: List<TodoItem>, session: String, back: () -> Unit, open:
     val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
         if (uri != null && !state.busy) vm.accept(CheckoutIntent.Scan(uri))
     }
+    if (recoveryOnly && state.held == null && state.result.isEmpty()) {
+        Muted(when {
+            state.busy -> "正在读取未决付款…"
+            state.problem.isNotEmpty() -> state.problem
+            else -> "暂无未决共享付款。仅本机购物请在账本 → 导入 → 本机导入记录核对。"
+        })
+        Action("返回购物清单", "pay.recovery.back", !state.busy, back)
+        return
+    }
     CheckoutPanel(state, member, rows, camera, { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },
         back, open, vm::accept)
 }
@@ -42,13 +53,23 @@ internal fun CheckoutPanel(state: CheckoutState, member: Membership, rows: List<
     if (state.result.isNotEmpty()) {
         val completed = state.result.count { it.stage == Stage.Saved }
         Heading(if (state.busy) "正在记账…" else "已同步 $completed / ${state.result.size} 笔")
-        Muted("未完成的分项请在账本 → 导入 → 本机导入记录核对和重试，也可预览撤销。")
+        if (state.result.any { it.existing }) Muted("已关联原流水，没有新增支出。")
+        else Muted("未完成的分项请在账本 → 导入 → 本机导入记录核对和重试，也可预览撤销。")
         state.result.forEach { line ->
             line.transaction?.let { tx ->
                 Action("查看 ${tx.category} · ¥${money(tx.amountCents)}", "pay.tx.${line.index}", !state.busy) { open(tx.id) }
             }
         }
         Action("返回清单", "pay.done", !state.busy, back)
+        return
+    }
+    val held = state.held
+    if (held != null) {
+        Heading("上次共享购物待核对 · ¥${money(held.request.checkout.total)}")
+        Muted("仅核对原订单，未成交才解除占用，不会重新扣账。也可从账本 → 导入核对。")
+        if (state.problem.isNotEmpty()) Muted(state.problem)
+        Action("核对原订单", "pay.recover", !state.busy) { send(CheckoutIntent.Recover(held)) }
+        Action("返回清单", "pay.back", !state.busy, back)
         return
     }
     val form = state.form
@@ -61,6 +82,19 @@ internal fun CheckoutPanel(state: CheckoutState, member: Membership, rows: List<
     else {
         Heading(rows.first().task.shopping?.list.orEmpty())
         Muted(rows.joinToString("、") { it.task.title })
+    }
+    val existing = form.link
+    if (existing != null) {
+        Heading("仅关联已有流水 · 不新增支出")
+        Muted("${existing.category} · ¥${money(existing.amountCents)} · ${existing.occurredAt.ledgerTime(state.zone)}")
+        Muted("账户 · ${state.accounts.find { it.id == existing.accountId }?.name.orEmpty()} · 保留原分类、时间和备注")
+        Muted("使用已有流水关联所选商品，不再拆分，不会获得撤销原流水的权限。")
+        if (form.notice != null) Muted("已选择关联本人支付通知")
+        Action("解除流水关联", "pay.unlink.tx", !state.busy) { edit(form.copy(link = null)) }
+        if (state.problem.isNotEmpty()) Muted(state.problem)
+        FluentButton("确认关联，不新增支出", ButtonStyle.Love, Modifier.heightIn(min = 48.dp).testTag("pay.confirm"),
+            enabled = !state.busy && plan != null) { send(CheckoutIntent.Confirm(rows, form)) }
+        return
     }
     FluentInput("实付总价 · 元", form.total, Modifier.testTag("pay.total")) { updateTotal(it) }
     Actions {
@@ -115,7 +149,10 @@ internal fun CheckoutPanel(state: CheckoutState, member: Membership, rows: List<
     Action("刷新账户和通知", "pay.retry", !state.busy) { send(CheckoutIntent.Reload) }
     if (state.duplicates.isNotEmpty()) {
         Heading("附近时间有同额支出，请先核对")
-        state.duplicates.forEach { tx -> Action("查看 ${tx.category} · ${tx.occurredAt.ledgerTime()}", "pay.match.${tx.id}") { open(tx.id) } }
+        state.duplicates.forEach { tx ->
+            Action("查看 ${tx.category} · ${tx.occurredAt.ledgerTime()}", "pay.match.${tx.id}") { open(tx.id) }
+            Action("预览关联 ¥${money(tx.amountCents)}", "pay.existing.${tx.id}", !state.busy) { edit(form.copy(link = tx)) }
+        }
     }
     Muted("双方可见账户、实付、分类、时间和备注「购物」。本机清单和通知内容不分享。")
     val label = if (state.duplicates.isNotEmpty()) "仍要另记" else "确认记账"

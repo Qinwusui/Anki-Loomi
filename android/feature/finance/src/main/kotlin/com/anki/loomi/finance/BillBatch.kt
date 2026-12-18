@@ -118,7 +118,7 @@ internal enum class Stage(val label: String) {
 internal data class BillLine(
     val batch: String, val created: Long, val index: Int, val bill: Bill, val account: String,
     val stage: Stage = Stage.New, val transaction: Transaction? = null,
-    val repair: BillRepair? = null, val reconciled: Boolean = false,
+    val repair: BillRepair? = null, val reconciled: Boolean = false, val existing: Boolean = false,
 ) {
     val pending: Boolean get() = stage == Stage.New || stage == Stage.Failed
 
@@ -222,7 +222,7 @@ internal fun undoReview(
     val editable = accounts.filter { it.canImport(owner) }.map { it.id }.toSet()
     return lines.mapNotNull { line ->
         val live = byId[line.transaction?.id] ?: return@mapNotNull null
-        if (line.stage != Stage.Saved || live.operatorId != owner.uid || live.coupleId != owner.pair.id ||
+        if (line.existing || line.stage != Stage.Saved || live.operatorId != owner.uid || live.coupleId != owner.pair.id ||
             live.accountId !in editable || live.txType !in setOf("income", "expense")) return@mapNotNull null
         UndoBill(line, live)
     }

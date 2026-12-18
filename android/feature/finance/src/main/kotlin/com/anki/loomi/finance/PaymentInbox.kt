@@ -2,10 +2,7 @@ package com.anki.loomi.finance
 
 import androidx.compose.runtime.Immutable
 import com.anki.loomi.database.Snapshot
-import com.anki.loomi.model.TodoItem
-import com.anki.loomi.model.Transaction
-import com.anki.loomi.model.codec
-import com.anki.loomi.model.messageKey
+import com.anki.loomi.model.*
 import com.anki.loomi.sync.Sync
 import java.security.MessageDigest
 import java.time.ZoneId
@@ -42,7 +39,7 @@ internal const val MAX_PENDING_PAYMENTS = 500
 internal data class PaymentInbox(
     val rules: PaymentRules = PaymentRules(), val activeSession: String = "",
     val pending: List<Bill> = emptyList(), val seen: List<String> = emptyList(),
-    val started: Long = 0,
+    val started: Long = 0, val held: HeldCheckout? = null,
 ) {
     /** 恢复系统权限不会让已暂停的来源自行开启。 */
     fun afterAccessChange(granted: Boolean): PaymentInbox = if (granted) this else copy(activeSession = "")
@@ -64,7 +61,7 @@ internal data class PaymentInbox(
 
     /** 同一事件重放不会把已跳过、已关联或已确认的通知再次送审。 */
     fun add(bill: Bill): PaymentInbox {
-        if (bill.digest in seen || pending.any { it.digest == bill.digest } || pending.size >= MAX_PENDING_PAYMENTS) return this
+        if (held?.notice?.sameEvent(bill) == true || bill.digest in seen || pending.any { it.digest == bill.digest } || pending.size >= MAX_PENDING_PAYMENTS) return this
         return copy(pending = listOf(bill) + pending, seen = (listOf(bill.digest) + seen).take(1000))
     }
 
@@ -119,22 +116,43 @@ internal fun BillState.consumedNotices(): Set<String> = rows.mapNotNull { row ->
     }
 }.toSet()
 
-/** 通知锁在外，配对锁仅用于最后事务。共享项确认回执后才消费，私有项与可恢复批次一起落盘。 */
-internal suspend fun Sync.reserveCheckout(key: String, session: String, rows: List<TodoItem>,
-    lines: List<BillLine>, notice: Bill?, post: suspend () -> List<Transaction>): List<BillLine> = paymentLock.withLock {
+/** 重发的通知使用相同事件号，时间发生变化也不得绕过购物占用。 */
+internal fun Bill.sameEvent(other: Bill): Boolean = digest == other.digest ||
+    (eventDigest.isNotBlank() && eventDigest == other.eventDigest && direction == other.direction && amount == other.amount)
+
+/** 本机购物沿用 F01 事务。关联已有流水只保存已同步映射，不进入待重试队列。 */
+internal suspend fun Sync.reserveLocal(owner: Membership, session: String, rows: List<TodoItem>,
+    lines: List<BillLine>, notice: Bill?, existing: Transaction?): List<BillLine> = paymentLock.withLock {
+    val key = owner.key
     val before = archive().read(key, "bill-notices").toInbox()
     val notices = if (notice == null) emptyList() else {
         require(notice in before.pending)
         listOf(before.consume(setOf(notice.digest)).snapshot(key))
     }
-    if (rows.first().revision == 0L) {
-        reservePurchase(key, session, rows, lines.first().batch, lines.map { it.snapshot(key) } + notices)
+    val result = if (existing == null) lines else listOf(lines.single().copy(
+        existing = true, stage = Stage.Saved, transaction = existing))
+    reservePurchase(key, session, rows, lines.first().batch, result.map { it.snapshot(key) } + notices)
+    result
+}
+
+/** 先落盘再请求。通知和操作号共同持久化，取消网络协程时也不可回滚本人已确认的占用。 */
+internal suspend fun Sync.reserveShared(owner: Membership, session: String, held: HeldCheckout): Unit =
+    paymentLock.withLock {
+        val key = owner.key
+        val reserved = archive().read(key, "bill-notices").toInbox().reserve(held)
+        saveCheckoutArchive(key, session, held.request.checkout.order, listOf(reserved.snapshot(key)))
+    }
+
+/** 账本和购物使用同一笔核对。未收到明确状态时保留原记录，始终只读或封闭旧操作号。 */
+internal suspend fun Sync.resolveShared(owner: Membership, session: String, held: HeldCheckout,
+    read: suspend () -> TodoBook): List<BillLine> {
+    val result = read()
+    return paymentLock.withLock {
+        val key = owner.key
+        val before = archive().read(key, "bill-notices").toInbox()
+        require(before.held == held)
+        val (after, lines) = before.finish(result, owner)
+        saveCheckoutArchive(key, session, held.request.checkout.order, lines.map { it.snapshot(key) } + after.snapshot(key))
         lines
-    } else {
-        val posted = post()
-        require(posted.size == lines.size)
-        val confirmed = lines.mapIndexed { i, line -> line.copy(stage = Stage.Saved, transaction = posted[i]) }
-        saveBillImports(key, confirmed.map { it.snapshot(key) } + notices)
-        confirmed
     }
 }

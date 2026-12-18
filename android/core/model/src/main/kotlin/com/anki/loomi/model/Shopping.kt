@@ -33,7 +33,7 @@ data class ExpensePart(val category: String, val amount: Long)
 /** 同一操作号与同一组商品绑定，重复响应按这个号核对。 */
 @Immutable @Serializable
 data class Checkout(val order: String, val items: List<CartItem>, val account: String,
-    val seconds: Long, val total: Long, val parts: List<ExpensePart>)
+    val seconds: Long, val total: Long, val parts: List<ExpensePart>, val link: String = "")
 
 /** 复用待办接口的独立操作，避免普通保存隐式写账。 */
 @Immutable @Serializable

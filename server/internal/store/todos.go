@@ -50,10 +50,14 @@ type TodoItem struct {
 
 // TodoBook is the visible set, with no tombstone contents.
 type TodoBook struct {
-	Shopping bool       `json:"shopping"`
-	Posted   Rows       `json:"posted,omitempty"`
-	Couple   string     `json:"couple"`
-	Items    []TodoItem `json:"items"`
+	Resolved    string     `json:"resolved,omitempty"`
+	Committed   bool       `json:"committed,omitempty"`
+	Receipt     []string   `json:"receipt,omitempty"`
+	Recoverable bool       `json:"recoverable,omitempty"`
+	Shopping    bool       `json:"shopping"`
+	Posted      Rows       `json:"posted,omitempty"`
+	Couple      string     `json:"couple"`
+	Items       []TodoItem `json:"items"`
 }
 
 // Product describes one independently claimable item. Estimate is the line total in fen.
@@ -66,6 +70,7 @@ type Product struct {
 
 // Checkout contains only the confirmed ledger fields and selected cart references.
 type Checkout struct {
+	Link    string        `json:"link,omitempty"`
 	Order   string        `json:"order"`
 	Items   []CartItem    `json:"items"`
 	Account string        `json:"account"`

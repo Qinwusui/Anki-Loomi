@@ -123,7 +123,8 @@ internal fun BillPanel(s: BillState, pick: () -> Unit, close: () -> Unit, send: 
                                 if (lines.singleOrNull()?.reconciled == true && lines.first().pending) {
                                     Action("取消未完成修正，重新对账", "reconcile.drop", !s.busy) { send(ImportAction.DropPending) }
                                 } else if (lines.any { it.pending }) Action("只重试未完成项", "import.retry", !s.busy) { send(ImportAction.Retry) }
-                                if (lines.any { it.stage == Stage.Saved }) Action("预览撤销", "import.undo", !s.busy) { send(ImportAction.ReviewUndo) }
+                                if (lines.any { it.existing }) Muted("关联既有流水，未重复入账。请在原流水处管理。")
+                                if (lines.any { it.stage == Stage.Saved && !it.existing }) Action("预览撤销", "import.undo", !s.busy) { send(ImportAction.ReviewUndo) }
                             }
                         }
                         items(lines, key = { it.index }) { line ->

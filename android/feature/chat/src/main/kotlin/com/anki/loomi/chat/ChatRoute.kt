@@ -2,6 +2,7 @@ package com.anki.loomi.chat
 
 import com.anki.loomi.designsystem.LocalDecisions
 import com.anki.loomi.sync.ScheduleAction
+import com.anki.loomi.sync.ChatSource
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -120,6 +121,7 @@ fun ChatRoute(
     quoteMemory: ChatQuoteMemory? = null,
     pendingLifeText: String? = null,
     consumeLifeText: () -> Unit = {},
+    batchContent: (@Composable (String, () -> Unit) -> Unit)? = null,
 ): Unit {
     val vm = koinViewModel<ChatViewModel>()
     val state by vm.state.collectAsStateWithLifecycle()
@@ -179,6 +181,8 @@ fun ChatRoute(
         vm.accept(Intent.QuoteTransaction(tx))
         onPendingTransactionQuoteConsumed()
     }
+    var batch by remember(vm, hideCycleCards) { mutableStateOf<String?>(null) }
+    if (!hideCycleCards && LocalMember.current.writable) batch?.let { batchContent?.invoke(it) { batch = null } }
     CompositionLocalProvider(LocalCycleHidden provides (hideCycleCards || !resumed)) {
         ChatScreen(
             s = state,
@@ -189,6 +193,7 @@ fun ChatRoute(
             onOpenDailyQuestion = onOpenDailyQuestion,
             onOpenPlazaPost = onOpenPlazaPost,
             onOpenFinanceTransaction = onOpenFinanceTransaction,
+            openBatch = if (batchContent == null) null else { id -> batch = id },
             send = vm::accept,
         )
     }
@@ -211,10 +216,14 @@ fun ChatScreen(
     onOpenDailyQuestion: (String) -> Unit = {},
     onOpenPlazaPost: (String) -> Unit = {},
     onOpenFinanceTransaction: (String) -> Unit = {},
+    openBatch: ((String) -> Unit)? = null,
     send: (Intent) -> Unit,
 ): Unit {
     val member = LocalMember.current
     var sheet by rememberSaveable { mutableStateOf<Sheet?>(null) }
+    if (s.creation.source != null && member.writable && !LocalCycleHidden.current) {
+        CreationSheet(s.creation, openBatch, onOpenFinanceTransaction, send)
+    }
     if (s.searching && member.paired) ChatSearchSheet(s.search, send)
     if (s.stars.open && member.writable) StarSheet(s.stars, send)
     var scheduleOpen by remember(member.key) { mutableStateOf(false) }
@@ -514,7 +523,7 @@ fun ChatScreen(
                                     pageReady = s.pageReady,
                                     initialUnread = s.initialUnread,
                                     canRead = member.writable && sheet == null && s.bot.page == null && !confirm && !moreOpen &&
-                                        !fullEditorOpen && !s.stars.open && previewPhoto == null && s.openedMedia == null &&
+                                        !fullEditorOpen && s.creation.source == null && !s.stars.open && previewPhoto == null && s.openedMedia == null &&
                                         reactPickerTarget == null && selection.uris.isEmpty() &&
                                         s.receipt == null && !LocalChatCovered.current && !requestCall &&
                                         !s.searching && s.targetSeq == 0L && LocalNoticeJump.current == null,
@@ -1692,6 +1701,10 @@ private fun ChatBubbleRow(
                                 menuOpen = false
                                 onOpenReactPicker(item.messageId)
                             },
+                            onCreate = {
+                                menuOpen = false
+                                onMediaAction(Intent.Create(CreationAction.Open(ChatSource(item.messageId, item.seq))))
+                            },
                             onStar = {
                                 menuOpen = false
                                 onMediaAction(Intent.Stars(StarAction.Open(ChatStar(item.messageId, item.seq, false, ""))))
@@ -2229,6 +2242,7 @@ private fun MessageGlassMenuPopup(
     onDismiss: () -> Unit,
     onReact: (String, String) -> Unit,
     onOpenMoreReactions: () -> Unit,
+    onCreate: () -> Unit,
     onStar: () -> Unit,
     onCopy: () -> Unit,
     onQuote: () -> Unit,
@@ -2325,6 +2339,16 @@ private fun MessageGlassMenuPopup(
                             )
                         }
                         if (showQuote && item.seq > 0 && writable && !item.recalled) {
+                            if (!LocalCycleHidden.current && !item.isCycleCard && item.chatCard == null &&
+                                item.msgType != "system") {
+                                MessageGlassActionItem(
+                                    icon = Icons.Rounded.Add,
+                                    label = "创建或查看事项",
+                                    tint = p.primary,
+                                    modifier = Modifier.testTag("chat.create." + item.messageId),
+                                    onClick = onCreate,
+                                )
+                            }
                             MessageGlassActionItem(
                                 icon = Icons.Rounded.Star,
                                 label = "收藏",

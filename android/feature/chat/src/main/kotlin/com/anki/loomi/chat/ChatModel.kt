@@ -184,9 +184,11 @@ data class State(
     /** 插入的图片尚未全部复制到当前会话的草稿目录。 */
     val preparingImages: Boolean = false,
     val bot: BotUi = BotUi(),
+    val creation: CreationView = CreationView(),
 )
 
 sealed interface Intent {
+    data class Create(val action: CreationAction) : Intent
     data class Stars(val action: StarAction) : Intent
     data class Schedule(val action: ScheduleAction) : Intent
     data class SchedulePreview(val row: ScheduledChat?) : Intent
@@ -594,8 +596,11 @@ class ChatViewModel(
     private val context: Application,
     private val io: CoroutineDispatcher,
     private val transfers: MediaTransfers,
+    bills: ChatBills,
 ) : ScreenModel<State, Intent>(State()) {
     private val member = sync.member.value
+    private val creation = ChatCreation(member, sync, bills, { state.value.creation },
+        { next -> reduce { copy(creation = next) } }, ::perform)
     private val stars = ChatStars(member, api, sync, io, { state.value.stars },
         { change -> reduce { copy(stars = stars.change()) } }, ::perform, ::emit)
     private val expiredMedia = mutableSetOf<String>()
@@ -683,6 +688,7 @@ class ChatViewModel(
                 val active = sessionId?.takeIf { current.writable && current.key == member.key }
                 if (active != scheduleSession) {
                     scheduleSession = active
+                    creation.clear()
                     stars.clear()
                     schedulePreviewJob?.cancel()
                     reduce { copy(schedules = ScheduleView(), scheduleBusy = false, schedulePreview = null) }
@@ -694,6 +700,7 @@ class ChatViewModel(
                 if (notice.pair != member.pair.id) return@collect
                 // 先清掉旧页并取消在途读取，撤回事务已经提交，下一次读取只会见到占位。
                 if (state.value.searching) search(state.value.search)
+                if (state.value.creation.source?.message == notice.id) creation.clear()
                 stars.recalled(notice.id)
                 cycles.forget(notice.id)
                 expiredMedia.addAll(notice.media)
@@ -1171,6 +1178,7 @@ class ChatViewModel(
 
     /** 切页时先保存最后一次输入，避免 250 毫秒防抖被页面销毁取消。 */
     internal fun leaveComposer(memory: ChatQuoteMemory?) {
+        creation.clear()
         stars.clear()
         memory?.capture(member.key, state.value)
         draftSaveJob?.cancel()
@@ -1397,6 +1405,7 @@ class ChatViewModel(
             return
         }
         when (intent) {
+            is Intent.Create -> creation.accept(intent.action, scheduleSession ?: return)
             is Intent.Stars -> stars.accept(intent.action, scheduleSession ?: return)
             is Intent.SchedulePreview -> {
                 schedulePreviewJob?.cancel()

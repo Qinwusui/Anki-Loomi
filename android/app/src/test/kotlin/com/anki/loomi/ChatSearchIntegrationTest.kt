@@ -1,6 +1,7 @@
 package com.anki.loomi
 
 import android.app.Application
+import com.anki.loomi.finance.ChatBillAdapter
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import com.anki.loomi.chat.*
@@ -82,7 +83,7 @@ class ChatSearchIntegrationTest {
             `when`(sync.timeline()).thenReturn(timeline)
             val transfers = mock(MediaTransfers::class.java)
             `when`(transfers.tasks).thenReturn(MutableStateFlow(emptyList()))
-            val vm = ChatViewModel(api, sync, mock(Calls::class.java), app, main, transfers)
+            val vm = ChatViewModel(api, sync, mock(Calls::class.java), app, main, transfers, ChatBillAdapter)
             store.put("chat", vm)
             fun settle() {
                 advanceTimeBy(400)
@@ -145,9 +146,17 @@ class ChatSearchIntegrationTest {
             assertEquals("m2", vm.state.value.search.page.hits.single().id)
             vm.accept(Intent.SearchResult("m2"))
             runCurrent()
+            // 搜索与长按预览并存时，撤回必须同时清空来源与预填输入。
+            val ref = ChatSource("m2", 2)
+            val book = CreationBook("needle", 1, emptyList(), emptyList(), emptyMap())
+            `when`(sync.chatCreation(member.key, "one", ref, CreationChange.Load, ChatBillAdapter)).thenReturn(book)
+            vm.accept(Intent.Create(CreationAction.Open(ref)))
+            runCurrent()
+            assertEquals("needle", vm.state.value.creation.form.title)
             timeline.markRecalled(member.key, "m2", 55)
             notices.emit(ChatNotice.Recall("pair", "m2", emptySet()))
             runCurrent()
+            assertEquals(CreationView(), vm.state.value.creation)
             assertTrue(vm.state.value.search.page.hits.isEmpty())
             timeline.receive(member.key, listOf(rows[1]))
             advanceTimeBy(800)

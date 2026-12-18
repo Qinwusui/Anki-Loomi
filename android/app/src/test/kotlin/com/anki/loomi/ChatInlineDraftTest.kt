@@ -1,6 +1,7 @@
 package com.anki.loomi
 
 import android.app.Application
+import com.anki.loomi.finance.ChatBillAdapter
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.pm.ProviderInfo
@@ -94,7 +95,7 @@ class ChatInlineDraftTest {
         `when`(timeline.messageCount(member.key)).thenReturn(flowOf(0))
         val transfers = mock(MediaTransfers::class.java)
         `when`(transfers.tasks).thenReturn(MutableStateFlow(emptyList()))
-        val vm = ChatViewModel(api, sync, mock(Calls::class.java), app, main, transfers)
+        val vm = ChatViewModel(api, sync, mock(Calls::class.java), app, main, transfers, ChatBillAdapter)
         val store = ViewModelStore().apply { put("chat", vm) }
         val effects = mutableListOf<String>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.effects.collect { effects.add(it) } }
@@ -115,7 +116,7 @@ class ChatInlineDraftTest {
             // Leaving and reopening the composer restores the private copy and its placeholder.
             val text = vm.draft.value
             store.clear()
-            val restored = ChatViewModel(api, sync, mock(Calls::class.java), app, main, transfers)
+            val restored = ChatViewModel(api, sync, mock(Calls::class.java), app, main, transfers, ChatBillAdapter)
             store.put("restored", restored)
             runCurrent()
             assertEquals(text, restored.draft.value)

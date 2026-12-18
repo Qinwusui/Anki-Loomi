@@ -20,13 +20,22 @@ import com.anki.loomi.model.Membership
 import com.anki.loomi.model.ledgerTime
 import org.koin.compose.viewmodel.koinViewModel
 
+/** 从聊天直达本人已确认的实际导入批次，重试仍沿用原有在线权限和重复检查。 */
+@Composable
+fun ChatBillRoute(id: String, close: () -> Unit): Unit {
+    val member = LocalMember.current
+    val ledger = remember(member.key) { State(ledgerKey = member.key) }
+    if (member.writable) BillRoute(ledger, member, initialBatch = id, close = close)
+}
+
 /** 系统文件选择器授予临时读取权，预览结束不保留 URI。 */
 @Composable
-internal fun BillRoute(ledger: State, member: Membership, reconciling: Boolean = false, close: () -> Unit): Unit {
+internal fun BillRoute(ledger: State, member: Membership, reconciling: Boolean = false,
+    initialBatch: String = "", close: () -> Unit): Unit {
     val vm = koinViewModel<BillImportModel>()
     val state by vm.state.collectAsStateWithLifecycle()
-    DisposableEffect(vm, member.key) {
-        vm.accept(ImportAction.Open(member, ledger, reconciling))
+    DisposableEffect(vm, member.key, initialBatch) {
+        vm.accept(ImportAction.Open(member, ledger, reconciling, initialBatch))
         onDispose { vm.accept(ImportAction.Close) }
     }
     Notices(vm.effects)

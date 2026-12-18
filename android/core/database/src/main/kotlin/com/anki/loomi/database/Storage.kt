@@ -125,7 +125,7 @@ interface TimelineDao {
     suspend fun clearCursors(uid: String, keep: String): Unit
     @Query("""DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep
         AND (section GLOB 'chat-star/*' OR section GLOB 'chat-recall/*' OR section GLOB 'receipt.*'
-        OR section GLOB 'chat-purge/*' OR section IN ('chat.media.jobs', 'chat.read.progress'))""")
+        OR section GLOB 'chat-create/*' OR section GLOB 'chat-purge/*' OR section IN ('chat.media.jobs', 'chat.read.progress'))""")
     suspend fun clearChatMetadata(uid: String, keep: String): Unit
 
     /** 已在线确认的归档才允许原文、索引、撤回标记与待发送记录一并销毁。 */
@@ -191,6 +191,15 @@ interface TimelineDao {
         WHERE owner=:owner AND json_extract(payload,'$.quote_msg_id')=:id""")
     suspend fun unlinkPending(owner: String, id: String): Unit
 
+    /** 仅删除或发布目标时读取引用编号，不读取聊天内容。 */
+    @Query("SELECT * FROM Snapshot WHERE owner=:owner AND section GLOB 'chat-create/*'")
+    suspend fun creationLinks(owner: String): List<Snapshot>
+
+    /** 旧服按已关联来源所在的历史页核对撤回。 */
+    @Query("""SELECT json_extract(payload,'$.seq') FROM Snapshot
+        WHERE owner=:owner AND section GLOB 'chat-create/*'""")
+    suspend fun creationSequences(owner: String): List<Long>
+
     /** 与撤回占位同事务创建，进程中断后只需重试这些不含原文的 ID。 */
     @Query("SELECT * FROM Snapshot WHERE section GLOB 'chat-purge/*'")
     suspend fun pendingPurges(): List<Snapshot>
@@ -201,6 +210,7 @@ interface TimelineDao {
         if (metadata(owner, "chat-recall/$msgId") != null) return
         index(Snapshot(owner, "chat-recall/$msgId", recalledAt.toString()))
         removeStars(owner, msgId)
+        dropIndex(owner, "chat-create/$msgId")
         dropIndex(owner, "receipt.$msgId")
         unlinkReplies(owner, msgId)
         unlinkPending(owner, msgId)

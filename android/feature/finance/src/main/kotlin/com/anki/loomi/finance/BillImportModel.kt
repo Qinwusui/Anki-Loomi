@@ -31,7 +31,8 @@ internal fun BillLine.snapshot(key: String): Snapshot =
 
 /** 单向操作，异步动作都由同一屏幕模型串行接收。 */
 internal sealed interface ImportAction {
-    data class Open(val member: Membership, val ledger: State, val reconciling: Boolean = false) : ImportAction
+    data class Open(val member: Membership, val ledger: State, val reconciling: Boolean = false,
+        val batch: String = "") : ImportAction
     data object Close : ImportAction
     data class Correct(val item: Comparison) : ImportAction
     data class CompareAccount(val id: String) : ImportAction
@@ -151,7 +152,9 @@ internal class BillImportModel(
                     val journal = load(member.key)
                     val linked = if (intent.reconciling) refundIds(member.key) else emptySet()
                     require(valid(member))
-                    reduce { copy(journal = journal, refundIds = linked, account = editable.find { it.id == journal.firstOrNull()?.account }?.id
+                    reduce { copy(journal = journal, refundIds = linked,
+                        batch = intent.batch.takeIf { id -> journal.any { it.batch == id } }.orEmpty(),
+                        account = editable.find { it.id == journal.firstOrNull()?.account }?.id
                         ?: editable.firstOrNull()?.id.orEmpty()) }
                     if (journal.any { it.stage == Stage.Saved } || editable.isEmpty()) online()
                 }
@@ -304,7 +307,10 @@ internal class BillImportModel(
 
     private suspend fun persist(owner: Membership, line: BillLine) {
         require(valid(owner))
-        sync.saveBillImports(owner.key, listOf(line.snapshot(owner.key)))
+        val rows = listOf(line.snapshot(owner.key))
+        if (line.stage == Stage.Skipped || line.stage == Stage.Removed) {
+            sync.removeBillLinks(owner.key, rows, setOf(line.chatTarget))
+        } else sync.saveBillImports(owner.key, rows)
     }
 
     /** 同时导入多份，坏文件按序号提示，已解析部分仍可核对。 */
@@ -356,9 +362,10 @@ internal class BillImportModel(
         // 仅信任完整在线查询，不根据离线快照判断已删除。
         val removed = saved.mapNotNull { line ->
             val refreshed = line.afterOnlineRefresh(live)
-            if (refreshed === line) null else refreshed.snapshot(owner.key)
+            if (refreshed === line) null else refreshed
         }
-        if (removed.isNotEmpty()) sync.saveBillImports(owner.key, removed)
+        if (removed.isNotEmpty()) sync.removeBillLinks(owner.key, removed.map { it.snapshot(owner.key) },
+            removed.filter { it.stage == Stage.Removed }.mapTo(hashSetOf()) { it.chatTarget })
         val journal = if (removed.isEmpty()) saved else load(owner.key)
         require(valid(owner))
         reduce {

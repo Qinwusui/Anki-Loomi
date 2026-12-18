@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.edit
 import androidx.work.*
+import androidx.room.withTransaction
 import com.anki.loomi.database.*
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
@@ -397,7 +398,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             if (e.status != 404) throw e
             val seqs = timeline().stars(identity.key).first().map { codec.decodeFromString<ChatStar>(it.reference).seq }
             var end = 0L
-            for (seq in seqs.sorted()) {
+            for (seq in (seqs + timeline().creationSequences(identity.key)).sorted()) {
                 if (seq <= end) continue
                 if (api.sessions.first()?.sessionId != session || member.value.key != identity.key) return
                 val page = api.scheduledHistory(session, seq - 1)
@@ -417,7 +418,8 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                 require(timeline().metadata(key, "chat-recall/${local.message}") == null)
                 current.value
             }
-            verifyLocalStar(identity, session, local)
+            require(local.local)
+            verifyChatSource(identity, session, ChatSource(local.message, local.seq))
         }
         gate.withLock {
             checkFavoriteOwner(key, session)
@@ -425,9 +427,31 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         }
     }
 
-    /** 旧服没有撤回流，首次加入本机收藏前必须回查原页。仅网络不可达时允许离线副本。 */
-    private suspend fun verifyLocalStar(identity: Membership, session: String, row: ChatStar): Unit {
-        require(row.seq > 0 && row.local)
+    /** 原页核对不持锁。确认时在配对锁和 Room 事务内重新验证来源及目标，撤回和创建不可交错。 */
+    suspend fun chatCreation(key: String, session: String, source: ChatSource, change: CreationChange,
+        bills: ChatBills): CreationBook = withContext(io) {
+        if (change is CreationChange.Add || change is CreationChange.Link) {
+            val identity = gate.withLock {
+                checkFavoriteOwner(key, session)
+                require(timeline().metadata(key, "chat-recall/${source.message}") == null)
+                current.value
+            }
+            verifyChatSource(identity, session, source)
+        }
+        gate.withLock {
+            checkFavoriteOwner(key, session)
+            val db = storage.open()
+            db.withTransaction {
+                val result = db.archive().creation(current.value, db.timeline(), source, change, bills)
+                checkFavoriteOwner(key, session)
+                result
+            }
+        }
+    }
+
+    /** 首次加入收藏或确认新关联前回查原页。仅网络不可达时允许离线副本。 */
+    private suspend fun verifyChatSource(identity: Membership, session: String, row: ChatSource): Unit {
+        require(row.seq > 0)
         val page = try {
             api.scheduledHistory(session, row.seq - 1)
         } catch (_: IOException) {
@@ -459,7 +483,14 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             val updated = local.filterKeys { it in live }
             if (updated.size != local.size) snapshots += Snapshot(key, "places", codec.encodeToString(updated))
         }
-        dao.saveBillImports(snapshots)
+        val liveIds = rows.mapTo(hashSetOf()) { "tx/${it.id}" }
+        val db = storage.open()
+        db.withTransaction {
+            dao.saveBillImports(snapshots)
+            db.timeline().pruneCreations(key) { kind, id ->
+                kind == CreationKind.Bill && id.startsWith("tx/") && id !in liveIds
+            }
+        }
     }
 
     /** 旧服务下只保存本人已有支出的地点，与完整账本刷新和解绑定互斥。 */
@@ -481,6 +512,17 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     suspend fun saveBillImports(key: String, rows: List<Snapshot>): Unit = gate.withLock {
         require(current.value.writable && current.value.acceptsFinance(key) && rows.all { it.owner == key })
         archive().saveBillImports(rows)
+    }
+
+    /** 导入撤销或跳过后，同时清理对应批次行的聊天入口。 */
+    suspend fun removeBillLinks(key: String, rows: List<Snapshot>, ids: Set<String>): Unit = gate.withLock {
+        require(current.value.writable && current.value.acceptsFinance(key) &&
+            rows.all { it.owner == key && it.section.startsWith("bill-import/") })
+        val db = storage.open()
+        db.withTransaction {
+            db.archive().saveBillImports(rows)
+            db.timeline().pruneCreations(key) { kind, id -> kind == CreationKind.Bill && id in ids }
+        }
     }
 
     private val purchaseUpdates = MutableStateFlow(0L)
@@ -615,8 +657,20 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                         it.assignee.isEmpty() && it.requestedBy.isEmpty()
                 } && next.alarms.values.all { it.minutes in 1..10080 })
                 require(current.value.key == key && api.sessions.first()?.sessionId == session)
-                if (next != old) dao.saveFavoriteTarget(lifeSnapshot(key, "todos", codec.encodeToString(next)),
-                    old.drafts.map { it.id } - next.drafts.map { it.id }.toSet(), false)
+                if (next != old) {
+                    val removed = old.drafts.map { it.id } - next.drafts.map { it.id }.toSet()
+                    val target = lifeSnapshot(key, "todos", codec.encodeToString(next))
+                    if (removed.isEmpty()) dao.put(target)
+                    else {
+                        val db = storage.open()
+                        db.withTransaction {
+                            dao.saveFavoriteTarget(target, removed, false)
+                            db.timeline().pruneCreations(key) { kind, id ->
+                                (kind == CreationKind.Task || kind == CreationKind.Shop) && id in removed
+                            }
+                        }
+                    }
+                }
                 next
             }
         }
@@ -715,9 +769,21 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         if (next != previous) {
             val data = codec.encodeToString(next)
             require(data.toByteArray().size <= 1_500_000)
-            dao.put(Snapshot(key, "calendar", data))
+            val removed = previous.map { it.item.id } - next.map { it.item.id }.toSet()
+            saveCalendarTargets(key, listOf(Snapshot(key, "calendar", data)), removed)
         }
         next
+    }
+
+    /** 系统日历同步与手动删除沿用同一套引用清理。 */
+    private suspend fun saveCalendarTargets(key: String, rows: List<Snapshot>, removed: List<String>): Unit {
+        val db = storage.open()
+        db.withTransaction {
+            db.archive().saveBillImports(rows)
+            if (removed.isNotEmpty()) db.timeline().pruneCreations(key) { kind, id ->
+                kind == CreationKind.Event && id in removed
+            }
+        }
     }
 
     /** 仅在日历页显式授权后调用。预览和确认共用配对锁，确认必须重新读取两端并核对原预览。 */
@@ -811,7 +877,8 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             val data = codec.encodeToString(rows)
             require(data.toByteArray().size <= 1_500_000)
             // 两个分区必须一起落盘，防止导入重试产生副本。
-            dao.saveBillImports(listOf(binding(), Snapshot(key, "calendar", data)))
+            val removed = if (rows.none { it.item.id == id }) listOf(id) else emptyList()
+            saveCalendarTargets(key, listOf(binding(), Snapshot(key, "calendar", data)), removed)
             preview()
         }
     }

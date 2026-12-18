@@ -73,6 +73,7 @@ import com.anki.loomi.finance.FinanceRoute
 import com.anki.loomi.finance.travelBudgets
 import com.anki.loomi.anniversary.AnniversaryRoute
 import com.anki.loomi.anniversary.LifeHomeRoute
+import com.anki.loomi.finance.ChatBillRoute
 import com.anki.loomi.finance.CheckoutRoute
 import com.anki.loomi.sync.DATE_TARGET
 import com.anki.loomi.settings.SettingsRoute
@@ -328,6 +329,7 @@ class MainActivity : ComponentActivity() {
                                             onPendingCycleConsumed = links.consumeCycle,
                                             hideCycleCards = call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle,
                                             quoteMemory = quotes,
+                                            batchContent = { id, close -> ChatBillRoute(id, close) },
                                         )
                                         Tab.Plaza -> PlazaRoute(
                                             targetPostId = links.plazaTargetId,

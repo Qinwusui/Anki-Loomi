@@ -30,6 +30,8 @@ import com.anki.loomi.anniversary.LifeHomeScreen
 import com.anki.loomi.anniversary.LifeHomeState
 import com.anki.loomi.anniversary.CalendarState
 import com.anki.loomi.anniversary.CalendarIntent
+import com.anki.loomi.anniversary.TravelState
+import com.anki.loomi.anniversary.TravelIntent
 import com.anki.loomi.anniversary.HabitState
 import com.anki.loomi.anniversary.HabitIntent
 import com.anki.loomi.anniversary.ChoreState
@@ -554,6 +556,26 @@ class FluentHostTest {
     }
 
     /** 丢失回执且对方已拒绝时，普通重试沿用原 ID，明确放弃后才允许新邀请。 */
+    /** 入口、冲突、逐次授权和手动调整经由真实弹层传给生活 MVI。 */
+    @Test fun travelDisclosureAndManualFallback(): Unit {
+        val a = TravelStop("a", "车站", TravelKind.Transport, 3600, 7300, "UTC", TravelPoint(100.0, 20.0))
+        val b = a.copy(id = "b", title = "公园", start = 7200, end = 10800, point = TravelPoint(110.0, 30.0))
+        val travel = TravelState(ready = true, rows = listOf(a, b))
+        val actions = mutableListOf<LifeAction>()
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(listOf("Travel")), travel = travel),
+            { actions.add(it) }, {}, {}, {}) }
+        node("life.quick.Travel").performClick()
+        node("travel.conflict.b").assertExists()
+        node("travel.ride.b").performScrollTo().performClick()
+        node("travel.disclose").performScrollTo().performClick()
+        node("travel.privacy").assertTextContains("OSRM", substring = true)
+        node("travel.deny").performScrollTo().performClick()
+        assertFalse(actions.any { it is LifeAction.Travel && it.intent is TravelIntent.Estimate })
+        node("travel.minutes").performScrollTo().performTextReplacement("15")
+        node("travel.apply").performScrollTo().performClick()
+        assertEquals(LifeAction.Travel(TravelIntent.Ride(a, b, 15)), actions.last())
+    }
+
     @Test fun habitInviteAbandonAndRetry(): Unit {
         val local = Habit("mine", "mine", HabitRule("晨读", "UTC"), "2026-12-20")
         val book = HabitBook("pair", 1, emptyList(), 0, 0, 0, 0)

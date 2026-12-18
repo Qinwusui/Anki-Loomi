@@ -2,6 +2,9 @@ package com.anki.loomi.finance
 
 import com.anki.loomi.database.Snapshot
 import com.anki.loomi.model.codec
+import com.anki.loomi.model.TravelChoice
+import com.anki.loomi.model.TravelRef
+import com.anki.loomi.model.TravelSource
 import java.math.BigInteger
 import java.time.LocalDate
 import java.time.YearMonth
@@ -111,4 +114,17 @@ internal fun BudgetPlan.card(today: LocalDate, expenses: List<Consumption>): Bud
         BudgetLine(category, limit, carry, spent, pastRefund, currentRefund)
     }
     return BudgetCard(start, month.plusMonths(1).payday(day).minusDays(1), lines)
+}
+
+/** 由生活页传入当前账号与配对的本机快照。只显示旅行开始日所属发薪期的基础总额。 */
+fun travelBudgets(snapshot: String?, day: LocalDate): List<TravelChoice> {
+    val book = snapshot?.let { codec.decodeFromString<BudgetBook>(it) } ?: return emptyList()
+    return book.plans.mapNotNull { plan ->
+        val start = budgetStart(day, plan.day)
+        val month = YearMonth.from(start)
+        val limit = plan.terms.lastOrNull { YearMonth.parse(it.month) <= month }?.limits?.get("") ?: return@mapNotNull null
+        val scope = plan.scope
+        val ref = TravelRef(TravelSource.Budget, "${scope.shared}/${scope.currency}/$start")
+        TravelChoice(ref, "${scope.label} · $start 起 · 基础额度 ${money(limit)} · 仅本机")
+    }
 }

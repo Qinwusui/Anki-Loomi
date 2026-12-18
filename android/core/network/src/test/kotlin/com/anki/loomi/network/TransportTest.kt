@@ -12,6 +12,40 @@ import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 仅一次请求携带两点，不附带本站身份。时间向上取整，服务失败不猜测。 */
+    @Test fun routeIsAnonymousAndScoped(): Unit = runTest {
+        var calls = 0
+        val engine = MockEngine { req ->
+            calls++
+            assertEquals("router.project-osrm.org", req.url.host)
+            assertEquals(URLProtocol.HTTPS, req.url.protocol)
+            assertTrue(req.url.encodedPath.endsWith("/120.1,30.0;120.2,31.0"))
+            assertNull(req.headers[HttpHeaders.Authorization])
+            assertNull(req.headers[HttpHeaders.Cookie])
+            when (calls) {
+                1 -> respondOk("""{"code":"Ok","routes":[{"duration":60.1}]}""")
+                2 -> respondOk("""{"code":"NoRoute","routes":[]}""")
+                3 -> respond("", HttpStatusCode.Found, headersOf(HttpHeaders.Location, "https://other.invalid/"))
+                else -> respond("", HttpStatusCode.ServiceUnavailable)
+            }
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            val a = TravelPoint(120.1, 30.0)
+            val b = TravelPoint(120.2, 31.0)
+            assertNull(api.driveMinutes(a, b, DriveService.Offline))
+            assertEquals(0, calls)
+            assertEquals(2, api.driveMinutes(a, b, DriveService.Osrm))
+            assertNull(api.driveMinutes(a, b, DriveService.Osrm))
+            assertEquals(1, calls)
+            repeat(3) {
+                val other = Api(storage, StandardTestDispatcher(testScheduler), client)
+                assertNull(other.driveMinutes(a, b, DriveService.Osrm))
+            }
+            assertEquals(4, calls)
+        }
+    }
+
     /** 打卡写入不得上送完成者、分值快照或本机历史。 */
     @Test fun habitsAreBoundToSessionAndUnsupportedIsExplicit(): Unit = runTest {
         val change = HabitChange("pair", "id", 2, HabitAction.Mark, date = "2026-12-18")

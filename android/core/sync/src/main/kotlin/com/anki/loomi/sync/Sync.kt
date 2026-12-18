@@ -394,6 +394,22 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         purchaseUpdates.update { it + 1 }
     }
 
+    /** 对当前会话做比较后更新，避免离线编辑、关联清理或解绑彼此覆盖。 */
+    suspend fun editTravel(key: String, session: String, edit: (List<TravelStop>) -> List<TravelStop>): List<TravelStop> =
+        withContext(io) {
+            gate.withLock {
+                val member = current.value
+                require(member.writable && member.acceptsFinance(key) && api.sessions.first()?.sessionId == session)
+                val dao = archive()
+                val old = dao.read(key, "travel")?.let { codec.decodeFromString<List<TravelStop>>(it) }.orEmpty()
+                val rows = edit(old)
+                require(rows.distinctBy { it.id }.size == rows.size)
+                require(current.value.key == key && api.sessions.first()?.sessionId == session)
+                if (rows != old) dao.put(lifeSnapshot(key, "travel", codec.encodeToString(rows)))
+                rows
+            }
+        }
+
     /** 仅本机打卡与解绑共用配对锁，拒绝跨登录或带积分的快照。 */
     suspend fun editHabits(key: String, session: String, edit: (List<Habit>) -> List<Habit>): List<Habit> =
         withContext(io) {

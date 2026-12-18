@@ -20,7 +20,20 @@ import kotlinx.coroutines.flow.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.ceil
 import kotlin.time.Duration.Companion.seconds
+
+/** 不接受动态主机名或第三方凭据。 */
+enum class DriveService {
+    Offline, Osrm;
+
+    companion object {
+        val configured: DriveService get() = if (BuildConfig.TRAVEL_OSRM) Osrm else Offline
+    }
+}
+@Serializable private data class DriveResponse(val code: String, val routes: List<DriveDuration> = emptyList())
+@Serializable private data class DriveDuration(val duration: Double)
 
 const val BASE: String = "https://n2nserver.liusui.xyz:10443"
 const val SOCKET: String = "wss://n2nserver.liusui.xyz:10443/ws"
@@ -38,7 +51,7 @@ internal fun Envelope.forConnection(member: Membership): Envelope {
 
 internal fun engine(): HttpClient = HttpClient(OkHttp) {
     followRedirects = false
-    engine { config { retryOnConnectionFailure(false) } }
+    engine { config { retryOnConnectionFailure(false); followRedirects(false); followSslRedirects(false) } }
     install(HttpTimeout) { connectTimeoutMillis = 15000; requestTimeoutMillis = 30000 }
     install(WebSockets) { pingInterval = 20.seconds }
 }
@@ -318,6 +331,50 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun reactions(id: String): List<Reaction> = call("plaza/posts/$id/reactions")
     suspend fun react(id: String, value: ReactionInput): Reaction =
         call("plaza/posts/$id/reactions", codec.encodeToString(value))
+    // 应用共用同一 Api，在服务端限额内先拒绝连点，不延迟重放。
+    private val lastRoute = AtomicLong(Long.MIN_VALUE)
+
+    /** 一次明确授权仅访问固定服务。直接发无身份请求，失败不记录包含坐标的异常。 */
+    suspend fun driveMinutes(from: TravelPoint, to: TravelPoint, service: DriveService): Int? {
+        if (service == DriveService.Offline || service != DriveService.configured) return null
+        val now = System.nanoTime()
+        val last = lastRoute.get()
+        if (last != Long.MIN_VALUE && now - last < 1_000_000_000L) return null
+        if (!lastRoute.compareAndSet(last, now)) return null
+        return anonymousRoute(from, to, service)
+    }
+
+    /** 仅复用底层引擎。独立客户端不继承本站身份、Cookie 或默认请求头，单次使用后释放。 */
+    private suspend fun anonymousRoute(from: TravelPoint, to: TravelPoint, service: DriveService): Int? {
+        val host = when (service) {
+            DriveService.Offline -> return null
+            DriveService.Osrm -> "router.project-osrm.org"
+        }
+        return try {
+            val route = HttpClient(client.engine) {
+                followRedirects = false
+                install(HttpTimeout) { requestTimeoutMillis = 10_000 }
+            }.use { anonymous ->
+                val response = anonymous.get("https://$host/route/v1/driving/${from.coordinates};${to.coordinates}") {
+                    parameter("overview", "false")
+                    parameter("steps", "false")
+                    userAgent("Loomi-Android/Travel")
+                }
+                if (!response.status.isSuccess()) return null
+                codec.decodeFromString<DriveResponse>(response.bodyAsText())
+            }
+            if (route.code != "Ok") return null
+            val seconds = route.routes.firstOrNull()?.duration ?: return null
+            ceil(seconds / 60).toInt().takeIf { it in 1..10080 }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
+    }
+
+    /** 来源预览锁定当前会话，令牌刷新不得切换到其他账号。 */
+    suspend fun travelAlbums(session: String): List<PlazaAlbum> = call("plaza/albums", expectedSessionId = session)
+    suspend fun travelAccounts(session: String): List<Account> = call("finance/accounts", expectedSessionId = session)
+    suspend fun travelBills(session: String): List<Transaction> = call("finance/transactions", expectedSessionId = session)
+
     suspend fun albums(): List<PlazaAlbum> = call("plaza/albums")
     suspend fun createAlbum(value: PlazaAlbumInput): PlazaAlbum = call("plaza/albums", codec.encodeToString(value))
     suspend fun deleteAlbum(id: String): Accepted = call("plaza/albums/$id", verb = HttpMethod.Delete)

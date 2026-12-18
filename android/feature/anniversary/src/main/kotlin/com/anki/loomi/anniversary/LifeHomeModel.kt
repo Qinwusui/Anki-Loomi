@@ -22,11 +22,12 @@ import java.time.LocalDate
 enum class LifeShortcut(val label: String, val available: Boolean = true) {
     Calendar("日历"), Chat("聊天"), Decision("一起决定"), Finance("账本"),
     Todo("待办"), Shopping("购物"), Chores("家务"),
-    Habit("打卡"), Travel("旅行", false), Collection("收藏", false)
+    Habit("打卡"), Travel("旅行"), Collection("收藏", false)
 }
 
 /** 生活首页的宿主事件、刷新及偏好操作。 */
 sealed interface LifeAction {
+    data class Travel(val intent: TravelIntent) : LifeAction
     data class CheckIn(val intent: HabitIntent) : LifeAction
     data class Housework(val intent: ChoreIntent) : LifeAction
     data class Tasks(val intent: TodoIntent) : LifeAction
@@ -59,7 +60,7 @@ data class LifePreferences(
         LifeAction.Skip -> copy(seen = true)
         is LifeAction.Pin -> move(action.item, 0)
         is LifeAction.Move -> move(action.item, sorted.indexOf(action.item) + action.delta)
-        LifeAction.Refresh, LifeAction.Start, LifeAction.Stop, is LifeAction.Tasks, is LifeAction.CheckIn, is LifeAction.Housework, is LifeAction.Calendar -> this
+        LifeAction.Refresh, LifeAction.Start, LifeAction.Stop, is LifeAction.Tasks, is LifeAction.Travel, is LifeAction.CheckIn, is LifeAction.Housework, is LifeAction.Calendar -> this
     }
 
     private fun move(item: LifeShortcut, position: Int): LifePreferences {
@@ -99,6 +100,7 @@ data class LifeHomeState(
     val datesFailed: Boolean = false,
     val localFailed: Boolean = false,
     val saving: Boolean = false,
+    val travel: TravelState = TravelState(),
     val habits: HabitState = HabitState(),
     val chores: ChoreState = ChoreState(),
     val todos: TodoState = TodoState(),
@@ -120,6 +122,9 @@ internal class LifeHomeModel(
     private val calendar = CalendarController(api, sync, io, day, { rows }, { state.value.calendar },
         { change -> reduce { copy(calendar = calendar.change()) } }, ::emit, ::perform)
 
+    private val travel = TravelController(api, sync, io, { state.value.travel },
+        { change -> reduce { copy(travel = travel.change()) } }, ::emit, ::perform)
+
     private val habits = HabitController(api, sync, { state.value.habits },
         { change -> reduce { copy(habits = habits.change()) } }, ::emit, ::perform)
 
@@ -131,6 +136,7 @@ internal class LifeHomeModel(
 
     override fun accept(intent: LifeAction): Unit {
         when (intent) {
+            is LifeAction.Travel -> travel.dispatch(intent.intent)
             is LifeAction.CheckIn -> habits.dispatch(intent.intent)
             is LifeAction.Housework -> chores.dispatch(intent.intent)
             is LifeAction.Tasks -> todos.dispatch(intent.intent)
@@ -138,6 +144,7 @@ internal class LifeHomeModel(
                 calendar.dispatch(intent.intent)
                 if (intent.intent is CalendarIntent.Start) {
                     todos.start(intent.intent.session)
+                    travel.start(intent.intent.session)
                     habits.start(intent.intent.session)
                     chores.start(intent.intent.session)
                 }
@@ -145,6 +152,7 @@ internal class LifeHomeModel(
             LifeAction.Stop -> {
                 calendar.stop()
                 todos.stop()
+                travel.stop()
                 habits.stop()
                 chores.stop()
                 active?.cancel()

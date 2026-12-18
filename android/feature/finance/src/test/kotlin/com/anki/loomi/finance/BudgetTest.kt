@@ -30,6 +30,17 @@ class BudgetTest {
         listOf(mine, joint, joint.copy(id = "j2"), mine.copy(id = "p", ownerUserId = "you"),
             mine.copy(id = "u", currency = "USD"), mine.copy(id = "o", coupleId = "another")), rows.toList(), zone)
 
+    @Test fun travelUsesTripPaydayAndNeverIncludesPartnersBudget(): Unit {
+        val plans = book.update(BudgetScope(true, "CNY"), dec, 31, 3000)
+            .update(BudgetScope(false, "USD"), dec, 20, 10000)
+        val options = travelBudgets(codec.encodeToString(plans), feb)
+        assertEquals(3, options.map { it.ref }.distinct().size)
+        assertTrue(options.any { "共同账 · CNY" in it.label && "2024-01-31" in it.label && "30.00" in it.label })
+        assertTrue(options.any { "个人账 · USD" in it.label && "2024-01-20" in it.label })
+        assertTrue(travelBudgets(null, feb).isEmpty())
+        assertTrue(travelBudgets(codec.encodeToString(plans), dec.minusMonths(2)).isEmpty())
+    }
+
     @Test fun paydayClampsEachMonthAndDoesNotDrift(): Unit {
         assertEquals(LocalDate.parse("2024-01-31"), budgetStart(LocalDate.parse("2024-02-28"), 31))
         assertEquals(LocalDate.parse("2024-02-29"), budgetStart(LocalDate.parse("2024-03-30"), 31))

@@ -25,7 +25,7 @@ import org.koin.compose.viewmodel.koinViewModel
 @Composable
 fun LifeHomeRoute(anniversary: () -> Unit, chat: () -> Unit, finance: () -> Unit,
     session: String = "", female: Boolean = false, checkout: CheckoutContent? = null,
-    openTransaction: ((String) -> Unit)? = null): Unit {
+    openTransaction: ((String) -> Unit)? = null, budgets: TravelBudgets? = null): Unit {
     val vm = koinViewModel<LifeHomeModel>()
     val state by vm.state.collectAsStateWithLifecycle()
     val member = LocalMember.current
@@ -36,11 +36,11 @@ fun LifeHomeRoute(anniversary: () -> Unit, chat: () -> Unit, finance: () -> Unit
     }
     Notices(vm.effects)
     key(member.key, session, member.writable) {
-        LifeHomeScreen(state, vm::accept, anniversary, chat, finance, checkout, openTransaction)
+        LifeHomeScreen(state, vm::accept, anniversary, chat, finance, checkout, openTransaction, budgets)
     }
 }
 
-private enum class Panel { Habits, Chores, Shopping, Tasks, Exchange, Calendar, All, Pending, Device }
+private enum class Panel { Travel, Habits, Chores, Shopping, Tasks, Exchange, Calendar, All, Pending, Device }
 
 /** 首页保留常驻纪念和待处理，手机单栏、平板双栏复用同一内容。 */
 @Composable
@@ -50,7 +50,7 @@ fun LifeHomeScreen(
     anniversary: () -> Unit,
     chat: () -> Unit,
     finance: () -> Unit,
-    checkout: CheckoutContent? = null, openTransaction: ((String) -> Unit)? = null,
+    checkout: CheckoutContent? = null, openTransaction: ((String) -> Unit)? = null, budgets: TravelBudgets? = null,
 ): Unit {
     val member = LocalMember.current
     val decisions = LocalDecisions.current
@@ -79,11 +79,17 @@ fun LifeHomeScreen(
     val choreInbox = chores.inbox(uid)
     val habitInbox = habits.inbox(uid)
     val habitDue = remember(habits, uid) { habits.due(uid) }
-    val pending = habitInbox.size + (if (habits.issue.isNotEmpty()) 1 else 0) +
+    val travel = state.travel
+    val travelPending = travel.clashes.isNotEmpty() || travel.problem.isNotEmpty()
+    val tripDay = remember(travel.rows, state.today) {
+        state.today?.let { day -> travel.rows.firstOrNull { it.localEnd.toLocalDate() >= day } }
+    }
+    val pending = (if (travelPending) 1 else 0) + habitInbox.size + (if (habits.issue.isNotEmpty()) 1 else 0) +
         choreInbox.size + (if (chores.problem.isNotEmpty()) 1 else 0) + tasks.inbox(uid).size + (if (tasks.problem.isNotEmpty()) 1 else 0) + devicePending + calendar.inbox.size + (if (calendar.failed) 1 else 0) + state.failedMessages + (if (next != null) 1 else 0) +
         (if (state.datesFailed || state.localFailed) 1 else 0)
     var panel by rememberSaveable(member.key) { mutableStateOf<Panel?>(null) }
     fun close() {
+        if (panel == Panel.Travel) send(LifeAction.Travel(TravelIntent.Close))
         if (panel == Panel.Shopping) send(LifeAction.Tasks(TodoIntent.Refresh))
         if (panel == Panel.Exchange) send(LifeAction.Tasks(TodoIntent.Dismiss))
         panel = null
@@ -99,7 +105,8 @@ fun LifeHomeScreen(
             LifeShortcut.Shopping -> panel = Panel.Shopping
             LifeShortcut.Chores -> panel = Panel.Chores
             LifeShortcut.Habit -> panel = Panel.Habits
-            LifeShortcut.Travel, LifeShortcut.Collection -> Unit
+            LifeShortcut.Travel -> panel = Panel.Travel
+            LifeShortcut.Collection -> Unit
         }
     }
     FluentPage("life", top = {
@@ -120,6 +127,8 @@ fun LifeHomeScreen(
                     Heading("近期")
                     soon.take(2).forEach { DateLine(it) }
                 }
+                if (tripDay != null) LifeButton("旅行 · ${tripDay.localStart.toLocalDate()} · ${tripDay.title}",
+                    "life.travel.next") { panel = Panel.Travel }
                 if (habitDue > 0) LifeButton("今天可打卡 · $habitDue", "life.habit.due") { panel = Panel.Habits }
                 if (upcoming.isNotEmpty()) LifeButton("查看待办 · ${upcoming.size}", "life.due") { panel = Panel.Tasks }
                 if (state.datesFailed) Muted("纪念日未能刷新，当前仅显示本机记录")
@@ -158,6 +167,11 @@ fun LifeHomeScreen(
         }
     })
     when (panel) {
+        Panel.Travel -> FluentSheet("旅行", ::close, Modifier.imePadding().testTag("life.travel")) {
+            TravelPanel(travel, budgets, { id -> close(); openTransaction?.invoke(id) ?: finance() }) {
+                send(LifeAction.Travel(it))
+            }
+        }
         Panel.Habits -> FluentSheet("打卡", ::close, Modifier.imePadding().testTag("life.habits")) {
             HabitPanel(habits, habitDrafts) { send(LifeAction.CheckIn(it)) }
         }
@@ -183,6 +197,10 @@ fun LifeHomeScreen(
                 { send(LifeAction.Calendar(it)) }) { panel = Panel.Calendar }
         }
         Panel.Pending -> FluentSheet("待处理", ::close, Modifier.testTag("life.inbox")) {
+            if (travelPending) {
+                val issue = travel.problem.ifBlank { "${travel.clashes.size} 项时间冲突" }
+                LifeButton("旅行 · $issue", "life.travel.issue") { panel = Panel.Travel }
+            }
             if (devicePending > 0) {
                 LifeButton("系统日历 · ${devicePending} 项待核对", "life.device") { panel = Panel.Device }
             }

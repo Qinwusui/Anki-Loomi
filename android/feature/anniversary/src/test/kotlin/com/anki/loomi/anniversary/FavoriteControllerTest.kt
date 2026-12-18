@@ -2,6 +2,7 @@ package com.anki.loomi.anniversary
 
 import com.anki.loomi.model.*
 import com.anki.loomi.sync.FavoriteChange
+import com.anki.loomi.sync.favoritePhotoId
 import com.anki.loomi.sync.Sync
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,6 +15,39 @@ import org.mockito.Mockito.*
 /** 受控调度器验证生命周期、重复点击和失败后可重试。 */
 @OptIn(ExperimentalCoroutinesApi::class)
 class FavoriteControllerTest {
+    /** 解绑成功后仍可直接显示同一张缩略图，删除来源后必须清空。 */
+    @Test fun detachKeepsMatchingThumbnailOnly(): Unit = runTest {
+        val me = Membership("a", Couple("pair", status = "active"))
+        val sync = mock(Sync::class.java)
+        val encoded = "AA=="
+        val row = Favorite("one", "湖边", photo = favoritePhotoId(encoded), trip = "stop")
+        val retained = row.copy(trip = null)
+        val detach = FavoriteChange.Detach(row, true)
+        val delete = FavoriteChange.Delete(retained)
+        var state = FavoriteState()
+        `when`(sync.member).thenReturn(MutableStateFlow(me))
+        `when`(sync.editFavorites(me.key, "sid", FavoriteChange.Load)).thenReturn(listOf(row))
+        `when`(sync.editFavorites(me.key, "sid", detach)).thenReturn(listOf(retained))
+        `when`(sync.editFavorites(me.key, "sid", delete)).thenReturn(emptyList())
+        `when`(sync.favoritePhoto(me.key, "sid", row)).thenReturn(encoded)
+        val control = FavoriteController(sync, StandardTestDispatcher(testScheduler), { state }, { state = it },
+            { fail() }, { fail() }, {}, { work -> backgroundScope.launch { work() } })
+        control.start("sid")
+        runCurrent()
+        control.dispatch(FavoriteIntent.Read(row))
+        runCurrent()
+        val before = requireNotNull(state.photo)
+        control.dispatch(FavoriteIntent.Apply(detach))
+        assertTrue(state.writing)
+        runCurrent()
+        assertFalse(state.writing)
+        assertSame(before, state.photo)
+        control.dispatch(FavoriteIntent.Apply(delete))
+        runCurrent()
+        assertNull(state.photo)
+        control.stop()
+    }
+
     @Test fun confirmsOnlyOnceAndStopsAcrossLogins(): Unit = runTest {
         val me = Membership("a", Couple("pair", status = "active"))
         val member = MutableStateFlow(me)
@@ -38,6 +72,7 @@ class FavoriteControllerTest {
         control.dispatch(action)
         runCurrent()
         assertTrue(state.problem.isNotBlank())
+        assertFalse(state.writing)
         assertEquals(0, trips)
         control.dispatch(action)
         control.dispatch(action)

@@ -10,6 +10,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -92,6 +93,7 @@ fun LifeHomeScreen(
     var panel by rememberSaveable(member.key) { mutableStateOf<Panel?>(null) }
     var source by remember(member.key) { mutableStateOf<String?>(null) }
     fun close() {
+        if (panel == Panel.Collection && favorites.writing) return
         if (panel == Panel.Collection) send(LifeAction.Favorites(FavoriteIntent.ClearPhoto))
         if (panel == Panel.Travel) send(LifeAction.Travel(TravelIntent.Close))
         if (panel == Panel.Shopping) send(LifeAction.Tasks(TodoIntent.Refresh))
@@ -181,7 +183,8 @@ fun LifeHomeScreen(
         }
     })
     when (panel) {
-        Panel.Collection -> FluentSheet("生活收藏", ::close, Modifier.imePadding().testTag("life.collection")) {
+        Panel.Collection -> FluentSheet("生活收藏", ::close, Modifier.imePadding().testTag("life.collection"),
+            sheetGesturesEnabled = !favorites.writing) {
             FavoritePanel(favorites, source, travel, tasks, state.today ?: LocalDate.now(), ::close,
                 { open(LifeShortcut.Travel) }, { open(LifeShortcut.Shopping) }) {
                 send(LifeAction.Favorites(it))
@@ -292,6 +295,14 @@ fun LifeHomeScreen(
         }
         null -> Unit
     }
+}
+
+/** 写入中展示不可编辑的快照，防止用户的后续输入被成功回执悄悄丢弃。 */
+@Composable
+internal fun LifeEditorInput(enabled: Boolean, label: String, value: String, modifier: Modifier, lines: Int = 1,
+    edit: (String) -> Unit): Unit {
+    if (enabled) FluentInput(label, value, modifier, lines = lines, onChange = edit)
+    else Text("$label · $value", modifier.semantics { disabled() })
 }
 
 /** 统一最小触控高度，重复排序操作带上对应功能的读屏名称。 */

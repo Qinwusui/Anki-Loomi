@@ -33,6 +33,7 @@ import com.anki.loomi.anniversary.CalendarIntent
 import com.anki.loomi.network.DriveService
 import com.anki.loomi.anniversary.FavoriteState
 import com.anki.loomi.anniversary.FavoriteIntent
+import com.anki.loomi.anniversary.FavoritePhoto
 import com.anki.loomi.anniversary.TravelState
 import com.anki.loomi.anniversary.TravelIntent
 import com.anki.loomi.anniversary.HabitState
@@ -616,6 +617,120 @@ class FluentHostTest {
         node("favorite.detach.trip").performScrollTo().performClick()
         val intent = (seen.last() as LifeAction.Favorites).intent
         assertEquals(FavoriteIntent.Apply(FavoriteChange.Detach(row, true)), intent)
+    }
+
+    /** 从相册重选原图时不能误删，也不能保留中途选过的另一张图。 */
+    @Test fun favoriteRechooseOriginalPhotoAfterClearAndReplacement(): Unit {
+        val row = Favorite("one", "山谷", photo = "A")
+        val original = FavoritePhoto("A", "AA==", byteArrayOf(0))
+        val other = FavoritePhoto("B", "AQ==", byteArrayOf(1))
+        var state by mutableStateOf(FavoriteState(listOf(row), ready = true, photo = original))
+        val seen = mutableListOf<LifeAction>()
+        paired {
+            LifeHomeScreen(LifeHomeState(preferences = LifePreferences(listOf("Collection")), favorites = state),
+                { seen.add(it) }, {}, {}, {})
+        }
+        node("life.quick.Collection").performClick()
+        node("favorite.view.one").performScrollTo().performClick()
+        node("favorite.edit").performScrollTo().performClick()
+        node("favorite.clear").performScrollTo().performClick()
+        ui.runOnIdle { state = state.copy(photo = null) }
+        node("favorite.picture").assertDoesNotExist()
+        ui.runOnIdle { state = state.copy(photo = original) }
+        node("favorite.picture").assertExists()
+        ui.runOnIdle { state = state.copy(photo = other) }
+        node("favorite.picture").assertExists()
+        ui.runOnIdle { state = state.copy(photo = original) }
+        node("favorite.save").performScrollTo().performClick()
+        val change = ((seen.last() as LifeAction.Favorites).intent as FavoriteIntent.Apply).change as FavoriteChange.Save
+        assertEquals("A", change.row.photo)
+        assertEquals(original.encoded, change.photo)
+    }
+
+    /** 共享同名只提示，可明示另存。仅本机同名同清单才要求关联。 */
+    @Test fun favoriteSharedNamesAllowAnExplicitLocalCopy(): Unit {
+        val row = Favorite("one", "礼物")
+        val task = Todo("礼物", shopping = Product("购物清单", "1", "件"))
+        val shared = TodoItem("shared", "partner", 2, task)
+        var tasks by mutableStateOf(TodoState(ready = true, rows = listOf(shared)))
+        val seen = mutableListOf<LifeAction>()
+        paired {
+            LifeHomeScreen(LifeHomeState(preferences = LifePreferences(listOf("Collection")),
+                favorites = FavoriteState(listOf(row), ready = true), todos = tasks), { seen.add(it) }, {}, {}, {})
+        }
+        node("life.quick.Collection").performClick()
+        node("favorite.view.one").performScrollTo().performClick()
+        node("favorite.shop").performScrollTo().performClick()
+        node("favorite.link.shared").assertDoesNotExist()
+        node("shop.save").assertIsEnabled().performScrollTo().performClick()
+        assertEquals(FavoriteIntent.Apply(FavoriteChange.Shop(row, task)), (seen.last() as LifeAction.Favorites).intent)
+        ui.runOnIdle { tasks = tasks.copy(rows = listOf(shared, TodoItem("mine", "mine", 0, task))) }
+        node("shop.save").assertIsNotEnabled()
+        node("favorite.link.mine").performScrollTo().performClick()
+        assertEquals(FavoriteIntent.Apply(FavoriteChange.Shop(row, task, "mine")), (seen.last() as LifeAction.Favorites).intent)
+    }
+
+    /** 反向打开时先等列表刷新。失败后只手动重试对应图片，解绑后仍能查看。 */
+    @Test fun favoritePhotoRetryWaitsForRefreshAndDoesNotLoop(): Unit {
+        val row = Favorite("one", "山谷", photo = "A", trip = "stop")
+        val stop = TravelStop("stop", "山谷", TravelKind.Sight, 3600, 7200, "UTC")
+        val seen = mutableListOf<FavoriteIntent>()
+        var state by mutableStateOf(FavoriteState(listOf(row), ready = true))
+        paired {
+            LifeHomeScreen(LifeHomeState(preferences = LifePreferences(listOf("Travel")), favorites = state,
+                travel = TravelState(ready = true, rows = listOf(stop))), {
+                if (it is LifeAction.Favorites) {
+                    seen.add(it.intent)
+                    state = state.copy(busy = true)
+                }
+            }, {}, {}, {})
+        }
+        node("life.quick.Travel").performClick()
+        node("favorite.source.one").performScrollTo().performClick()
+        ui.runOnIdle { state = state.copy(busy = false) }
+        ui.runOnIdle {
+            assertEquals(FavoriteIntent.Read(row), seen.last())
+            state = state.copy(busy = false, problem = "读取失败")
+        }
+        ui.runOnIdle { assertEquals(1, seen.count { it is FavoriteIntent.Read }) }
+        node("favorite.retry").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(2, seen.count { it is FavoriteIntent.Read })
+            state = state.copy(busy = false, problem = "", photo = FavoritePhoto("A", "AA==", byteArrayOf(0)))
+        }
+        node("favorite.picture").assertExists()
+        node("favorite.detach.trip").performScrollTo().performClick()
+        ui.runOnIdle { state = FavoriteState(listOf(row.copy(trip = null)), ready = true, saved = 1, selected = row.id) }
+        ui.runOnIdle { assertEquals(FavoriteIntent.Read(row.copy(trip = null)), seen.last()) }
+    }
+
+    /** 写入期间提交内容固定，操作不得伪装为已取消。失败后恢复输入。 */
+    @Test fun favoriteSubmissionFreezesCancelAndDraft(): Unit {
+        val row = Favorite("one", "山谷")
+        var state by mutableStateOf(FavoriteState(listOf(row), ready = true))
+        paired {
+            LifeHomeScreen(LifeHomeState(preferences = LifePreferences(listOf("Collection")), favorites = state,
+                travel = TravelState(ready = true)), {}, {}, {}, {})
+        }
+        node("life.quick.Collection").performClick()
+        node("favorite.view.one").performScrollTo().performClick()
+        node("favorite.edit").performScrollTo().performClick()
+        node("favorite.title").performScrollTo().performTextReplacement("新名称")
+        ui.runOnIdle { state = state.copy(busy = true, writing = true) }
+        node("favorite.cancel").assertIsNotEnabled()
+        node("sheet.close").performClick()
+        node("favorite.title").assertIsNotEnabled()
+        ui.runOnIdle { state = state.copy(busy = false, writing = false) }
+        node("favorite.title").assertTextContains("新名称")
+        node("favorite.cancel").performScrollTo().performClick()
+        node("favorite.trip").performScrollTo().performClick()
+        ui.runOnIdle { state = state.copy(busy = true, writing = true) }
+        node("favorite.cancel").assertIsNotEnabled()
+        ui.runOnIdle { state = state.copy(busy = false, writing = false) }
+        node("favorite.cancel").performScrollTo().performClick()
+        node("favorite.delete").performScrollTo().performClick()
+        ui.runOnIdle { state = state.copy(busy = true, writing = true) }
+        node("favorite.cancel").assertIsNotEnabled()
     }
 
     @Test fun travelDisclosureAndManualFallback(): Unit {

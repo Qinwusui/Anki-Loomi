@@ -71,15 +71,16 @@ private fun FavoriteEditor(page: FavoritePage.Edit, s: FavoriteState, go: (Favor
     }
     val image = s.photo
     LaunchedEffect(image) {
-        if (image != null && image.id != draft.photo && image.id != page.before?.photo) {
+        // 只与当前草稿比较，移除或换图后仍允许重新选中原图。
+        if (image != null && image.id != draft.photo) {
             go(page.copy(draft = draft.copy(photo = image.id), picked = image))
         }
     }
-    FluentInput("名称 · 必填，最多 80 字", draft.title, Modifier.testTag("favorite.title")) { edit(draft.copy(title = it)) }
-    FluentInput("网页链接 · 仅记录，不访问", draft.url, Modifier.testTag("favorite.url")) { edit(draft.copy(url = it)) }
-    FluentInput("地点 · 手动输入", draft.place, Modifier.testTag("favorite.place")) { edit(draft.copy(place = it)) }
-    FluentInput("标签 · 可用空格分隔", draft.tags, Modifier.testTag("favorite.tags")) { edit(draft.copy(tags = it)) }
-    FluentInput("私人备注", draft.note, Modifier.testTag("favorite.note"), lines = 3) { edit(draft.copy(note = it)) }
+    LifeEditorInput(enabled, "名称 · 必填，最多 80 字", draft.title, Modifier.testTag("favorite.title")) { edit(draft.copy(title = it)) }
+    LifeEditorInput(enabled, "网页链接 · 仅记录，不访问", draft.url, Modifier.testTag("favorite.url")) { edit(draft.copy(url = it)) }
+    LifeEditorInput(enabled, "地点 · 手动输入", draft.place, Modifier.testTag("favorite.place")) { edit(draft.copy(place = it)) }
+    LifeEditorInput(enabled, "标签 · 可用空格分隔", draft.tags, Modifier.testTag("favorite.tags")) { edit(draft.copy(tags = it)) }
+    LifeEditorInput(enabled, "私人备注", draft.note, Modifier.testTag("favorite.note"), lines = 3) { edit(draft.copy(note = it)) }
     val shown = page.picked ?: image
     if (shown != null && draft.photo == shown.id) {
         LoomiImage(shown.bytes, "本人所选图片", Modifier.height(160.dp).fillMaxWidth().testTag("favorite.picture"))
@@ -126,8 +127,11 @@ private fun FavoriteDetail(row: Favorite, s: FavoriteState, travel: TravelState,
     if (row.tags.isNotBlank()) Muted(row.tags)
     if (row.note.isNotBlank()) Text("私人备注 · ${row.note}")
     val image = s.photo
-    LaunchedEffect(row.photo, s.ready) {
-        if (row.photo != null && row.photo != image?.id && enabled) send(FavoriteIntent.Read(row))
+    // 反向打开时先等待列表刷新。失败后只接受本人重试，避免 busy 改变触发循环。
+    LaunchedEffect(row, enabled, image?.id, s.problem) {
+        if (row.photo != null && row.photo != image?.id && enabled && s.problem.isEmpty()) {
+            send(FavoriteIntent.Read(row))
+        }
     }
     if (image != null && row.photo == image.id) {
         LoomiImage(image.bytes, "本人收藏的图片", Modifier.height(200.dp).fillMaxWidth().testTag("favorite.picture"))
@@ -139,7 +143,7 @@ private fun FavoriteDetail(row: Favorite, s: FavoriteState, travel: TravelState,
         if (row.trip == null) LifeButton("转入行程", "favorite.trip", enabled = enabled && travel.ready && !travel.busy) {
             go(FavoritePage.Trip(row, TravelPage.Edit(null, travelPreview(row.tripTitle(), day))))
         } else {
-            if (stop != null) LifeButton("查看行程 · ${stop.title}", "favorite.open.trip", click = openTrip)
+            if (stop != null) LifeButton("查看行程 · ${stop.title}", "favorite.open.trip", enabled = enabled, click = openTrip)
             LifeButton("解除行程关联", "favorite.detach.trip", enabled = enabled) {
                 send(FavoriteIntent.Apply(FavoriteChange.Detach(row, true)))
             }
@@ -147,7 +151,7 @@ private fun FavoriteDetail(row: Favorite, s: FavoriteState, travel: TravelState,
         if (row.product == null) LifeButton("转入购物", "favorite.shop", enabled = enabled && tasks.ready && !tasks.busy) {
             go(FavoritePage.Shop(row, ProductForm(title = row.title)))
         } else {
-            if (item != null) LifeButton("查看购物 · ${item.task.title}", "favorite.open.shop", click = openShop)
+            if (item != null) LifeButton("查看购物 · ${item.task.title}", "favorite.open.shop", enabled = enabled, click = openShop)
             LifeButton("解除购物关联", "favorite.detach.shop", enabled = enabled) {
                 send(FavoriteIntent.Apply(FavoriteChange.Detach(row, false)))
             }
@@ -190,19 +194,23 @@ internal fun FavoritePanel(s: FavoriteState, source: String?, travel: TravelStat
     }
     if (s.problem.isNotBlank()) {
         Text(s.problem)
-        LifeButton("重新读取", "favorite.retry", enabled = !s.busy) { applyChange(FavoriteChange.Load) }
+        val visible = (page as? FavoritePage.View)?.id
+        val missing = s.rows.find { it.id == visible && it.photo != null && it.photo != s.photo?.id }
+        if (missing != null && s.ready) {
+            LifeButton("重新读取图片", "favorite.retry", enabled = !s.busy) { send(FavoriteIntent.Read(missing)) }
+        } else LifeButton("重新读取", "favorite.retry", enabled = !s.busy) { applyChange(FavoriteChange.Load) }
     }
     if (s.busy) Muted("正在处理…")
     when (val show = page) {
         FavoritePage.Browse -> Browse(s, ::go)
         is FavoritePage.View -> {
-            LifeButton("返回收藏", "favorite.back") { go(FavoritePage.Browse) }
+            LifeButton("返回收藏", "favorite.back", enabled = !s.busy) { go(FavoritePage.Browse) }
             val row = s.rows.find { it.id == show.id }
             if (row != null) FavoriteDetail(row, s, travel, tasks, day, ::go, openTrip, openShop, send)
             else if (s.ready) Muted("原收藏已删除，返回后可查看其他收藏。")
         }
         is FavoritePage.Edit -> {
-            LifeButton("取消", "favorite.cancel") {
+            LifeButton("取消", "favorite.cancel", enabled = !s.busy) {
                 send(FavoriteIntent.ClearPhoto)
                 page = show.before?.let { FavoritePage.View(it.id) } ?: FavoritePage.Browse
             }
@@ -215,7 +223,7 @@ internal fun FavoritePanel(s: FavoriteState, source: String?, travel: TravelStat
                     it.title == show.row.place || it.title == show.row.tripTitle() }
             }
             val valid = enabled && travel.ready && !travel.busy && show.row in s.rows
-            LifeButton("取消", "favorite.cancel") { back(show.row) }
+            LifeButton("取消", "favorite.cancel", enabled = !s.busy) { back(show.row) }
             Heading("行程预览 · 仅本机")
             options.forEach { stop ->
                 Text("${stop.title} · ${stop.kind.label} · ${stop.localStart} 至 ${stop.localEnd} · ${stop.zone}")
@@ -245,10 +253,14 @@ internal fun FavoritePanel(s: FavoriteState, source: String?, travel: TravelStat
                     applyChange(FavoriteChange.Shop(show.row, item.task, item.id))
                 } else Muted("双方清单已有同名商品。收藏仅关联本机草稿。")
             }
-            val duplicate = options.any { it.task.shopping?.list == show.draft.list.trim() }
+            val sameList = options.filter { it.task.shopping?.list == show.draft.list.trim() }
+            val duplicate = sameList.any { it.revision == 0L }
+            val shared = sameList.any { it.revision > 0L }
             if (duplicate) Muted("同一清单已有同名商品，请核对后关联或修改。")
             ProductEditor(show.draft, valid, { go(show.copy(draft = it)) }, { back(show.row) },
-                allowSave = !duplicate) { applyChange(FavoriteChange.Shop(show.row, it)) }
+                allowSave = !duplicate, saveLabel = if (shared && !duplicate) "仍另存本机草稿" else "保存到本机") {
+                applyChange(FavoriteChange.Shop(show.row, it))
+            }
         }
         is FavoritePage.Decide -> {
             Heading("分享预览 · 一起决定")
@@ -261,12 +273,12 @@ internal fun FavoritePanel(s: FavoriteState, source: String?, travel: TravelStat
                 close()
                 decide?.invoke(show.option.trim())
             }
-            LifeButton("取消", "favorite.cancel") { back(show.row) }
+            LifeButton("取消", "favorite.cancel", enabled = !s.busy) { back(show.row) }
         }
         is FavoritePage.Remove -> {
             Text("删除「${show.row.title}」及本机图片和关联？已转入的内容会保留。")
             LifeButton("确认删除", "favorite.confirm", enabled = enabled) { applyChange(FavoriteChange.Delete(show.row)) }
-            LifeButton("取消", "favorite.cancel") { back(show.row) }
+            LifeButton("取消", "favorite.cancel", enabled = !s.busy) { back(show.row) }
         }
     }
 }

@@ -147,15 +147,15 @@ private fun ShoppingRow(row: TodoItem, s: TodoState, chosen: Boolean, selectable
 /** 数量支持三位小数，空预估价不阻塞保存。 */
 @Composable
 internal fun ProductEditor(form: ProductForm, enabled: Boolean, edit: (ProductForm) -> Unit, back: () -> Unit,
-    allowSave: Boolean = true, save: (Todo) -> Unit): Unit {
+    allowSave: Boolean = true, saveLabel: String = "保存到本机", save: (Todo) -> Unit): Unit {
     val task = remember(form) { form.task() }
-    FluentInput("商品", form.title, Modifier.testTag("shop.title")) { edit(form.copy(title = it)) }
-    FluentInput("店铺或清单", form.list, Modifier.testTag("shop.list")) { edit(form.copy(list = it)) }
-    FluentInput("数量", form.quantity, Modifier.testTag("shop.quantity")) { edit(form.copy(quantity = it)) }
-    FluentInput("单位", form.unit, Modifier.testTag("shop.unit")) { edit(form.copy(unit = it)) }
-    FluentInput("预估总价 · 元（选填）", form.estimate, Modifier.testTag("shop.estimate")) { edit(form.copy(estimate = it)) }
+    LifeEditorInput(enabled, "商品", form.title, Modifier.testTag("shop.title")) { edit(form.copy(title = it)) }
+    LifeEditorInput(enabled, "店铺或清单", form.list, Modifier.testTag("shop.list")) { edit(form.copy(list = it)) }
+    LifeEditorInput(enabled, "数量", form.quantity, Modifier.testTag("shop.quantity")) { edit(form.copy(quantity = it)) }
+    LifeEditorInput(enabled, "单位", form.unit, Modifier.testTag("shop.unit")) { edit(form.copy(unit = it)) }
+    LifeEditorInput(enabled, "预估总价 · 元（选填）", form.estimate, Modifier.testTag("shop.estimate")) { edit(form.copy(estimate = it)) }
     if (task == null) Muted("请填写商品、店铺或清单、正数数量（最多三位小数）和单位，价格精确到分。")
-    FluentButton("保存到本机", ButtonStyle.Love, Modifier.heightIn(min = 48.dp).testTag("shop.save"),
+    FluentButton(saveLabel, ButtonStyle.Love, Modifier.heightIn(min = 48.dp).testTag("shop.save"),
         enabled = enabled && allowSave && task != null) { task?.let(save) }
     LifeButton("取消", "shop.cancel", enabled = enabled, click = back)
 }

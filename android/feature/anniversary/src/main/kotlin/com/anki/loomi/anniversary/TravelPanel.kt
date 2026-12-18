@@ -30,22 +30,22 @@ internal fun TravelEditor(page: TravelPage.Edit, enabled: Boolean, change: (Trav
         if (enabled) change(page.copy(draft = next))
     }
     var more by remember { mutableStateOf(value.until.isNotBlank() || value.point.isNotBlank()) }
-    FluentInput("名称 · 1 到 100 字", value.title, Modifier.testTag("travel.title")) { edit(value.copy(title = it)) }
+    LifeEditorInput(enabled, "名称 · 1 到 100 字", value.title, Modifier.testTag("travel.title")) { edit(value.copy(title = it)) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TravelKind.entries.forEach { type ->
-            LifeButton((if (type == value.kind) "已选 · " else "") + type.label, "travel.kind.$type") {
+            LifeButton((if (type == value.kind) "已选 · " else "") + type.label, "travel.kind.$type", enabled = enabled) {
                 edit(value.copy(kind = type))
             }
         }
     }
-    FluentInput("日期 · 年-月-日", value.date, Modifier.testTag("travel.date")) { edit(value.copy(date = it)) }
-    FluentInput("开始 · 时:分", value.start, Modifier.testTag("travel.start")) { edit(value.copy(start = it)) }
-    FluentInput("结束 · 时:分（更早表示次日）", value.end, Modifier.testTag("travel.end")) { edit(value.copy(end = it)) }
-    LifeButton("结束日期、时区和地点", "travel.more") { more = !more }
+    LifeEditorInput(enabled, "日期 · 年-月-日", value.date, Modifier.testTag("travel.date")) { edit(value.copy(date = it)) }
+    LifeEditorInput(enabled, "开始 · 时:分", value.start, Modifier.testTag("travel.start")) { edit(value.copy(start = it)) }
+    LifeEditorInput(enabled, "结束 · 时:分（更早表示次日）", value.end, Modifier.testTag("travel.end")) { edit(value.copy(end = it)) }
+    LifeButton("结束日期、时区和地点", "travel.more", enabled = enabled) { more = !more }
     if (more) {
-        FluentInput("结束日期 · 选填", value.until, Modifier.testTag("travel.until")) { edit(value.copy(until = it)) }
-        FluentInput("时区 · 如 Asia/Shanghai 或 +08:00", value.zone, Modifier.testTag("travel.zone")) { edit(value.copy(zone = it)) }
-        FluentInput("WGS84 经度,纬度 · 选填", value.point, Modifier.testTag("travel.point")) { edit(value.copy(point = it)) }
+        LifeEditorInput(enabled, "结束日期 · 选填", value.until, Modifier.testTag("travel.until")) { edit(value.copy(until = it)) }
+        LifeEditorInput(enabled, "时区 · 如 Asia/Shanghai 或 +08:00", value.zone, Modifier.testTag("travel.zone")) { edit(value.copy(zone = it)) }
+        LifeEditorInput(enabled, "WGS84 经度,纬度 · 选填", value.point, Modifier.testTag("travel.point")) { edit(value.copy(point = it)) }
         Muted("地点仅存本机。选择相邻两站并另行授权后才会联网估时。")
     }
     val row = remember(value) { value.stop() }

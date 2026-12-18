@@ -26,7 +26,7 @@ class FavoritePhoto(val id: String, val encoded: String, val bytes: ByteArray)
 data class FavoriteState(
     val rows: List<Favorite> = emptyList(), val ready: Boolean = false, val busy: Boolean = false,
     val saved: Int = 0, val selected: String? = null, val problem: String = "",
-    val photo: FavoritePhoto? = null,
+    val photo: FavoritePhoto? = null, val writing: Boolean = false,
 )
 
 /** 登录切换或者宿主退出时取消未完成的工作，图片和列表不跨会话复用。 */
@@ -74,7 +74,7 @@ internal class FavoriteController(
         val change = (intent as? FavoriteIntent.Apply)?.change
         if (current.busy || (!current.ready && change != FavoriteChange.Load)) return
         reading = change == null
-        update(current.copy(busy = true, problem = ""))
+        update(current.copy(busy = true, problem = "", writing = change != null && change != FavoriteChange.Load))
         job = task {
             try {
                 if (change != null) {
@@ -89,7 +89,12 @@ internal class FavoriteController(
                         is FavoriteChange.Detach -> change.row.id
                     }
                     val changed = change != FavoriteChange.Load
-                    update(FavoriteState(rows, true, saved = current.saved + if (changed) 1 else 0, selected = selected))
+                    // 只保留同一个来源、同一张图，解除关联不应让缩略图消失。
+                    val retained = current.photo?.takeIf { image ->
+                        rows.any { it.id == selected && it.photo == image.id }
+                    }
+                    update(FavoriteState(rows, true, saved = current.saved + if (changed) 1 else 0,
+                        selected = selected, photo = retained))
                     if (change is FavoriteChange.Trip) reloadTrip()
                     if (change is FavoriteChange.Shop) reloadShop()
                     if (changed) notice("本机收藏已更新")

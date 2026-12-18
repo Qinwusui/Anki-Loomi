@@ -17,6 +17,7 @@ import (
 
 // reviewSession binds all access decisions to the current authenticated membership.
 type reviewSession struct {
+	private           bool // Set only by the dedicated generation actions.
 	uid, cid, keyHash string
 	identity          pairMask
 	week              int64
@@ -59,6 +60,7 @@ func (s reviewSession) scopeKey(shared bool) string {
 
 // storedReview stays encrypted; details are only materialized for a single provider request.
 type storedReview struct {
+	Published   bool // Only the answer has been sent to chat. History always stays private.
 	FromDetails bool // Do not reuse an interpretation based on a one-time detail grant.
 	Month       string
 	Accounts    []string
@@ -73,15 +75,15 @@ type review struct {
 	id, group, owner, pending string
 	created                   int64
 
-	shared bool
-	data   storedReview
+	shared, private bool
+	data            storedReview
 }
 
 // reviews applies visibility filters in SQL before decrypting any payload.
 func (d *DB) reviews(ctx context.Context, t *sql.Tx, s reviewSession, only string) (out []review, err error) {
-	rows, err := t.QueryContext(ctx, `SELECT r.id,g.id,g.owner,r.pending,r.created,r.shared,r.payload
+	rows, err := t.QueryContext(ctx, `SELECT r.id,g.id,g.owner,r.pending,r.created,r.shared,g.private,r.payload
  FROM finance_ai_groups g JOIN finance_ai_reports r ON g.id=r.group_id
- WHERE g.couple=? AND g.testing=? AND (g.owner=? OR (g.testing=0 AND r.shared=1)) AND (?='' OR r.id=?)
+ WHERE g.couple=? AND g.testing=? AND (g.owner=? OR (g.testing=0 AND g.private=0 AND r.shared=1)) AND (?='' OR r.id=?)
  ORDER BY r.created DESC,r.rowid DESC`, s.cid, s.state.Testing, s.uid, only, only)
 	if err != nil {
 		return nil, err
@@ -90,7 +92,7 @@ func (d *DB) reviews(ctx context.Context, t *sql.Tx, s reviewSession, only strin
 	for rows.Next() {
 		var r review
 		var cipher []byte
-		if err = rows.Scan(&r.id, &r.group, &r.owner, &r.pending, &r.created, &r.shared, &cipher); err != nil {
+		if err = rows.Scan(&r.id, &r.group, &r.owner, &r.pending, &r.created, &r.shared, &r.private, &cipher); err != nil {
 			return nil, err
 		}
 		data, e := crypto.Open(d.key, "finance:"+s.cid+":"+r.id, cipher)
@@ -126,7 +128,7 @@ func (d *DB) saveReview(ctx context.Context, t *sql.Tx, s reviewSession, r revie
 
 // view projects deletion rights without disclosing private text.
 func (r review) view(s reviewSession) analysis.Report {
-	result := analysis.Report{ID: r.id, GroupID: r.group, Shared: r.shared, Owner: r.owner == s.uid,
+	result := analysis.Report{Private: r.private, Published: r.data.Published, ID: r.id, GroupID: r.group, Shared: r.shared, Owner: r.owner == s.uid,
 		Month: r.data.Month, CreatedAt: r.created, Accounts: r.data.Accounts, Answer: r.data.Answer, Totals: r.data.Summary.Totals,
 		PendingDelete: r.pending != "", RequestedByMe: r.pending == s.uid, Questions: []analysis.Question{}}
 	for _, q := range r.data.Questions {
@@ -150,7 +152,7 @@ func (d *DB) deleteReview(ctx context.Context, t *sql.Tx, s reviewSession, q ana
 				}
 			}
 		} else if r.id == q.ReportID {
-			if r.shared && !s.state.Testing && (r.pending == "" || r.pending == s.uid) {
+			if r.shared && !r.private && !s.state.Testing && (r.pending == "" || r.pending == s.uid) {
 				return change(ctx, t, "UPDATE finance_ai_reports SET pending=? WHERE id=?", s.uid, r.id)
 			}
 			if err = change(ctx, t, "DELETE FROM finance_ai_reports WHERE id=?", r.id); err != nil {
@@ -174,4 +176,33 @@ func (d *DB) overview(ctx context.Context, t *sql.Tx, s *reviewSession) error {
 		state.Reports = append(state.Reports, row.view(*s))
 	}
 	return nil
+}
+
+// shareReview publishes a single immutable answer. The caller cannot supply text,
+// change the audience of the report, or include another part of the same group.
+func (d *DB) shareReview(ctx context.Context, t *sql.Tx, s reviewSession, reportID string) error {
+	if s.state.Testing || reportID == "" {
+		return store.Forbidden
+	}
+	rows, err := d.reviews(ctx, t, s, reportID)
+	if err != nil {
+		return err
+	}
+	if len(rows) != 1 || rows[0].owner != s.uid || !rows[0].private {
+		return store.Forbidden
+	}
+	r := rows[0]
+	if r.data.Published {
+		return nil
+	}
+	title := r.data.Month + " · 个人账单分析"
+	if r.shared {
+		title = r.data.Month + " · 共同账单分析"
+	}
+	card := store.BotCard{Bot: "zhang", Kind: "analysis", Title: title, Body: r.data.Answer}
+	if _, err = d.SendBotCard(ctx, t, s.uid, s.cid, "analysis:share:"+r.id, card); err != nil {
+		return err
+	}
+	r.data.Published = true
+	return d.saveReview(ctx, t, s, r, false)
 }

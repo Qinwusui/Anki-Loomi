@@ -22,6 +22,9 @@ internal class BudgetLedger(member: Membership, accounts: List<Account>, rows: L
             it.category.trim() !in nonConsumption && (it.txType == "expense" || it.txType == "income")
     }.associateBy { it.id }
 
+    /** 账户即使没有流水也在预算额度覆盖范围内。 */
+    fun accountIds(scope: BudgetScope): Set<String> = scopes.filterValues { it == scope }.keys
+
     /** 选择器只包含本范围内至今已经发生的流水。 */
     fun candidates(scope: BudgetScope, type: String, today: LocalDate): List<Transaction> =
         transactions.values.filter { scopes[it.accountId] == scope && it.txType == type && date(it) <= today }

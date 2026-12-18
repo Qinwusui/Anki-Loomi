@@ -22,6 +22,9 @@ internal enum class BillScope(val title: String) {
     }
 }
 
+/** 旧版追问与新版私密生成沿用相同的任务恢复和取消机制。 */
+private val BillAction.isConfirmation: Boolean get() = this == BillAction.Confirm || this == BillAction.PrivateConfirm
+
 /** 仅驻留内存。待确认参数与服务端预览同时失效，不跨请求复用令牌。 */
 @Immutable
 internal data class AnalysisState(
@@ -38,8 +41,10 @@ internal data class AnalysisState(
     val details: Boolean = false,
     val pending: BillRequest? = null,
     val deletion: BillRequest? = null,
+    val sharing: BillRequest? = null,
     val busy: Boolean = false,
     val ready: Boolean = false,
+    val localAllowed: Boolean = false,
     val retryId: String = "",
     val confirming: String = "",
     val reload: Boolean = false,
@@ -66,7 +71,7 @@ internal data class AnalysisState(
     }
 
     /** 放弃未发送的预览。 */
-    fun reset(): AnalysisState = copy(details = false, pending = null, deletion = null,
+    fun reset(): AnalysisState = copy(details = false, pending = null, deletion = null, sharing = null,
         data = data.copy(token = "", preview = "", requestId = ""), notice = "", confirming = "", busy = false)
 
     /** 切换分析范围时重新选择，并丢弃问答草稿。 */
@@ -76,11 +81,27 @@ internal data class AnalysisState(
     /** 切换问答目标必须重新填写并预览。 */
     fun read(id: String): AnalysisState = reset().copy(reportId = id, question = "", combined = false)
 
+    /** 仅原任务中已有旧版报告时保留旧版补单路径，服务端再次核验组权限。 */
+    val legacyRetry: Boolean get() = retryId.isNotBlank() && data.tasks.any { task ->
+        task.requestId == retryId && task.parts.any { part ->
+            data.reports.any { it.id == part.resultId && !it.privateReview }
+        }
+    }
+
+    /** 单独分享当前一份答案，不变更报告可见范围。 */
+    fun share(): BillRequest? {
+        val target = report ?: return null
+        if (!writable || busy || !ready || combined || data.testing || !data.privatePreview ||
+            !target.owner || !target.privateReview || target.published || target.answer.isBlank()) return null
+        return BillRequest(BillAction.Share, reportId = target.id)
+    }
+
     /** 生成与追问分开构造。可见性与范围由服务端再次核对。 */
     fun preview(): BillRequest? {
         if (!writable || !ready || busy || !data.enabled || !data.autoChat) return null
         if (reportId.isNotEmpty()) {
             val target = report ?: return null
+            if (target.privateReview) return null
             val text = question.trim()
             if (text.isBlank() || text.codePointCount(0, text.length) > 300) return null
             if (combined && (target.shared || !target.owner || sibling == null)) return null
@@ -92,7 +113,9 @@ internal data class AnalysisState(
         if (chosen.size != selected.size) return null
         if (scope != BillScope.Shared && chosen.none(BillScope.Mine::includes)) return null
         if (scope != BillScope.Mine && chosen.none(BillScope.Shared::includes)) return null
-        return BillRequest(BillAction.Preview, month = month.toString(), accounts = chosen.map { it.id },
+        if (!legacyRetry && !data.privatePreview) return null
+        val action = if (legacyRetry) BillAction.Preview else BillAction.PrivatePreview
+        return BillRequest(action, month = month.toString(), accounts = chosen.map { it.id },
             details = details, retryId = retryId)
     }
 
@@ -100,7 +123,8 @@ internal data class AnalysisState(
     fun confirm(): BillRequest? {
         val original = pending ?: return null
         if (data.requestId.isBlank() || data.token.isBlank() || data.preview.isBlank() || preview() != original) return null
-        return original.copy(action = BillAction.Confirm, token = data.token)
+        val action = if (original.action == BillAction.PrivatePreview) BillAction.PrivateConfirm else BillAction.Confirm
+        return original.copy(action = action, token = data.token)
     }
 
     /** 删除作用于当前报告或本人问答，共同申请人不能自己二次确认。 */
@@ -117,7 +141,7 @@ internal data class AnalysisState(
 
     /** 在确认请求挂起时即允许按预览编号取消。这里只暂存范围，不保存原文。 */
     fun sending(command: BillRequest?): AnalysisState {
-        if (command?.action != BillAction.Confirm) return copy(busy = true, notice = "", confirming = "")
+        if (command == null || !command.action.isConfirmation) return copy(busy = true, notice = "", confirming = "")
         val ask = command.reportId.isNotEmpty()
         val parts = if (ask) listOf(AiPart(AiScope.Ask, AiStatus.Pending)) else
             accounts.filter { it.id in command.accounts }
@@ -154,11 +178,11 @@ internal data class AnalysisState(
     fun receive(result: BillSnapshot, sent: BillRequest?): AnalysisState {
         val switched = data.testing != result.testing
         val action = sent?.action
-        val requested = if (action == BillAction.Confirm) confirming.ifEmpty { data.requestId } else sent?.requestId.orEmpty()
+        val requested = if (action?.isConfirmation == true) confirming.ifEmpty { data.requestId } else sent?.requestId.orEmpty()
         val incoming = when (action) {
-            BillAction.Status, BillAction.Cancel, BillAction.Confirm -> result.tasks.filter { it.requestId == requested }
+            BillAction.Status, BillAction.Cancel, BillAction.Confirm, BillAction.PrivateConfirm -> result.tasks.filter { it.requestId == requested }
             BillAction.Ack -> emptyList()
-            BillAction.Delete, BillAction.DeleteQuestion, BillAction.Preview, null -> result.tasks
+            BillAction.Delete, BillAction.DeleteQuestion, BillAction.Share, BillAction.Preview, BillAction.PrivatePreview, null -> result.tasks
         }
         val full = action == null || action == BillAction.Delete || action == BillAction.DeleteQuestion
         val merged = data.tasks.mergeTasks(incoming, switched || full, requested)
@@ -166,13 +190,17 @@ internal data class AnalysisState(
         val tasks = merged.filterNot { it.repairedBy(result.reports) }
         val snapshot = result.copy(tasks = tasks)
         val current = copy(data = snapshot)
-        val rejected = action == BillAction.Preview && result.token.isBlank()
+        val isPreview = action == BillAction.Preview || action == BillAction.PrivatePreview
+        val rejected = isPreview && result.token.isBlank()
         val validRetry = !switched && !rejected && tasks.any { it.requestId == retryId && current.canRetry(it) }
         val active = current.copy(retryId = if (validRetry) retryId else "")
         if (action == BillAction.Status && !switched && incoming.singleOrNull()?.pending == true) return active
         val next = active.copy(ready = true, reload = false, busy = false, confirming = "",
-            pending = null, deletion = null, notice = result.message)
-        if (action == BillAction.Preview && result.requestId.isNotBlank() &&
+            pending = null, deletion = null, sharing = null, notice = result.message)
+        if (action == BillAction.PrivatePreview && !result.privatePreview) {
+            return next.reset().copy(notice = "服务版本已变化，请查看本机分析。")
+        }
+        if (isPreview && result.requestId.isNotBlank() &&
             result.token.isNotBlank() && result.preview.isNotBlank()) return next.copy(pending = sent)
         val updated = next.reset().copy(notice = result.message)
         if (result.message.isBlank() && requested.isNotEmpty() && incoming.isEmpty() && action != BillAction.Ack) {
@@ -229,7 +257,8 @@ internal data class LiveBill(val currency: String, val income: Long, val expense
 /** 与服务端一致，至少三笔才按三倍中位数判断大额，排除转账、期初和分摊结清。 */
 internal fun AnalysisState.live(rows: List<Transaction>, now: Long = Instant.now().epochSecond): List<LiveBill> {
     val current = report ?: return emptyList()
-    val exclusions = setOf("opening", "分摊结清")
+    // 新月报的实时收支同样排除本金和非消费，旧版按生成时的口径展示。
+    val exclusions = if (current.privateReview) nonConsumption else setOf("opening", "分摊结清")
     // 部分成功后重试，两个范围的快照时间可能不同。
     val snapshots = buildMap {
         current.accounts.forEach { put(it, current.createdAt) }

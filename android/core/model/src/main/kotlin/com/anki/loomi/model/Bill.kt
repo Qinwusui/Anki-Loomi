@@ -7,6 +7,10 @@ import kotlinx.serialization.Serializable
 /** 确认必须带回原请求和一次性令牌。 */
 @Serializable
 enum class BillAction {
+    /** 独立动作使旧服务无法将私密生成当作自动发布处理。 */
+    @SerialName("private_preview") PrivatePreview,
+    @SerialName("private_confirm") PrivateConfirm,
+    @SerialName("share") Share,
     @SerialName("preview") Preview,
     @SerialName("status") Status,
     @SerialName("cancel") Cancel,
@@ -44,6 +48,7 @@ data class BillSnapshot(
     val preview: String = "",
     val reports: List<BillReport> = emptyList(),
     @SerialName("auto_chat") val autoChat: Boolean = false,
+    @SerialName("private_preview") val privatePreview: Boolean = false,
 )
 
 /** 每一份报告具有独立可见性。同批次的个人与共同报告可在本机按币种合计。 */
@@ -61,6 +66,9 @@ data class BillReport(
     @SerialName("pending_delete") val pendingDelete: Boolean = false,
     @SerialName("requested_by_me") val requestedByMe: Boolean = false,
     val questions: List<BillQuestion> = emptyList(),
+    /** 共同账也可以是本人私密报告。分享仅包含答案，不改变历史权限。 */
+    @SerialName("private") val privateReview: Boolean = false,
+    val published: Boolean = false,
 )
 
 /** 分类支出与上月同期比较，金额单位均为分。 */

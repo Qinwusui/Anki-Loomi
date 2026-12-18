@@ -39,9 +39,9 @@ func (d *DB) retryGroup(ctx context.Context, t *sql.Tx, s reviewSession, key str
 	}
 	var group string
 	err = t.QueryRowContext(ctx, `SELECT r.group_id FROM finance_ai_reports r JOIN finance_ai_groups g ON r.group_id=g.id
- WHERE r.id=? AND g.owner=? AND g.couple=? AND g.testing=? AND r.shared<>?
+ WHERE r.id=? AND g.owner=? AND g.couple=? AND g.testing=? AND g.private=? AND r.shared<>?
  AND NOT EXISTS(SELECT 1 FROM finance_ai_reports other WHERE other.group_id=g.id AND other.shared=?)`,
-		result, s.uid, s.cid, s.state.Testing, r.shared, r.shared).Scan(&group)
+		result, s.uid, s.cid, s.state.Testing, r.private, r.shared, r.shared).Scan(&group)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", errChanged
 	}
@@ -181,7 +181,7 @@ func (d *DB) settleReview(parent context.Context, s reviewSession, j reviewJob, 
 		if status == aitask.Done {
 			x.Parts[i].ResultID = j.report.id
 			// The answer alone goes to chat. Keep the question, ledger rows and account IDs private.
-			if !s.state.Testing {
+			if !s.state.Testing && !j.report.private {
 				title := j.report.data.Month + " · 个人账单分析"
 				if j.report.shared {
 					title = j.report.data.Month + " · 共同账单分析"

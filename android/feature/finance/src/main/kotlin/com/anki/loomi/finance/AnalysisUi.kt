@@ -18,6 +18,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.*
 import org.koin.compose.viewmodel.koinViewModel
+import java.math.BigInteger
 import java.time.Instant
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -28,6 +29,7 @@ internal fun AnalysisRoute(ledger: State, member: Membership, onDismiss: () -> U
     onTransaction: (String) -> Unit): Unit {
     val vm = koinViewModel<AnalysisModel>()
     val state by vm.state.collectAsStateWithLifecycle()
+    if (!member.writable || ledger.ledgerKey != member.key) return
     val ids = remember(ledger.accounts) { ledger.accounts.map { it.id }.toSet() }
     DisposableEffect(vm, member.key, ids) {
         vm.accept(AnalysisIntent.Open(member, ledger))
@@ -43,7 +45,23 @@ internal fun AnalysisRoute(ledger: State, member: Membership, onDismiss: () -> U
         value = null
         if (current.report != null) value = vm.liveBills(current, ledger.transactions)
     }
-    AnalysisPanel(current, stats, onDismiss, onTransaction, vm::accept)
+    val selected = remember(current.selected, current.report, current.sibling, current.combined) {
+        val report = current.report
+        if (report == null) current.selected
+        else (report.accounts + if (current.combined) current.sibling?.accounts.orEmpty() else emptyList()).toSet()
+    }
+    val month = remember(current.report, current.month) {
+        current.report?.month?.let { YearMonth.parse(it) } ?: current.month
+    }
+    // 换月、换账号或账本刷新时，先撤下原结果。计算随弹层关闭而取消。
+    val local = key(member.key, ledger, month, selected, current.localAllowed, current.busy) {
+        produceState<LocalAnalysis?>(null) {
+            if (current.localAllowed && selected.isNotEmpty()) {
+                value = vm.local(member, ledger.copy(month = month), selected)
+            }
+        }.value
+    }
+    AnalysisPanel(current, stats, onDismiss, onTransaction, vm::accept, local)
 }
 
 private val billTime = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(billZone)
@@ -53,16 +71,17 @@ private val scopeTags = BillScope.entries.map { "bill.scope.${it.name}" }
 /** 输入、预览、报告和删除分屏，确认与编辑不能同时出现。 */
 @Composable
 internal fun AnalysisPanel(s: AnalysisState, live: List<LiveBill>?, onClose: () -> Unit,
-    onTransaction: (String) -> Unit, send: (AnalysisIntent) -> Unit): Unit {
+    onTransaction: (String) -> Unit, send: (AnalysisIntent) -> Unit, local: LocalAnalysis? = null): Unit {
     val title = when {
+        s.sharing != null -> "分享前核对"
         s.deletion != null -> "确认删除"
         s.pending != null -> "发送前核对"
         s.report != null -> "账单报告"
         else -> "AI 账单分析"
     }
-    key(s.reportId, s.deletion, s.pending != null) {
+    key(s.reportId, s.deletion, s.pending != null, s.sharing) {
         FluentSheet(title, onClose, Modifier.testTag("bill.sheet")) {
-            s.data.tasks.forEach { task ->
+            if (s.sharing == null) s.data.tasks.forEach { task ->
                 val target = task.parts.firstOrNull { part -> s.data.reports.any { it.id == part.resultId } }?.resultId
                 if (task.succeeded && target != null) {
                     if (s.reportId != target && s.pending == null && s.deletion == null) {
@@ -90,7 +109,11 @@ internal fun AnalysisPanel(s: AnalysisState, live: List<LiveBill>?, onClose: () 
             }
             if (s.notice.isNotBlank()) Text(s.notice, Modifier.testTag("bill.notice"))
             when {
-                s.busy -> Muted("正在处理，请稍候…", Modifier.testTag("bill.busy"))
+                s.busy -> {
+                    Muted("正在处理，请稍候…", Modifier.testTag("bill.busy"))
+                    if (!s.ready && s.localAllowed) LocalPanel(local)
+                }
+                s.sharing != null -> SharePanel(s, send)
                 s.deletion != null -> DeletePanel(s, send)
                 s.pending != null -> {
                     val picked = remember(s.pending, s.accounts) {
@@ -99,7 +122,11 @@ internal fun AnalysisPanel(s: AnalysisState, live: List<LiveBill>?, onClose: () 
                     if (picked.isNotBlank()) Muted("选择的账户（名称仅在本机展示） $picked")
                     Muted("本次将发给 Gemini 的数据")
                     Text(s.data.preview, Modifier.testTag("bill.payload"))
-                    Muted(if (s.data.testing) "测试回答仅自己可见。" else "确认后会将 AI 解读或追问答案自动发到两人聊天。删除报告不会撤回已发卡片。")
+                    Muted(when {
+                        s.data.testing -> "测试回答仅自己可见。"
+                        s.pending.action == BillAction.PrivatePreview -> "报告仅本人可见。查看后可单独分享一份解读。"
+                        else -> "确认后会将 AI 解读或追问答案自动发到两人聊天。删除报告不会撤回已发卡片。"
+                    })
                     Actions {
                         Action("返回修改", "bill.cancel") { send(AnalysisIntent.Cancel) }
                         FluentButton(if (s.pending.details) "含明细，确认发送" else "确认发送",
@@ -112,12 +139,12 @@ internal fun AnalysisPanel(s: AnalysisState, live: List<LiveBill>?, onClose: () 
                         Action("刷新", "bill.refresh") { send(AnalysisIntent.Refresh) }
                         if (s.data.testing) PillBadge("隔离测试 · 仅自己可见", Tone.Warning)
                     }
-                    if (!s.ready) return@FluentSheet
+                    if (!s.ready && !s.localAllowed) return@FluentSheet
                     if (s.data.enabled && !s.data.autoChat) Muted("升级服务端后可继续生成报告。")
-                    if (!s.data.enabled) Muted("账单 AI 暂未启用，仍可查看已有报告。")
+                    if (s.ready && !s.data.enabled) Muted("账单 AI 暂未启用，仍可查看已有报告。")
                     val current = s.report
-                    if (current == null) AnalysisPicker(s, send)
-                    else ReportPanel(s, current, live, onTransaction, send)
+                    if (current == null) AnalysisPicker(s, local, send)
+                    else ReportPanel(s, current, live, local, onTransaction, send)
                 }
             }
         }
@@ -126,7 +153,7 @@ internal fun AnalysisPanel(s: AnalysisState, live: List<LiveBill>?, onClose: () 
 
 /** 报告可见性在点击预览前即可查看。 */
 @Composable
-private fun AnalysisPicker(s: AnalysisState, send: (AnalysisIntent) -> Unit) {
+private fun AnalysisPicker(s: AnalysisState, local: LocalAnalysis?, send: (AnalysisIntent) -> Unit): Unit {
     val data = s.data
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         IconPill(Icons.Rounded.ChevronLeft, "上月", "bill.previous") {
@@ -142,11 +169,7 @@ private fun AnalysisPicker(s: AnalysisState, send: (AnalysisIntent) -> Unit) {
     FluentSegmentedControl(scopes, s.scope.ordinal, tags = scopeTags) {
         send(AnalysisIntent.Scope(BillScope.entries[it]))
     }
-    if (!data.testing) Muted(when (s.scope) {
-        BillScope.Mine -> "个人报告保存在本人账本中，新生成的 AI 解读和追问答案会自动发到两人聊天。"
-        BillScope.Shared -> "双方均可查看和追问。"
-        BillScope.Combined -> "请各选至少一个账户。个人和共同 AI 解读会分别发到两人聊天。"
-    })
+    if (s.scope == BillScope.Combined) Muted("个人与共同账户各选至少一个，分开出报告。")
     val candidates = remember(s.accounts, s.scope) { s.accounts.filter(s.scope::includes) }
     if (candidates.isEmpty()) Muted("此范围暂无可选账户")
     candidates.forEach { account ->
@@ -158,7 +181,21 @@ private fun AnalysisPicker(s: AnalysisState, send: (AnalysisIntent) -> Unit) {
             send(AnalysisIntent.Toggle(account.id))
         }
     }
-    if (data.enabled) ConsentPicker(s, send)
+    HorizontalDivider()
+    LocalPanel(local, s.selected.isEmpty())
+    if (s.legacyRetry) {
+        Muted("正在补做旧版报告。正式结果会自动发送到两人聊天。")
+        Action("改用新的私密分析", "bill.retry.reset") { send(AnalysisIntent.Scope(s.scope)) }
+    }
+    if (s.ready && data.enabled && data.autoChat && (data.privatePreview || s.legacyRetry)) {
+        HorizontalDivider()
+        Heading(if (s.legacyRetry) "旧版 AI 补单" else "AI 月报 · 先本人查看")
+        Muted("Gemini 按北京时间分析云端原账收支、上月同期及分类变化，提供异常提示和节省建议。本机预算、退款关联和补差关系不上传，金额可能不同。")
+        ConsentPicker(s, send)
+    } else if (!data.privatePreview) {
+        Muted("当前无法生成私密 AI 月报，可查看本机分析。服务升级或联网后请刷新。", Modifier.testTag("bill.local.only"))
+    }
+    if (!s.ready) return
     HorizontalDivider()
     Heading("已生成的报告")
     if (data.reports.isEmpty()) Muted("还没有报告")
@@ -197,11 +234,15 @@ private fun ConsentPicker(s: AnalysisState, send: (AnalysisIntent) -> Unit) {
 
 /** 测试账户的共同数据也只在本人的隔离区可见。 */
 private fun BillReport.audience(testing: Boolean): String =
-    if (shared && !testing) "共同报告" else "本人报告"
+    when {
+        privateReview -> "仅本人可见"
+        shared && !testing -> "共同报告"
+        else -> "本人报告"
+    }
 
 /** 快照与实时数据分区。问答可见性与删除权限按当前单份报告判断。 */
 @Composable
-private fun ReportPanel(s: AnalysisState, report: BillReport, live: List<LiveBill>?,
+private fun ReportPanel(s: AnalysisState, report: BillReport, live: List<LiveBill>?, local: LocalAnalysis?,
     onTransaction: (String) -> Unit, send: (AnalysisIntent) -> Unit) {
     val sibling = s.sibling
     val kind = when {
@@ -236,8 +277,14 @@ private fun ReportPanel(s: AnalysisState, report: BillReport, live: List<LiveBil
         Text(report.answer)
         Muted("AI 生成内容仅供参考，金额以账本统计为准。")
     }
+    if (report.privateReview) {
+        if (report.published) Muted("这份解读已分享，报告仍仅本人可见。")
+        else if (s.share() != null) Action("分享这份解读", "bill.share") { send(AnalysisIntent.Share) }
+        HorizontalDivider()
+        LocalPanel(local)
+    }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Heading("实时收支")
+        Heading(if (report.privateReview) "实时收支 · 云端原账口径" else "实时收支")
         if (live == null) Muted("更新中…")
         else if (live.isEmpty()) Muted("当前没有可匹配的收支")
         live.orEmpty().forEach { stat ->
@@ -251,7 +298,7 @@ private fun ReportPanel(s: AnalysisState, report: BillReport, live: List<LiveBil
         }
     }
     HorizontalDivider()
-    Heading(if (report.shared) "共同问答 · $visibility" else "个人及合并问答 · $visibility")
+    if (!report.privateReview) Heading(if (report.shared) "共同问答 · $visibility" else "个人及合并问答 · $visibility")
     report.questions.forEach { item ->
         val who = if (item.mine) "我" else "伴侣"
         Text("$who · ${item.question}")
@@ -260,7 +307,7 @@ private fun ReportPanel(s: AnalysisState, report: BillReport, live: List<LiveBil
             send(AnalysisIntent.Delete(item.id))
         }
     }
-    if (s.data.enabled && s.writable) {
+    if (s.data.enabled && s.writable && !report.privateReview) {
         if (report.shared && !s.data.testing) {
             PillBadge("问题和回答均对伴侣可见", Tone.Warning)
             Muted("切换到个人报告后，追问原文保存在个人报告中，答案仍将发给双方。")
@@ -279,7 +326,7 @@ private fun ReportPanel(s: AnalysisState, report: BillReport, live: List<LiveBil
         else {
             val label = when {
                 report.pendingDelete -> "确认伴侣的删除申请"
-                report.shared && !s.data.testing -> "申请共同删除"
+                report.shared && !report.privateReview && !s.data.testing -> "申请共同删除"
                 else -> "删除报告"
             }
             FluentButton(label, ButtonStyle.Danger, Modifier.testTag("bill.delete")) { send(AnalysisIntent.Delete()) }
@@ -313,8 +360,9 @@ private fun DeletePanel(s: AnalysisState, send: (AnalysisIntent) -> Unit) {
     val report = s.report ?: return
     Text(when {
         s.deletion?.action == BillAction.DeleteQuestion -> "删除自己提出的问题和对应回答？"
+        report.privateReview -> "删除本人报告？已分享的解读不会从聊天中撤回。"
         report.pendingDelete -> "伴侣已申请删除。确认后双方将无法再查看此报告和问答。"
-        report.shared && !s.data.testing -> "申请删除共同报告和问答？待伴侣确认后才会删除。"
+        report.shared && !report.privateReview && !s.data.testing -> "申请删除共同报告和问答？待伴侣确认后才会删除。"
         else -> "删除本报告及其问答？"
     })
     Actions {
@@ -332,3 +380,62 @@ private fun AnalysisPreview() {
             data = BillSnapshot(enabled = true), ready = true), emptyList(), {}, {}, {})
     }
 }
+
+/** 明确展示发布内容，合并页必须先切换至单一范围。 */
+@Composable
+private fun SharePanel(s: AnalysisState, send: (AnalysisIntent) -> Unit): Unit {
+    val report = s.report ?: return
+    val ledger = if (report.shared) "共同" else "个人"
+    Text("将向两人聊天发送 ${report.month} · ${ledger}账单分析和下方解读全文。", Modifier.testTag("bill.share.scope"))
+    Muted("解读可能包含金额。不会附带明细、本机预算或其他报告。删除报告不会撤回聊天卡片。")
+    Text(report.answer, Modifier.testTag("bill.share.answer"))
+    Actions {
+        Action("取消", "bill.share.cancel") { send(AnalysisIntent.Cancel) }
+        FluentButton("确认分享", ButtonStyle.Primary, Modifier.testTag("bill.share.confirm"),
+            enabled = s.sharing != null && s.sharing == s.share()) { send(AnalysisIntent.Confirm) }
+    }
+}
+
+/** 同时展示期间和净消费，避免把自然月支出与发薪日起算的预算直接比较。 */
+@Composable
+private fun LocalPanel(local: LocalAnalysis?, empty: Boolean = false): Unit {
+    Text("本机分析 · 仅本人可见", Modifier.testTag("bill.local"))
+    when {
+        empty -> Muted("请选择账户。")
+        local == null -> Muted("正在核对本机预算与消费…")
+        local.error -> Muted("暂时无法核对本机记录，请刷新重试。")
+        local.reports.isEmpty() -> Muted("没有可分析的账户。")
+        else -> {
+            if (local.cached) Muted("当前使用本机缓存，结果可能不完整。")
+            Muted("按本机自然月计算净消费，已扣关联退款并计入有效补差。")
+            local.reports.forEach { item ->
+                Heading(item.scope.label)
+                Text("净消费 ${item.spent.amount()} · ${item.count} 笔")
+                val budget = item.budget
+                when {
+                    !item.completeScope -> Muted("只选了部分账户，选全此范围后可比较预算。")
+                    budget == null -> Muted("本期未设置预算，暂不比较。")
+                    else -> {
+                        Muted("预算期 ${budget.start} 至 ${budget.end}，可用额含结转。")
+                        budget.lines.forEach { line ->
+                            val name = line.category.ifBlank { "总额" }
+                            val delta = if (line.remaining.signum() < 0) "超出" else "剩余"
+                            Text("$name · 已用 ${line.spent.amount()} / ${line.available.amount()}，$delta ${line.remaining.abs().amount()}")
+                        }
+                    }
+                }
+                when {
+                    item.count < 3 -> Muted("不足三笔，暂不判断异常。")
+                    item.unusual.isEmpty() -> Muted("未发现超过中位数 3 倍的支出。")
+                    else -> Muted("异常提示 · ${item.unusual.size} 笔超过中位数 3 倍，最大 ${money(item.unusual.first())}，请核对。")
+                }
+                if (item.saving.signum() > 0) {
+                    Text("节省建议 · 若「${item.category}」可减少一成，按本月已发生金额可省约 ${item.saving.amount()}。")
+                }
+            }
+        }
+    }
+}
+
+/** 总额保留分的精度，跨账户累计不转回 Long。 */
+private fun BigInteger.amount(): String = toBigDecimal(2).toPlainString()

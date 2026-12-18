@@ -590,4 +590,24 @@ class TransportTest {
             assertTrue(api.history(94).isEmpty())
         }
     }
+
+    /** 新动作不与旧版自动分享同名。旧服务未声明能力时解析为关闭。 */
+    @Test fun privateReviewUsesDistinctWireActions(): Unit = runTest {
+        val engine = MockEngine { request ->
+            val json = codec.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+            val action = json.getValue("action").jsonPrimitive.content
+            assertTrue(action in listOf("private_preview", "private_confirm", "share"))
+            assertEquals("2", request.headers["X-Loomi-AI"])
+            assertFalse(json.containsKey("budget"))
+            respondOk("""{"private_preview":true,"reports":[{"private":true,"published":true}]}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            for (action in listOf(BillAction.PrivatePreview, BillAction.PrivateConfirm, BillAction.Share)) {
+                val result = api.billAnalysis("s", BillRequest(action))
+                assertTrue(result.privatePreview && result.reports.single().privateReview && result.reports.single().published)
+            }
+        }
+        assertFalse(codec.decodeFromString<BillSnapshot>("""{"auto_chat":true}""").privatePreview)
+    }
 }

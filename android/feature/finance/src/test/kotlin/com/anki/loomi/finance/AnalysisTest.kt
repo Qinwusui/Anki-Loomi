@@ -16,7 +16,7 @@ class AnalysisTest {
         listOf(mine, mine.copy(id = "other", ownerUserId = "partner"), shared, mine.copy(id = "old", coupleId = "old")),
         month = month,
     )
-    private val ready = BillSnapshot(autoChat = true, enabled = true)
+    private val ready = BillSnapshot(autoChat = true, enabled = true, privatePreview = true)
     private val start = AnalysisState.open(member, ledger, month).receive(ready, null)
 
     /** 未返回新协议能力时只可浏览，不沿用旧令牌生成个人报告。 */
@@ -45,7 +45,7 @@ class AnalysisTest {
         assertTrue(command.details)
         val pending = s.receive(ready.copy(requestId = "q", token = "t", preview = "摘要"), command)
         val confirm = requireNotNull(pending.confirm())
-        assertEquals(command.copy(action = BillAction.Confirm, token = "t"), confirm)
+        assertEquals(command.copy(action = BillAction.PrivateConfirm, token = "t"), confirm)
         assertNull(pending.choose(BillScope.Shared).confirm())
         val done = pending.receive(ready.copy(tasks = listOf(partial), reports = listOf(personal)), confirm)
         assertNull(done.confirm())

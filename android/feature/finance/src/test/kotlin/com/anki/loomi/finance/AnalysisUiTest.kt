@@ -27,7 +27,7 @@ import java.time.YearMonth
 class AnalysisUiTest {
     @get:Rule val ui = createComposeRule()
     private val month = YearMonth.of(2026, 12)
-    private val ready = BillSnapshot(autoChat = true, enabled = true)
+    private val ready = BillSnapshot(autoChat = true, enabled = true, privatePreview = true)
     private val ledger = State(accounts = listOf(
         Account("a", "p", "me", "personal", name = "工资"),
         Account("b", "p", "partner", "personal", name = "对方"),
@@ -82,5 +82,32 @@ class AnalysisUiTest {
         ui.setContent { FluentGlassTheme { AnalysisPanel(state, null, {}, {}, { events.add(it) }) } }
         ui.onNodeWithTag("bill.stop.q").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
         ui.runOnIdle { assertEquals(AnalysisIntent.CancelTask("q"), events.single()) }
+    }
+
+    @Test fun shareRequiresScopeConfirmationAndCanBeAbandoned(): Unit {
+        val report = BillReport("private", month = "2026-12", owner = true, shared = true,
+            privateReview = true, answer = "本份解读")
+        var state by mutableStateOf(initial.receive(ready.copy(privatePreview = true, reports = listOf(report)), null).read(report.id))
+        val events = mutableListOf<AnalysisIntent>()
+        ui.setContent { FluentGlassTheme { AnalysisPanel(state, null, {}, {}, { events.add(it) }) } }
+        ui.onNodeWithTag("bill.question").assertDoesNotExist()
+        ui.onNodeWithTag("bill.share.confirm").assertDoesNotExist()
+        ui.onNodeWithTag("bill.share").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        ui.runOnIdle {
+            assertEquals(AnalysisIntent.Share, events.single())
+            state = state.copy(sharing = state.share())
+        }
+        ui.onNodeWithTag("bill.share.scope").assertExists()
+        ui.onNodeWithTag("bill.share.answer").assertTextEquals("本份解读")
+        ui.onNodeWithTag("bill.share.cancel").performSemanticsAction(SemanticsActions.OnClick)
+        ui.runOnIdle { assertEquals(AnalysisIntent.Cancel, events.last()) }
+    }
+
+    @Test fun oldServiceShowsLocalOnlyWithoutGeneration(): Unit {
+        val state = initial.receive(ready.copy(privatePreview = false), null)
+        ui.setContent { FluentGlassTheme { AnalysisPanel(state, null, {}, {}, {}) } }
+        ui.onNodeWithTag("bill.local").assertExists()
+        ui.onNodeWithTag("bill.preview").assertDoesNotExist()
+        ui.onNodeWithTag("bill.details").assertDoesNotExist()
     }
 }

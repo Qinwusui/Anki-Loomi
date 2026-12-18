@@ -11,6 +11,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import java.time.YearMonth
+import java.time.Clock
 
 /** 弹层输入。界面不直接构造请求或持有令牌。 */
 internal sealed interface AnalysisIntent {
@@ -26,6 +27,7 @@ internal sealed interface AnalysisIntent {
     data object Combine : AnalysisIntent
     data object Details : AnalysisIntent
     data object Preview : AnalysisIntent
+    data object Share : AnalysisIntent
     data object Confirm : AnalysisIntent
     data object Cancel : AnalysisIntent
     data class CancelTask(val id: String) : AnalysisIntent
@@ -34,10 +36,28 @@ internal sealed interface AnalysisIntent {
 }
 
 /** 分析弹层独享请求与预览。会话变化和弹层关闭都会取消在途网络调用。 */
-internal class AnalysisModel(private val api: Api, private val worker: CoroutineDispatcher) : ScreenModel<AnalysisState?, AnalysisIntent>(null) {
+internal class AnalysisModel(private val api: Api, private val worker: CoroutineDispatcher,
+    private val budget: BudgetStore, private val clock: Clock) : ScreenModel<AnalysisState?, AnalysisIntent>(null) {
     private var identity: Job? = null
     private var request: Job? = null
     private var session: String? = null
+
+    /** 仅在当前配对下读取预算和补差，不把本机字段写入请求对象。 */
+    suspend fun local(member: Membership, ledger: State, selected: Set<String>): LocalAnalysis =
+        withContext(worker) {
+            val key = member.key
+            if (session == null || !member.writable || key != ledger.ledgerKey || !budget.owns(key)) return@withContext LocalAnalysis()
+            try {
+                val rows = adjustedLedger(ledger.transactions, budget.corrections(key))
+                val book = budget.read(key)?.let { codec.decodeFromString<BudgetBook>(it) } ?: BudgetBook()
+                val reports = localReviews(member, ledger.copy(transactions = rows), book, selected, clock.instant(), clock.zone)
+                if (budget.owns(key)) LocalAnalysis(reports, cached = !ledger.loaded) else LocalAnalysis()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                LocalAnalysis(error = true)
+            }
+        }
 
     /** 在弹层协程的子作用域内计算中位数，不阻塞主线程。 */
     suspend fun liveBills(snapshot: AnalysisState, rows: List<Transaction>): List<LiveBill> =
@@ -54,7 +74,7 @@ internal class AnalysisModel(private val api: Api, private val worker: Coroutine
                     .distinctUntilChanged().collect { id ->
                         request?.cancel()
                         session = id
-                        reduce { initial }
+                        reduce { initial.copy(localAllowed = id != null) }
                         if (id != null) submit(null)
                         else reduce { initial.copy(notice = "登录状态已变化，请重新进入账本") }
                     }
@@ -90,7 +110,8 @@ internal class AnalysisModel(private val api: Api, private val worker: Coroutine
             AnalysisIntent.Combine -> reduce { s.reset().copy(combined = !s.combined, question = "") }
             AnalysisIntent.Details -> reduce { s.reset().copy(details = !s.details) }
             AnalysisIntent.Preview -> s.preview()?.let { submit(it) }
-            AnalysisIntent.Confirm -> (s.deletion ?: s.confirm())?.let { submit(it) }
+            AnalysisIntent.Share -> reduce { s.reset().copy(sharing = s.share()) }
+            AnalysisIntent.Confirm -> (s.sharing?.takeIf { it == s.share() } ?: s.deletion ?: s.confirm())?.let { submit(it) }
             AnalysisIntent.Cancel -> reduce { s.reset() }
         }
     }
@@ -107,7 +128,7 @@ internal class AnalysisModel(private val api: Api, private val worker: Coroutine
     fun watch(): Job = launch {
         state.map { s ->
             val id = session
-            if (s == null || s.busy || id == null || s.pending != null || s.deletion != null) null
+            if (s == null || s.busy || id == null || s.pending != null || s.deletion != null || s.sharing != null) null
             else AiRecovery(id, s.data.tasks, s.reload, s.report?.id.orEmpty())
         }.watchAiTasks(api.online, { id, task ->
             val command = task?.let {
@@ -117,13 +138,13 @@ internal class AnalysisModel(private val api: Api, private val worker: Coroutine
             currentCoroutineContext().ensureActive()
             if (session != id) return@watchAiTasks
             reduce {
-                if (this == null || busy || pending != null || deletion != null) this
+                if (this == null || busy || pending != null || deletion != null || sharing != null) this
                 else if (command?.action == BillAction.Ack && data.testing == result.testing) {
                     copy(data = data.copy(tasks = data.tasks.filterNot { it.requestId == command.requestId }))
                 } else receive(result, command)
             }
         }, {
-            reduce { this?.read("")?.copy(data = BillSnapshot(), ready = false, reload = false,
+            reduce { this?.read("")?.copy(localAllowed = false, data = BillSnapshot(), ready = false, reload = false,
                 retryId = "", notice = "登录状态或访问权限已变化，请重新进入账本") }
         })
     }
@@ -138,18 +159,18 @@ internal class AnalysisModel(private val api: Api, private val worker: Coroutine
             try {
                 val result = api.billAnalysis(id, command)
                 ensureActive()
-                reduce { sending.receive(result, command) }
+                reduce { sending.receive(result, command).copy(localAllowed = true) }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: RequestFailure) {
                 ensureActive()
                 val unsupported = failure.status == 404 && command == null
                 val safe = if (failure.status == 401 || failure.status == 403 || unsupported) {
-                    before.read("").copy(data = BillSnapshot(), ready = false, retryId = "", reload = false)
+                    before.read("").copy(localAllowed = unsupported, data = BillSnapshot(), ready = false, retryId = "", reload = false)
                 } else if (failure.status in 400..499) before.reset()
                 else sending.reset().copy(reload = command == null)
                 val notice = if (unsupported)
-                    "服务器暂未提供账单分析，请稍后刷新" else failure.reason
+                    "服务尚不支持私密月报，可查看本机分析" else failure.reason
                 reduce { safe.copy(notice = notice) }
             } catch (failure: Exception) {
                 ensureActive()

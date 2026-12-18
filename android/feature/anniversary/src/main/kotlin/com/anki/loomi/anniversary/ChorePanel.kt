@@ -18,12 +18,13 @@ private fun Chore.schedule(): String = (if (interval == 1) "每天" else "每周
 
 /** 生活页和计划详情都展示完整条件，不能把接受邀请误作单独接班。 */
 @Composable
-internal fun ChoreProposalCard(row: Chore, today: LocalDate, enabled: Boolean, send: (ChoreIntent) -> Unit): Unit {
+internal fun ChoreProposalCard(row: Chore, today: LocalDate?, enabled: Boolean, send: (ChoreIntent) -> Unit): Unit {
     val offer = row.pending ?: return
     val mine = offer.actor == LocalMember.current.uid
-    val expired = offer.action == ChoreAction.Swap && offer.date < today.toString()
+    val expired = today != null && offer.action == ChoreAction.Swap && offer.date < today.toString()
     Heading("家务 · ${row.title}")
     Muted(row.schedule())
+    if (today == null) Muted("设备不支持此时区，更新系统后再确认。仍可拒绝或撤回。")
     val terms = when (offer.action) {
         ChoreAction.Invite -> "接受当天起轮流负责，发起人先做。每次完成得 ${offer.points} 分，撤销扣回。"
         ChoreAction.Propose -> "每次 ${row.points} 分改为 ${offer.points} 分。接受后新完成生效，撤销后补做仍按原分值。"
@@ -38,7 +39,7 @@ internal fun ChoreProposalCard(row: Chore, today: LocalDate, enabled: Boolean, s
             send(ChoreIntent.Change(row, ChoreAction.Cancel))
         }
     } else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (!expired) LifeButton("接受", "chore.accept.${row.id}", enabled = enabled, subject = row.title) {
+        if (!expired && today != null) LifeButton("接受", "chore.accept.${row.id}", enabled = enabled, subject = row.title) {
             send(ChoreIntent.Change(row, ChoreAction.Accept))
         }
         LifeButton(if (expired) "清除过期申请" else "拒绝", "chore.decline.${row.id}", enabled = enabled, subject = row.title) {
@@ -48,18 +49,20 @@ internal fun ChoreProposalCard(row: Chore, today: LocalDate, enabled: Boolean, s
 }
 
 /** 单次家务记录的时间线，周统计只计算当前有效完成。 */
-private fun ChoreEntry.line(zone: String, uid: String): String {
+private fun ChoreEntry.line(zone: ZoneId?, uid: String): String {
     val who = if (uid == actor) "我" else "伴侣"
-    val time = Instant.ofEpochSecond(at).atZone(ZoneId.of(zone)).toLocalDateTime().withNano(0)
+    val instant = Instant.ofEpochSecond(at)
+    val time = zone?.let { instant.atZone(it).toLocalDateTime().withNano(0) }
     val actionLabel = when (action) {
-        ChoreAction.Done -> if (time.toLocalDate().toString() > date) "补做" else "完成"
+        ChoreAction.Done -> if (time != null && time.toLocalDate().toString() > date) "补做" else "完成"
         ChoreAction.Skip -> "跳过"
         ChoreAction.Undo -> "撤销"
         ChoreAction.Invite, ChoreAction.Propose, ChoreAction.Swap,
         ChoreAction.Accept, ChoreAction.Decline, ChoreAction.Cancel, ChoreAction.End -> error("无效的家务记录")
     }
     val score = if (rule == 0L) "" else " · ${if (delta > 0) "+" else ""}$delta 分 · 规则 $rule（每次 $points 分）"
-    return "$who · $actionLabel$score · ${time.toString().replace('T', ' ')}"
+    val stamp = time?.toString()?.replace('T', ' ') ?: "$instant（UTC）"
+    return "$who · $actionLabel$score · $stamp"
 }
 
 /** 今日和周记录复用同一操作区。仅可操作自己负责且未结束的期次。 */
@@ -80,7 +83,7 @@ private fun Duty(row: Chore, date: LocalDate, today: LocalDate, enabled: Boolean
         else -> "待办"
     }
     Text("$date · ${if (mine) "我" else "伴侣"} · $status" + if (date.toString() in row.swaps) " · 已换班" else "")
-    if (details) row.entries.filter { it.date == date.toString() }.forEach { Muted(it.line(row.zone, uid)) }
+    if (details) row.entries.filter { it.date == date.toString() }.forEach { Muted(it.line(row.supportedZone(), uid)) }
     if (!mine || row.end.isNotEmpty()) return
     val pending = row.pending
     if (pending?.action == ChoreAction.Swap && pending.date >= today.toString() &&
@@ -153,36 +156,82 @@ private fun ChoreBalances(s: ChoreState): Unit {
         if (visible.isEmpty()) Muted("暂无积分记录")
         visible.drop(page * 10).take(10).forEach { (row, entry) ->
             Text("${row.title} · ${entry.date} · ${row.zone}", Modifier.testTag("chore.entry.${row.id}.${entry.revision}"))
-            Muted(entry.line(row.zone, uid))
+            Muted(entry.line(row.supportedZone(), uid))
         }
         if (page > 0) LifeButton("上一页", "chore.points.prev") { page-- }
         if (visible.size > (page + 1) * 10) LifeButton("下一页", "chore.points.next") { page++ }
     }
 }
 
-/** 共享只发送计划条件，不上传本机历史或补发积分。 */
+/** 只缓存本人输入、已核对版本和计划标识，不能携带对方信息或上次加载的分值。 */
+@Immutable
+internal data class ChoreDraft(val revision: Long, val input: String? = null)
+
+/** 本机计划与共享计划可以有相同 ID，必须分别存放草稿。 */
+@Stable
+internal class ChoreDrafts(private val uid: String) {
+    private val drafts = mutableStateMapOf<Pair<String, Boolean>, ChoreDraft>()
+
+    /** 返回本人已经打开的编辑项。 */
+    operator fun get(row: Chore): ChoreDraft? = drafts[row.id to row.local]
+
+    /** 本人取消、确认后清空。重连不会主动发出任何请求。 */
+    operator fun set(row: Chore, value: ChoreDraft?): Unit {
+        val key = row.id to row.local
+        if (value == null) drafts.remove(key) else drafts[key] = value
+    }
+
+    /** 服务器已收到邀请或调分、计划结束或撤回后，清除对应输入。 */
+    fun reconcile(s: ChoreState): Unit {
+        if (!s.online) return
+        val active = s.rows.filter { it.end.isEmpty() }.map { it.id to it.local }.toSet()
+        val sent = s.rows.mapNotNull { row ->
+            val offer = row.pending ?: return@mapNotNull null
+            if (offer.actor != uid) return@mapNotNull null
+            when (offer.action) {
+                ChoreAction.Invite -> row.id to true
+                ChoreAction.Propose -> row.id to false
+                ChoreAction.Swap, ChoreAction.Accept, ChoreAction.Decline, ChoreAction.Cancel,
+                ChoreAction.Done, ChoreAction.Undo, ChoreAction.Skip, ChoreAction.End -> null
+            }
+        }.toSet()
+        drafts.keys.toList().filter { it !in active || it in sent }.forEach { drafts.remove(it) }
+    }
+}
+
+/** 重连后只显示已核对的服务端现值，旧版本草稿需再次确认。 */
 @Composable
-private fun ChoreRule(row: Chore, enabled: Boolean, send: (ChoreIntent) -> Unit): Unit {
-    var input by remember(row.id) { mutableStateOf(if (row.local) "1" else row.points.toString()) }
+private fun ChoreRule(row: Chore, enabled: Boolean, draft: ChoreDraft, edit: (ChoreDraft) -> Unit,
+    send: (ChoreIntent) -> Unit): Unit {
+    val input = draft.input ?: if (row.local) "1" else row.points.toString()
     val points = input.toIntOrNull()?.takeIf { it in 0..100 }
+    val reviewed = draft.revision == row.revision
+    if (!reviewed) {
+        Muted("计划已更新，当前每次 ${row.points} 分。请核对后再发送你的提议。")
+        LifeButton("已核对最新计划", "chore.review.${row.id}", enabled = enabled) {
+            edit(draft.copy(revision = row.revision))
+        }
+    }
     if (row.local) {
         Muted("邀请后双方可见名称、周期、时区和分值。接受当天你先做，以后轮流。本机计划随之结束，历史仅本机，不补发积分。")
     }
     Muted("双方确认后生效，撤销扣回原分值，补做只计一次。0 分表示不计分。")
-    FluentInput("每次完成得分 · 0 到 100", input, Modifier.testTag("chore.rate.${row.id}")) { input = it }
+    FluentInput("每次完成得分 · 0 到 100", input, Modifier.testTag("chore.rate.${row.id}")) { edit(draft.copy(input = it)) }
     val action = if (row.local) ChoreAction.Invite else ChoreAction.Propose
     LifeButton(if (row.local) "确认同步并邀请" else "发起改分", "chore.confirm.${row.id}",
-        enabled = enabled && points != null && (row.local || row.points != points)) {
+        enabled = enabled && reviewed && points != null && (row.local || row.points != points)) {
         if (points != null) send(ChoreIntent.Change(row, action, points = points))
     }
 }
 
 /** 默认只列今日，当周记录和低频操作按需展开。 */
 @Composable
-internal fun ChorePanel(s: ChoreState, send: (ChoreIntent) -> Unit): Unit {
+internal fun ChorePanel(s: ChoreState, drafts: ChoreDrafts, send: (ChoreIntent) -> Unit): Unit {
     val enabled = LocalMember.current.writable && s.ready && !s.busy
     var adding by remember(s.saved) { mutableStateOf(false) }
-    var archive by remember { mutableStateOf(false) }
+    val hasArchive = s.rows.any { it.end.isNotEmpty() }
+    var archive by remember(hasArchive) { mutableStateOf(false) }
+    LaunchedEffect(s.online, s.rows) { drafts.reconcile(s) }
     Muted(if (s.online) "共享计划已同步 · 积分仅用于互动" else "仅本机 · 联网且服务支持后可邀请轮值，未同步的记录不计分")
     if (s.problem.isNotEmpty()) Muted(s.problem)
     if (!s.online || s.problem.isNotEmpty()) LifeButton("刷新", "chore.retry", enabled = !s.busy) { send(ChoreIntent.Refresh) }
@@ -203,14 +252,17 @@ internal fun ChorePanel(s: ChoreState, send: (ChoreIntent) -> Unit): Unit {
         enabled = enabled) { adding = true }
     if (s.online) ChoreBalances(s)
     val invited = remember(s.rows) { s.rows.filter { !it.local }.map { it.id }.toSet() }
-    if (s.rows.any { it.end.isNotEmpty() }) LifeButton(if (archive) "查看进行中" else "已结束", "chore.archive") { archive = !archive }
+    if (hasArchive) LifeButton(if (archive) "查看进行中" else "已结束", "chore.archive") { archive = !archive }
     s.rows.filter { it.end.isNotEmpty() == archive }.forEach { row ->
         key(row.id, row.local) {
-            val today = row.day(s.now)
+            val today = row.dutyDay(s.now)
             if (row.pending != null) ChoreProposalCard(row, today, enabled, send)
             else Heading(row.title)
-            if (row.start.isNotEmpty()) {
-                ChorePlan(row, s, enabled, today, archive, row.id in invited, send)
+            if (today == null && row.pending == null) {
+                Muted("${row.schedule()} · 设备不支持此时区，更新系统后再操作。原有积分仍可查看。")
+            }
+            if (row.start.isNotEmpty() && today != null) {
+                ChorePlan(row, drafts, enabled, s.online, today, archive, row.id in invited, send)
             }
         }
     }
@@ -218,26 +270,30 @@ internal fun ChorePanel(s: ChoreState, send: (ChoreIntent) -> Unit): Unit {
 
 /** 已生效的计划可以查看历史，未接受的邀请只显示条款。 */
 @Composable
-private fun ChorePlan(row: Chore, s: ChoreState, enabled: Boolean, today: LocalDate, archive: Boolean,
+private fun ChorePlan(row: Chore, drafts: ChoreDrafts, enabled: Boolean, online: Boolean, today: LocalDate, archive: Boolean,
     invited: Boolean, send: (ChoreIntent) -> Unit): Unit {
     val label = if (row.local) "仅本机" else "已同步 · 每次 ${row.points} 分"
     Muted("$label · ${row.schedule()} · ${row.start} 起")
     var week by remember { mutableStateOf(archive) }
-    var rule by remember(s.saved) { mutableStateOf(false) }
+    val draft = drafts[row]
     var ending by remember(row.revision) { mutableStateOf(false) }
     if (week) ChoreWeek(row, today, enabled, send)
     else if (row.due(today)) Duty(row, today, today, enabled, false, send)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         LifeButton(if (week) "收起周记录" else "周记录", "chore.week.${row.id}", subject = row.title) { week = !week }
-        if (!archive && row.pending == null && s.online && (!row.local || !invited)) {
+        if (online && !archive && row.pending == null && (!row.local || !invited)) {
             val text = if (row.local) "邀请轮值" else "积分规则"
-            LifeButton(if (rule) "取消" else text, "chore.invite.${row.id}", enabled = enabled) { rule = !rule }
+            LifeButton(if (draft != null) "取消" else text, "chore.invite.${row.id}", enabled = enabled) {
+                drafts[row] = if (draft == null) ChoreDraft(row.revision) else null
+            }
         }
         if (!archive && row.pending == null && (!row.local || !invited)) {
             LifeButton(if (ending) "取消结束" else "结束计划", "chore.end.${row.id}", enabled = enabled) { ending = !ending }
         }
     }
-    if (rule && row.pending == null && s.online && (!row.local || !invited)) ChoreRule(row, enabled, send)
+    if (online && draft != null && !archive && row.pending == null && (!row.local || !invited)) {
+        ChoreRule(row, enabled, draft, { drafts[row] = it }, send)
+    }
     if (ending) {
         Muted("结束后保留历史和已得积分，不能继续补做或撤销。")
         LifeButton("确认结束", "chore.end.confirm.${row.id}", enabled = enabled) {
@@ -250,6 +306,6 @@ private fun ChorePlan(row: Chore, s: ChoreState, enabled: Boolean, today: LocalD
 @Composable
 private fun ChorePreview(): Unit {
     FluentGlassTheme {
-        Column { ChorePanel(ChoreState(ready = true, rows = listOf(Chore("1", "me", "洗碗", "UTC", 1, "2026-12-18")))) {} }
+        Column { ChorePanel(ChoreState(ready = true, rows = listOf(Chore("1", "me", "洗碗", "UTC", 1, "2026-12-18"))), remember { ChoreDrafts("me") }) {} }
     }
 }

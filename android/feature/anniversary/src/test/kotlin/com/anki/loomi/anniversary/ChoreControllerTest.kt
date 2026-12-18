@@ -114,5 +114,51 @@ class ChoreControllerTest {
         controller.stop()
     }
 
+    /** 老设备缺少单一时区时，保留其他家务和现有积分，未知时区只能拒绝或撤回。 */
+    @Test fun unknownZoneDoesNotBlockOtherPlansOrDecline(): Unit = runTest {
+        val user = Membership("me", Couple("pair", status = "active", partnerId = "other"))
+        val api = mock(Api::class.java)
+        val sync = mock(Sync::class.java)
+        val valid = local.copy(revision = 2, rule = 2, points = 1)
+        val unsupported = valid.copy(id = "old", zone = "Unknown/City",
+            entries = listOf(ChoreEntry(3, valid.start, "me", ChoreAction.Done, 123, 2, 5, 5)))
+        val invite = unsupported.copy(id = "new", owner = "other", revision = 1, start = "", entries = emptyList(),
+            pending = ChoreProposal(ChoreAction.Invite, "other", 3))
+        val decline = ChoreChange("pair", "new", 1, ChoreAction.Decline)
+        `when`(sync.member).thenReturn(MutableStateFlow(user))
+        `when`(sync.editChores(eq(user.key) ?: "", eq("sid") ?: "", edit())).thenReturn(emptyList())
+        `when`(api.events).thenReturn(MutableSharedFlow<Envelope>())
+        `when`(api.cardOnline).thenReturn(MutableStateFlow(true))
+        `when`(api.chores("sid")).thenReturn(ChoreBook("pair", listOf(valid, unsupported, invite)))
+        `when`(api.changeChore(decline, "sid")).thenReturn(ChoreBook("pair", listOf(valid, unsupported)))
+        var state = ChoreState()
+        val controller = ChoreController(api, sync, { state }, { state = state.it() }, {}, { backgroundScope.launch(block = it) })
+        controller.start("sid")
+        runCurrent()
+        assertTrue(state.online)
+        assertEquals(listOf(valid, unsupported, invite), state.rows)
+        controller.dispatch(ChoreIntent.Change(invite, ChoreAction.Accept))
+        runCurrent()
+        verify(api, never()).changeChore(decline.copy(action = ChoreAction.Accept), "sid")
+        controller.dispatch(ChoreIntent.Change(invite, ChoreAction.Decline))
+        runCurrent()
+        assertEquals(listOf(valid, unsupported), state.rows)
+        controller.stop()
+    }
+
+    /** 对方另发换班申请时暂时无法改分，保留本人输入直到确认实际收到本人申请。 */
+    @Test fun unrelatedOfferDoesNotDiscardMyDraft(): Unit {
+        val row = local.copy(revision = 3, points = 1)
+        val mine = ChoreDraft(row.revision, "8")
+        val drafts = ChoreDrafts("me")
+        drafts[row] = mine
+        val swap = row.copy(revision = 4, pending = ChoreProposal(ChoreAction.Swap, "other"))
+        drafts.reconcile(ChoreState(online = true, rows = listOf(swap)))
+        assertEquals(mine, drafts[row])
+        val sent = row.copy(revision = 6, pending = ChoreProposal(ChoreAction.Propose, "me", 8))
+        drafts.reconcile(ChoreState(online = true, rows = listOf(sent)))
+        assertNull(drafts[row])
+    }
+
     private fun edit(): (List<Chore>) -> List<Chore> = any<(List<Chore>) -> List<Chore>>() ?: { it }
 }

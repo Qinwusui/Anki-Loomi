@@ -61,6 +61,8 @@ fun LifeHomeScreen(
     val quick = remember(prefs, decision != null) { prefs?.quick(decision != null).orEmpty() }
     val calendar = state.calendar
     val chores = state.chores
+    // 路由以配对、登录会话和可写状态为键。断网或关闭弹层只保留本人输入。
+    val choreDrafts = remember(member.key) { ChoreDrafts(member.uid) }
     val tasks = state.todos
     val uid = member.uid
     val upcoming = remember(tasks.rows, state.today, uid) {
@@ -150,7 +152,7 @@ fun LifeHomeScreen(
     })
     when (panel) {
         Panel.Chores -> FluentSheet("家务", ::close, Modifier.imePadding().testTag("life.chores")) {
-            ChorePanel(chores) { send(LifeAction.Housework(it)) }
+            ChorePanel(chores, choreDrafts) { send(LifeAction.Housework(it)) }
         }
         Panel.Shopping -> FluentSheet("购物", ::close, Modifier.imePadding().testTag("life.shopping")) {
             if (checkout == null) Muted("当前版本不支持购后记账")
@@ -181,7 +183,7 @@ fun LifeHomeScreen(
                 LifeButton("家务 · ${chores.problem}", "life.chore.issue") { panel = Panel.Chores }
             }
             choreInbox.forEach { row ->
-                ChoreProposalCard(row, row.day(chores.now), chores.online && !chores.busy) { send(LifeAction.Housework(it)) }
+                ChoreProposalCard(row, row.dutyDay(chores.now), chores.online && !chores.busy) { send(LifeAction.Housework(it)) }
             }
             TodoInbox(tasks) { send(LifeAction.Tasks(it)) }
             CalendarInbox(calendar) { send(LifeAction.Calendar(it)) }

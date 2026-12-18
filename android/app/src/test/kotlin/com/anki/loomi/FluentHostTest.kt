@@ -569,6 +569,73 @@ class FluentHostTest {
         }
     }
 
+    /** 一项未知时区不能阻塞个人明细、其他计划和待处理中的拒绝。 */
+    @Test fun choreUnknownZoneKeepsPointsAndAllowsDecline(): Unit {
+        val day = LocalDate.parse("2026-12-28")
+        val now = day.atStartOfDay().toInstant(ZoneOffset.UTC)
+        val valid = Chore("ok", "mine", "整理", "UTC", 1, day.toString(), revision = 2)
+        val old = valid.copy(id = "old", zone = "Unknown/City", revision = 3,
+            entries = listOf(ChoreEntry(3, day.toString(), "mine", ChoreAction.Done, now.epochSecond, 2, 5, 5)))
+        val invite = old.copy(id = "new", owner = "other", revision = 1, start = "", entries = emptyList(),
+            pending = ChoreProposal(ChoreAction.Invite, "other", 3))
+        val state = ChoreState(ready = true, online = true, rows = listOf(old, valid, invite), now = now)
+        var seen: LifeAction? = null
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), chores = state), { seen = it }, {}, {}, {}) }
+        node("life.all").performScrollTo().performClick()
+        node("life.open.Chores").performScrollTo().performClick()
+        node("chore.done.ok.2026-12-28").assertIsEnabled()
+        node("chore.undo.old.2026-12-28").assertDoesNotExist()
+        node("chore.points.true").assertTextContains("5 分", substring = true).performScrollTo().performClick()
+        node("chore.entry.old.3").performScrollTo().assertIsDisplayed()
+        node("sheet.close").performClick()
+        node("life.pending").performScrollTo().performClick()
+        node("chore.accept.new").assertDoesNotExist()
+        node("chore.decline.new").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(LifeAction.Housework(ChoreIntent.Change(invite, ChoreAction.Decline)), seen) }
+    }
+
+    /** 保留本人录入的分值，重连只在用户重新核对后发送当前版本。 */
+    @Test fun choreRateSurvivesDisconnectAndRequiresNewReview(): Unit {
+        val local = Chore("local", "mine", "整理", "UTC", 1, "2026-12-28")
+        val shared = local.copy(id = "shared", revision = 2, points = 2)
+        val newer = shared.copy(revision = 4, points = 5)
+        var state by mutableStateOf(ChoreState(ready = true, online = true, rows = listOf(local, shared)))
+        var seen: LifeAction? = null
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), chores = state), { seen = it }, {}, {}, {}) }
+        node("life.all").performScrollTo().performClick()
+        node("life.open.Chores").performScrollTo().performClick()
+        node("chore.invite.local").performScrollTo().performClick()
+        node("chore.rate.local").performScrollTo().performTextReplacement("7")
+        node("chore.invite.shared").performScrollTo().performClick()
+        node("chore.rate.shared").performScrollTo().performTextReplacement("8")
+        node("chore.confirm.shared").performScrollTo().performClick()
+        ui.runOnIdle { state = state.copy(online = false, rows = listOf(local), problem = "请刷新") }
+        node("chore.rate.shared").assertDoesNotExist()
+        node("chore.rate.local").assertDoesNotExist()
+        ui.runOnIdle { state = state.copy(online = true, rows = listOf(local, newer), problem = "") }
+        node("chore.rate.local").assertTextContains("7")
+        node("chore.rate.shared").assertTextContains("8")
+        node("chore.confirm.shared").assertIsNotEnabled()
+        node("chore.review.shared").performScrollTo().performClick()
+        node("chore.confirm.shared").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(LifeAction.Housework(ChoreIntent.Change(newer, ChoreAction.Propose, points = 8)), seen) }
+    }
+
+    /** 只有共享归档时，断线后自动切回仍可用的进行中计划。 */
+    @Test fun choreArchiveFallsBackToActiveLocalWhenOffline(): Unit {
+        val local = Chore("local", "mine", "整理", "UTC", 1, "2026-12-28")
+        val ended = local.copy(id = "ended", revision = 3, end = "2026-12-30")
+        var state by mutableStateOf(ChoreState(ready = true, online = true, rows = listOf(local, ended)))
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), chores = state), {}, {}, {}, {}) }
+        node("life.all").performScrollTo().performClick()
+        node("life.open.Chores").performScrollTo().performClick()
+        node("chore.archive").performScrollTo().performClick()
+        node("chore.week.ended").assertExists()
+        ui.runOnIdle { state = state.copy(online = false, rows = listOf(local)) }
+        node("chore.archive").assertDoesNotExist()
+        node("chore.week.local").performScrollTo().assertIsDisplayed()
+    }
+
     /** 大字下可见的邀请从待处理直接返回原生「一起决定」流程。 */
     @Test fun lifePendingDecisionRemainsReachableWithLargeText(): Unit {
         var opened = 0

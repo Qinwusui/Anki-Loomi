@@ -4,11 +4,22 @@ import androidx.compose.runtime.Immutable
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.Sync
+import java.time.DateTimeException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.distinctUntilChanged
+
+/** 单个计划的时区库不兼容时仍可查看原始日期、积分及拒绝邀请。 */
+internal fun Chore.supportedZone(): ZoneId? = try {
+    ZoneId.of(zone)
+} catch (_: DateTimeException) {
+    null
+}
+
+/** 只用计划时区判断值班与换班过期，不能以本机时区代替。 */
+internal fun Chore.dutyDay(now: Instant): LocalDate? = supportedZone()?.let { now.atZone(it).toLocalDate() }
 
 /** 交互携带所见版本，刷新后禁止旧确认自动作用于新规则。 */
 sealed interface ChoreIntent {
@@ -123,9 +134,8 @@ internal class ChoreController(
         }
         currentCoroutineContext().ensureActive()
         require(active() && connected && book.couple == member.pair.id && book.items.none { it.local })
-        // 系统时区库可能旧于服务端，未知时区不能进入日期换算或授权页面。
+        // 时区按计划单独检查，保留旧设备无法换算的记录和积分。
         for (item in book.items) {
-            ZoneId.of(item.zone)
             require(item.interval == 1 || item.interval == 7)
             if (item.start.isNotEmpty()) LocalDate.parse(item.start)
             if (item.end.isNotEmpty()) LocalDate.parse(item.end)
@@ -185,6 +195,8 @@ internal class ChoreController(
         if (!current.ready && intent != ChoreIntent.Refresh) return
         val change = intent as? ChoreIntent.Change
         if (change != null && change.row !in current.rows) return
+        if (change != null && change.action != ChoreAction.Decline && change.action != ChoreAction.Cancel &&
+            change.row.supportedZone() == null) return
         val invite = change?.action == ChoreAction.Invite
         val shared = change != null && (!change.row.local || invite)
         if (shared && (!current.online || !connected)) return

@@ -70,6 +70,16 @@ internal fun reviewBills(
         }
         return exact?.copy(exact = true) ?: precise ?: possible
     }
+    // 中断或原单失效时，补差可能仍在账本。先按文件原金额建索引，防止普通导入重复全额记账。
+    val live = if (journal.any { it.repair != null }) history.associateBy { it.id } else emptyMap()
+    for (line in journal) {
+        val incomplete = line.reconciled && (line.pending || line.stage == Stage.Uncertain)
+        if (!incomplete && !line.staleRepair(live)) continue
+        val source = line.repair?.source ?: line.bill
+        val pending = BillMatch(false, "对账待核对", source.merchant, source.time, source.amount,
+            source.direction, source.category, line.account)
+        index(pending, source.seconds, source.digest, source.eventDigest)
+    }
     // 已确认的补差应匹配原文件金额，不能把补差流水本身当成采购或退款。
     val repaired = previous.values.mapNotNull { it.repair }.associateBy { it.original.id }
     for (tx in adjustedLedger(history, journal)) {
@@ -79,14 +89,6 @@ internal fun reviewBills(
         val entry = BillMatch(false, old?.source ?: "账本", tx.note, time, tx.amountCents,
             if (tx.txType == "income") "收入" else "支出", tx.category, tx.accountId, tx.id)
         index(entry, tx.occurredAt, old?.digest.orEmpty(), old?.eventDigest.orEmpty())
-    }
-    // 处理中断的对账可能已经入账，普通导入也必须默认跳过，先到原批次核对。
-    for (line in journal) {
-        if (!line.reconciled || !(line.pending || line.stage == Stage.Uncertain)) continue
-        val source = line.repair?.source ?: line.bill
-        val pending = BillMatch(false, "对账待核对", source.merchant, source.time, source.amount,
-            source.direction, source.category, line.account)
-        index(pending, source.seconds, source.digest, source.eventDigest)
     }
     val result = mutableListOf<BillReview>()
     for ((i, bill) in rows.withIndex()) {

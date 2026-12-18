@@ -67,6 +67,47 @@ class ReconcileTest {
         assertEquals(Finding.Difference, state.copy(journal = listOf(saved.removed())).compare(listOf(bill), zone).single().finding)
     }
 
+    @Test fun differentKnownOrderNeverOffsetsTheFirstEvenWithSameAmount(): Unit {
+        val first = bill.copy(digest = "A", amount = 1000)
+        val journal = listOf(BillLine("a", 1, 0, first, "m", Stage.Saved, tx))
+        val imported = state.copy(journal = journal)
+        for (amount in listOf(800L, 1000L)) {
+            val second = bill.copy(digest = "B", amount = amount, seconds = seconds + 30)
+            val row = imported.compare(listOf(second), zone).single()
+            assertEquals(Finding.Missing, row.finding)
+            assertNull(row.original)
+            assertEquals(amount, row.posting!!.amount)
+            assertEquals("支出", row.posting.direction)
+            val both = imported.compare(listOf(second, first), zone)
+            assertEquals(Finding.Matched, both.last().finding)
+            assertEquals(Finding.Missing, both.first().finding)
+        }
+    }
+
+    @Test fun twoRowsCannotClaimOneManualEntry(): Unit {
+        val first = bill.copy(digest = "A", amount = 1000)
+        val second = first.copy(digest = "B", seconds = seconds + 30)
+        val ambiguous = state.compare(listOf(second, first), zone)
+        assertTrue(ambiguous.all { it.finding == Finding.Unmatched && it.posting == null })
+        val imported = state.copy(journal = listOf(BillLine("a", 1, 0, first, "m", Stage.Saved, tx)))
+        val mixed = imported.compare(listOf(second.copy(digest = ""), first), zone)
+        assertEquals(Finding.Unmatched, mixed.first().finding)
+        assertEquals(Finding.Matched, mixed.last().finding)
+    }
+
+    @Test fun exactClaimTakesPriorityAndUnclaimedOriginalRemainsAvailable(): Unit {
+        val first = bill.copy(digest = "A", amount = 1000)
+        val second = bill.copy(digest = "B", seconds = seconds + 30)
+        val other = tx.copy(id = "u", amountCents = 900, occurredAt = second.seconds)
+        val imported = state.copy(history = listOf(tx, other),
+            journal = listOf(BillLine("a", 1, 0, first, "m", Stage.Saved, tx)))
+        val rows = imported.compare(listOf(second, first), zone)
+        assertEquals(Finding.Matched, rows.last().finding)
+        assertEquals(Finding.Difference, rows.first().finding)
+        assertEquals("u", rows.first().original?.id)
+        assertEquals(100L, rows.first().posting?.amount)
+    }
+
     @Test fun signedDeltaRespectsOriginalDirectionAndDoesNotAlterPrincipal(): Unit {
         val higher = state.compare(listOf(bill.copy(amount = 1400)), zone).single()
         assertEquals(400L, higher.posting!!.amount)
@@ -94,6 +135,9 @@ class ReconcileTest {
         assertEquals(Stage.Removed, linked.afterOnlineRefresh(setOf(tx.id)).stage)
         val deleted = resolved.copy(history = listOf(posted), journal = listOf(orphan))
         assertNull(deleted.compare(listOf(item.bill), zone).single().posting)
+        assertFalse(deleted.previewFiles(listOf(item.bill), zone).selectNormal().single().bill.selected)
+        val changed = resolved.copy(history = listOf(tx, posted.copy(amountCents = 300)))
+        assertFalse(changed.previewFiles(listOf(item.bill), zone).selectNormal().single().bill.selected)
     }
 
     @Test fun repeatedOrderAfterOriginalMutationCannotReapplyOrClaimMatched(): Unit {

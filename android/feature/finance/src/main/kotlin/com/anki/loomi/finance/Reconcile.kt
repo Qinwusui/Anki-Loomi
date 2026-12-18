@@ -26,6 +26,14 @@ internal fun categoryTotals(rows: List<Transaction>, returned: Map<String, Long>
 @Immutable @Serializable
 internal data class BillRepair(val original: Transaction, val source: Bill)
 
+/** 完整原单和补差回执须同时存在且未改变。失效时两个入口都只提示核对。 */
+internal fun BillLine.staleRepair(live: Map<String, Transaction>): Boolean {
+    val change = repair ?: return false
+    if (stage != Stage.Saved) return false
+    val offset = transaction ?: return true
+    return live[change.original.id] != change.original || live[offset.id] != offset
+}
+
 /** 只有两端快照都仍有效才调整原单。撤销补差时自动恢复原额，现金流水始终保留两笔。 */
 internal fun adjustedLedger(history: List<Transaction>, journal: List<BillLine>): List<Transaction> {
     val repairs = journal.filter { it.repair != null && it.stage == Stage.Saved }
@@ -78,12 +86,19 @@ internal fun BillState.compare(bills: List<Bill>, zone: ZoneId): List<Comparison
     val byId = rows.associateBy { it.id }
     val byDay = rows.groupBy { bucket(it.note, it.occurredAt, it.txType) }
     val saved = active.filter { it.stage == Stage.Saved }
-    val orders = saved.filter { it.bill.digest.isNotBlank() }.associateBy { it.bill.digest }
-    val raw = live.associateBy { it.id }
-    val orphaned = saved.filter { line ->
-        val repair = line.repair ?: return@filter false
-        line.account == account && (raw[repair.original.id] != repair.original || raw[line.transaction?.id] != line.transaction)
+    // 先按订单把原单留给对应行，再匹配剩余候选。一个订单指向多笔或多行争用同笔时不猜测。
+    val orders = mutableMapOf<String, MutableSet<String>>()
+    val known = mutableMapOf<Pair<String, String>, MutableSet<String>>()
+    for (line in saved) {
+        val source = line.repair?.source ?: line.bill
+        val id = line.repair?.original?.id ?: line.transaction?.id ?: continue
+        if (source.digest.isBlank()) continue
+        orders.getOrPut(source.digest) { mutableSetOf() } += id
+        known.getOrPut(id to source.source) { mutableSetOf() } += source.digest
     }
+    val claims = bills.flatMap { orders[it.digest].orEmpty() }.groupingBy { it }.eachCount()
+    val raw = live.associateBy { it.id }
+    val orphaned = saved.filter { it.account == account && it.staleRepair(raw) }
     val blockedKeys = orphaned.mapTo(mutableSetOf()) { key(requireNotNull(it.repair).source) }
     val blockedOrders = orphaned.mapTo(mutableSetOf()) { it.bill.digest }
     val repaired = saved.mapNotNullTo(mutableSetOf()) { it.repair?.original?.id }
@@ -91,13 +106,17 @@ internal fun BillState.compare(bills: List<Bill>, zone: ZoneId): List<Comparison
     val pendingOrders = pending.mapTo(mutableSetOf()) { it.digest }
     val pendingKeys = pending.mapTo(mutableSetOf(), ::key)
     val fileOrders = bills.groupingBy { it.digest }.eachCount()
-    val fileKeys = bills.groupingBy(::key).eachCount()
+    val fileKeys = bills.filterNot { it.digest in orders }.groupingBy(::key).eachCount()
     return bills.map { bill ->
         val k = key(bill)
         val order = orders[bill.digest]
-        val exact = byId[order?.repair?.original?.id ?: order?.transaction?.id]
-        val sameDay = byDay[k].orEmpty()
-        val tx = exact ?: sameDay.singleOrNull()
+        val exact = byId[order?.singleOrNull()]
+        // 同来源且有不同订单号，哪怕金额相同、时间只差一秒也不是这笔交易。
+        val candidates = if (order != null || fileKeys[k] != 1) emptyList() else byDay[k].orEmpty().filter {
+            bill.digest.isBlank() || (it.id to bill.source) !in known
+        }
+        val available = candidates.filterNot { it.id in claims }
+        val tx = exact ?: available.singleOrNull()
         fun blocked(reason: String): Comparison = Comparison(bill, target, Finding.Unmatched, reason, tx)
         val result = when {
             target == null -> blocked("请选择可编辑的人民币账户")
@@ -107,12 +126,15 @@ internal fun BillState.compare(bills: List<Bill>, zone: ZoneId): List<Comparison
                 blocked("导入批次尚待核对，请先处理回执")
             k in blockedKeys || (bill.digest.isNotBlank() && bill.digest in blockedOrders) ->
                 blocked("原单或补差已变化，请在导入记录核对本批次")
+            order != null && order.size != 1 -> blocked("同一订单有多笔流水，请逐笔核对")
             order != null && (exact == null || exact.txType != bill.kind) -> blocked("原订单账户或方向不一致")
+            exact != null && claims[exact.id] != 1 -> blocked("多条记录指向同一原单，请核对来源")
+            exact == null && (fileKeys[k] != 1 || available.size > 1 || (available.isEmpty() && candidates.isNotEmpty())) ->
+                blocked("原单不唯一或已被其他记录占用，请逐笔核对")
             tx != null && tx.amountCents == bill.amount && (exact != null || ':' !in bill.time ||
                 tx.occurredAt in bill.seconds - 60..bill.seconds + 60) ->
                 Comparison(bill, target, Finding.Matched, "金额一致", tx)
-            bill.merchant.isBlank() || fileKeys[k] != 1 || sameDay.size > 1 && exact == null ->
-                blocked("商户缺失或有多笔相近交易，请逐笔核对")
+            bill.merchant.isBlank() -> blocked("商户缺失，请逐笔核对")
             bill.special && !(bill.kind == "income" && ("退款" in bill.status || "退款" in bill.category)) ->
                 blocked("特殊交易请在导入中核对")
             tx == null -> Comparison(bill, target, Finding.Missing, "未找到同日同商户流水", posting = bill)
@@ -138,5 +160,9 @@ internal fun BillState.compare(bills: List<Bill>, zone: ZoneId): List<Comparison
 }
 
 /** 确认前重新读取完整流水，余额、权限、原单或同订单批次变化都要重新确认。 */
-internal fun BillState.stillCurrent(item: Comparison, zone: ZoneId): Boolean =
-    item.posting != null && compare(listOf(item.bill), zone).single() == item
+internal fun BillState.stillCurrent(item: Comparison, zone: ZoneId): Boolean {
+    if (item.posting == null) return false
+    // 同一批中的其他行也可能占用原单，在线复核必须带齐本批上下文。
+    val source = if (comparisons.isEmpty()) listOf(item.bill) else comparisons.map { it.bill }
+    return compare(source, zone).count { it == item } == 1
+}

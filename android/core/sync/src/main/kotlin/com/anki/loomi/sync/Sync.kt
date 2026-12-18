@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.encodeToString
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import java.util.concurrent.TimeUnit
@@ -326,8 +327,32 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         require(active.acceptsFinance(key) && accounts.all { it.coupleId == active.pair.id } &&
             rows.all { it.coupleId == active.pair.id })
         val dao = archive()
-        dao.saveAccounts(key, accounts)
-        dao.saveTransactions(key, rows)
+        // 同一事务清掉已删除支出的本机地点，热力图未打开时也不留下引用。
+        val snapshots = mutableListOf(Snapshot(key, "accounts", codec.encodeToString(accounts)),
+            Snapshot(key, "transactions", codec.encodeToString(rows)))
+        val places = dao.read(key, "places")
+        if (places != null) {
+            val local = codec.decodeFromString<Map<String, PlaceDraft>>(places)
+            val live = rows.filter { it.operatorId == active.uid && it.txType == "expense" }.mapTo(hashSetOf()) { it.id }
+            val updated = local.filterKeys { it in live }
+            if (updated.size != local.size) snapshots += Snapshot(key, "places", codec.encodeToString(updated))
+        }
+        dao.saveBillImports(snapshots)
+    }
+
+    /** 旧服务下只保存本人已有支出的地点，与完整账本刷新和解绑定互斥。 */
+    suspend fun savePlace(key: String, id: String, value: PlaceDraft?): Unit = gate.withLock {
+        val active = current.value
+        require(active.writable && active.acceptsFinance(key))
+        val dao = archive()
+        if (value != null) require(dao.transactions(key).orEmpty().any {
+            it.id == id && it.operatorId == active.uid && it.coupleId == active.pair.id && it.txType == "expense"
+        })
+        val local = dao.read(key, "places")?.let { codec.decodeFromString<Map<String, PlaceDraft>>(it) }.orEmpty()
+        val updated = if (value == null) local - id else local + (id to value)
+        val payload = codec.encodeToString(updated)
+        require(payload.toByteArray().size <= 1_500_000)
+        dao.put(Snapshot(key, "places", payload))
     }
 
     /** 与配对刷新串行，避免旧任务在清理之后复写已解除的配对。 */

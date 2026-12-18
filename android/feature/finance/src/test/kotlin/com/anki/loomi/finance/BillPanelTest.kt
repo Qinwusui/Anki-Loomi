@@ -129,6 +129,7 @@ class BillPanelTest {
                 dao.put(Snapshot(row.owner, "recurring", "draft"))
                 dao.put(Snapshot(row.owner, "assets", "holding"))
                 dao.put(Snapshot(row.owner, "jars", "jar"))
+                dao.put(Snapshot(row.owner, "places", "spot"))
                 dao.saveAccounts(row.owner, emptyList())
                 dao.saveTransactions(row.owner, emptyList())
             }
@@ -141,6 +142,9 @@ class BillPanelTest {
             assertNull(dao.read("me/one", "recurring"))
             assertNull(dao.read("me/one", "assets"))
             assertNull(dao.read("me/one", "jars"))
+            assertNull(dao.read("me/one", "places"))
+            assertEquals("spot", dao.read("me/two", "places"))
+            assertEquals("spot", dao.read("you/one", "places"))
             assertEquals("holding", dao.read("me/two", "assets"))
             assertEquals("jar", dao.read("me/two", "jars"))
             assertEquals("holding", dao.read("you/one", "assets"))

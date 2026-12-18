@@ -11,6 +11,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlinx.coroutines.currentCoroutineContext
@@ -153,5 +154,18 @@ internal class LocationPowerPolicy {
         } else {
             if (saving) 90_000L else 60_000L
         }
+    }
+}
+
+/** 仅供已在前台逐次确认的调用方使用。只取大致位置，原始坐标不跨模块。 */
+class ForegroundPlace(context: Context) {
+    private val sampler = LocationSampler(context.applicationContext)
+    /** 每次调用都核对当前系统授权。 */
+    fun permitted(): Boolean = sampler.hasPermission(false)
+
+    /** 只返回约公里尺度的网格标签，避免保存精确定位。 */
+    suspend fun sample(): String? {
+        val fix = sampler.sample(precise = false, manual = true, live = false) ?: return null
+        return String.format(Locale.ROOT, "约 %.2f, %.2f", fix.latitude, fix.longitude)
     }
 }

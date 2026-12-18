@@ -12,6 +12,25 @@ import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 读取不带地点，禁止跨会话提交。 */
+    @Test fun placeRequiresSameLogin(): Unit = runTest {
+        val patch = PlaceChange("pair", "tx", 0, "家")
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/finance/places", request.url.encodedPath)
+            if (request.method == HttpMethod.Post)
+                assertEquals(patch, codec.decodeFromString<PlaceChange>(request.body.toByteArray().decodeToString()))
+            else assertTrue(request.body.toByteArray().isEmpty())
+            respondOk("""{"couple":"pair","items":[]}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try { api.places("old", patch); fail("跨会话提交") }
+            catch (e: RequestFailure) { assertEquals(401, e.status) }
+            assertTrue(api.places("s").items.isEmpty())
+            assertEquals("pair", api.places("s", patch).couple)
+        }
+    }
+
     /** 读取不能携带本机内容，提交只使用打开时的登录会话。 */
     @Test fun jarRequestsRequireSameSession(): Unit = runTest {
         val patch = JarPatch("pair", 0, listOf(JarItem("id", "me", JarKind.Open, name = "计划", amount = 1, currency = "CNY")))

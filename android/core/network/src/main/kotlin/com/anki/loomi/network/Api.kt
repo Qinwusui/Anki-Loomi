@@ -306,7 +306,11 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun assets(session: String, change: AssetChange? = null): AssetBooks =
         call("finance/assets", change?.let { codec.encodeToString(it) }, expectedSessionId = session)
 
-    /** 存钱罐的读取与提交绑定面板打开时的登录。 */
+    /** 地点的读取与提交绑定面板打开时的登录。 */
+    suspend fun places(session: String, change: PlaceChange? = null): PlaceBook =
+        call("finance/places", change?.let { codec.encodeToString(it) }, expectedSessionId = session)
+
+    /** 读取或确认本次存钱罐变更。 */
     suspend fun jars(session: String, patch: JarPatch? = null): JarBook =
         call("finance/jars", patch?.let { codec.encodeToString(it) }, expectedSessionId = session)
 

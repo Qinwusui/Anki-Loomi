@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import com.anki.loomi.designsystem.FluentGlassTheme
 import com.anki.loomi.designsystem.LocalMember
 import com.anki.loomi.model.Membership
+import java.time.ZoneOffset
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.junit.Assert.*
@@ -107,5 +108,25 @@ class CyclePanelTest {
             RuntimeEnvironment.getApplication().sendBroadcast(PlatformIntent(PlatformIntent.ACTION_TIMEZONE_CHANGED))
         }
         ui.runOnIdle { assertEquals(1, rechecks) }
+    }
+
+    @Test fun rollbackBetweenPreviewAndSubmitLeavesPanelUsableUntilDueAgain(): Unit {
+        store.clock = store.clock.withZone(ZoneOffset.ofHours(8))
+        open()
+        click("cycle.save")
+        val rule = ui.runOnIdle { model.state.value.rules.single() }
+        val tag = "cycle.confirm." + rule.id + ".0"
+        store.clock = store.clock.withZone(ZoneOffset.UTC)
+        click(tag)
+        ui.runOnIdle {
+            assertTrue(store.submitted.isEmpty())
+            assertTrue(model.state.value.ready)
+        }
+        ui.onNodeWithTag(tag).assertIsNotEnabled()
+        ui.onNodeWithTag("cycle.preview." + rule.id + ".0").assertTextContains("2024-02-01", substring = true)
+        store.clock = store.clock.withZone(ZoneOffset.ofHours(8))
+        ui.runOnIdle { model.accept(CycleAction.Recheck) }
+        click(tag)
+        ui.runOnIdle { assertEquals(1, store.submitted.size) }
     }
 }

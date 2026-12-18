@@ -22,7 +22,7 @@ internal data class CycleItem(val id: String, val draft: CycleDraft)
 internal data class CycleState(
     val key: String = "", val rules: List<CycleRule> = emptyList(), val accounts: List<Account> = emptyList(),
     val form: CycleForm? = null, val editing: CycleItem? = null, val error: String = "",
-    val busy: Boolean = false, val ready: Boolean = false,
+    val busy: Boolean = false, val ready: Boolean = false, val today: LocalDate = LocalDate.MIN,
 ) {
     val count: Int get() = rules.sumOf { it.pending.size }
     fun target(value: CycleValues): Account? =
@@ -115,11 +115,14 @@ internal class CycleModel(private val repository: CycleRepository, private val w
                         initial && accounts.isNotEmpty() -> blankForm()
                         else -> form
                     }
-                    copy(rules = rules, form = next, editing = if (next == null) null else editing,
+                    copy(rules = rules, today = repository.today(), form = next, editing = if (next == null) null else editing,
                         error = if (action == CycleAction.Recheck && ready) error else "", ready = true, busy = false)
                 }
                 if (action is CycleAction.Confirm && rules.find { it.id == action.item.id }?.pending
                         ?.none { it.number == action.item.draft.number } == true) emit("已同步，请在账本查看")
+            } catch (early: CycleNotDue) {
+                // 点击时刚好切换时区，草稿未发送，保持页面可继续操作。
+                reduce { copy(today = early.today, busy = false, error = "") }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {

@@ -7,6 +7,8 @@ import com.anki.loomi.model.Membership
 import com.anki.loomi.model.RequestFailure
 import com.anki.loomi.model.Transaction
 import com.anki.loomi.model.TransactionInput
+import com.anki.loomi.model.codec
+import kotlinx.serialization.encodeToString
 import java.io.IOException
 import java.time.Clock
 import java.time.Instant
@@ -14,6 +16,7 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
@@ -29,6 +32,7 @@ internal class CycleFixture : CycleStore {
     var clock: Clock = Clock.fixed(Instant.parse("2024-01-31T23:00:00Z"), ZoneOffset.UTC)
     var row: Snapshot? = null
     var failWrite = false
+    var afterWrite: (() -> Unit)? = null
     var afterRead: (() -> Unit)? = null
     var blocked: CompletableDeferred<Unit>? = null
     val started = CompletableDeferred<Unit>()
@@ -46,6 +50,7 @@ internal class CycleFixture : CycleStore {
     override suspend fun write(row: Snapshot): Unit {
         if (failWrite) throw IOException()
         this.row = row
+        afterWrite?.invoke()
     }
     override suspend fun post(owner: CycleOwner, input: TransactionInput): Transaction {
         submitted += input
@@ -195,5 +200,63 @@ class RecurringTest {
         assertTrue(repository.remove(key, rule.id).isEmpty())
         assertTrue(store.repository().load(key).isEmpty())
         assertEquals(1, store.submitted.size)
+    }
+
+    @Test fun fullArchiveCanBeReadPausedAndPrunedBeforeGeneratingMore(): Unit = runTest {
+        val count = 88800
+        val old = rule.copy(anchor = "1971-01-01", frequency = Frequency.Day, next = count,
+            pending = List(count) { CycleDraft(it) })
+        val payload = codec.encodeToString(listOf(old))
+        assertTrue(payload.toByteArray().size in 1_490_000..1_500_000)
+        store.row = Snapshot(key, "recurring", payload)
+        store.clock = Clock.fixed(old.date(count + 1000).atStartOfDay(ZoneOffset.UTC).toInstant(), ZoneOffset.UTC)
+        assertEquals(count, repository.load(key).single().pending.size)
+        assertTrue(repository.pause(key, rule.id, true).single().paused)
+        val pruned = repository.skip(key, rule.id, CycleDraft(0)).single()
+        assertEquals(1, pruned.pending.first().number)
+        val confirmed = repository.confirm(key, rule.id, CycleDraft(1), store.account).single()
+        assertEquals(2, confirmed.pending.first().number)
+        assertEquals(1, store.submitted.size)
+    }
+
+    @Test fun backfillBatchesKeepDebtAcrossPauseRestartAndResume(): Unit = runTest {
+        val daily = rule.copy(frequency = Frequency.Day)
+        store.clock = Clock.fixed(daily.date(1999).atStartOfDay(ZoneOffset.UTC).toInstant(), ZoneOffset.UTC)
+        val firstPage = repository.add(key, daily, store.account).single()
+        assertTrue(firstPage.pending.size in 1..1000)
+        repository.pause(key, daily.id, true)
+        store.clock = Clock.fixed(daily.date(2005).atStartOfDay(ZoneOffset.UTC).toInstant(), ZoneOffset.UTC)
+        val restored = store.repository()
+        restored.pause(key, daily.id, false)
+        repeat(10) { restored.check() }
+        assertEquals((0..1999).toList() + 2005, restored.load(key).single().pending.map { it.number })
+    }
+
+    @Test fun coldWorkerWaitsForMatchingWritablePairNotJustLoggedInUid(): Unit = runTest {
+        val members = MutableStateFlow(Membership("me"))
+        val waiting = async { awaitCyclePair(members, "me") }
+        yield()
+        assertFalse(waiting.isCompleted)
+        members.value = store.member.copy(uid = "someone")
+        yield()
+        assertFalse(waiting.isCompleted)
+        members.value = Membership("me", Couple("pair", status = "cooling_off"))
+        yield()
+        assertFalse(waiting.isCompleted)
+        members.value = store.member
+        assertEquals(key, waiting.await())
+        members.value = Membership("me")
+        assertNull(awaitCyclePair(members, "me"))
+    }
+
+    @Test fun timezoneRollbackDuringReservationRestoresUnsentDraft(): Unit = runTest {
+        store.clock = store.clock.withZone(ZoneOffset.ofHours(8))
+        val tomorrow = rule.copy(anchor = "2024-02-01")
+        val draft = repository.add(key, tomorrow, store.account).single().pending.single()
+        store.afterWrite = { store.clock = store.clock.withZone(ZoneOffset.UTC) }
+        val result = runCatching { repository.confirm(key, rule.id, draft, store.account) }
+        assertTrue(store.submitted.isEmpty())
+        assertTrue(result.exceptionOrNull() is CycleNotDue)
+        assertEquals(draft, store.repository().load(key).single().pending.single())
     }
 }

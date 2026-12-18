@@ -70,7 +70,7 @@ internal fun CycleSheet(s: CycleState, close: () -> Unit, send: (CycleAction) ->
                     LazyColumn(Modifier.weight(1f).testTag("cycle.list"),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         for (rule in s.rules) {
-                            item(key = rule.id) { RuleSummary(rule, s.busy, send) }
+                            item(key = rule.id) { RuleSummary(rule, s, send) }
                             items(rule.pending, key = { "${rule.id}.${it.number}" }) { draft ->
                                 CyclePreview(s, rule, draft, send)
                             }
@@ -131,16 +131,23 @@ private fun ColumnScope.CycleEditor(s: CycleState, form: CycleForm, send: (Cycle
 
 /** 暂停保留已有草稿。消除待办后才允许删除规则。 */
 @Composable
-private fun RuleSummary(rule: CycleRule, busy: Boolean, send: (CycleAction) -> Unit): Unit {
+private fun RuleSummary(rule: CycleRule, s: CycleState, send: (CycleAction) -> Unit): Unit {
+    val busy = s.busy
+    val deferred = rule.deferred.isNotEmpty() || (!rule.paused && rule.date(rule.next) <= s.today)
     val template = rule.template
     var deleting by remember(rule.id) { mutableStateOf(false) }
     Heading("${template.name} · ${rule.frequency.label} · ${template.direction} ${template.currency} ${money(template.amount)}")
-    Muted(if (rule.paused) "已暂停 · 恢复时从当天起算" else "下期 ${rule.date(rule.next)}")
+    Muted(when {
+        rule.paused && deferred -> "已暂停 · 恢复后继续补算暂停前的账单"
+        rule.paused -> "已暂停 · 恢复时从当天起算"
+        deferred -> "尚有到期账单，处理已有草稿后继续补算"
+        else -> "下期 ${rule.date(rule.next)}"
+    })
     Actions {
         Action(if (rule.paused) "恢复" else "暂停", "cycle.pause.${rule.id}", !busy) {
             send(CycleAction.Pause(rule.id, !rule.paused))
         }
-        if (rule.pending.isEmpty()) {
+        if (rule.pending.isEmpty() && !deferred) {
             Action(if (deleting) "确认删除规则" else "删除规则", "cycle.remove.${rule.id}", !busy) {
                 if (deleting) send(CycleAction.Remove(rule.id)) else deleting = true
             }
@@ -171,9 +178,11 @@ private fun CyclePreview(s: CycleState, rule: CycleRule, draft: CycleDraft, send
             Action("确认未入账，恢复", "cycle.reopen.$suffix", !s.busy) { send(CycleAction.Reopen(item)) }
         }
     } else {
+        val due = rule.date(draft.number)
+        if (due > s.today) Muted("当地日期尚未到期，$due 起可确认入账", Modifier.testTag("cycle.early.$suffix"))
         if (draft.stage == Stage.Failed) Muted("入账失败，核对账户和金额后可重试。")
         Actions {
-            Action("确认入账", "cycle.confirm.$suffix", !s.busy && target != null) { send(CycleAction.Confirm(item)) }
+            Action("确认入账", "cycle.confirm.$suffix", !s.busy && target != null && due <= s.today) { send(CycleAction.Confirm(item)) }
             Action("只改本次", "cycle.edit.$suffix", !s.busy) { send(CycleAction.Edit(item)) }
             Action("跳过", "cycle.skip.$suffix", !s.busy) { send(CycleAction.Skip(item)) }
         }

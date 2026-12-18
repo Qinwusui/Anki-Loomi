@@ -22,6 +22,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.encodeToString
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
+import java.io.File
 import java.util.concurrent.TimeUnit
 import java.time.Instant
 import java.time.LocalDate
@@ -30,7 +31,7 @@ import java.time.ZoneId
 /** 新消息与已读、撤回事件共用一个有序流，避免先撤销再补发通知。 */
 sealed interface ChatNotice {
     data class Incoming(val message: Message) : ChatNotice
-    data class Recall(val pair: String, val id: String) : ChatNotice
+    data class Recall(val pair: String, val id: String, val media: Set<String> = emptySet()) : ChatNotice
     data class Read(val pair: String, val through: Long) : ChatNotice
 }
 
@@ -121,7 +122,10 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                     val cache = archive()
                     val session = ReadingSession(m, sid, api, dao, cache, ReadingSession.restore(m, dao, cache))
                     reader = session
-                    session.run(reconcileIncoming = { reconcileUnread(m, dao, session.batch.current.accepted) }) { state ->
+                    session.run(reconcileIncoming = {
+                        safely { reconcileRecalls(m, sid) }
+                        reconcileUnread(m, dao, session.batch.current.accepted)
+                    }) { state ->
                         val old = progress.value
                         progress.value = state
                         if (state.through > old.through) notices.emit(ChatNotice.Read(m.pair.id, state.through))
@@ -151,6 +155,9 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             if (keep != null && lastArchiveScope != (next.uid to keep)) safely {
                 archive().clearOldFinance(next.uid, keep)
                 archive().clearOldLife(next.uid, keep)
+                // 固定锁顺序：配对锁在前，收件锁在后。与迟到的历史页和发送回执互斥。
+                receiveLock.withLock { timeline().clearOldChat(next.uid, keep) }
+                withContext(io) { context.clearArchivedChat(next.uid, keep) }
                 lastArchiveScope = next.uid to keep
             }
         }
@@ -213,10 +220,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                                 }
                                 "chat.recall" -> {
                                     val ack = codec.decodeFromJsonElement<Accepted>(event.data)
-                                    if (ack.id.isNotBlank()) receiveLock.withLock {
-                                        notices.emit(ChatNotice.Recall(identity.pair.id, ack.id))
-                                        dao.markRecalled(identity.key, ack.id, now())
-                                    }
+                                    if (ack.id.isNotBlank()) recalled(identity, ack.id, now())
                                     else catchUp(identity, true)
                                 }
                                 "chat.ack" -> {
@@ -313,12 +317,15 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     private suspend fun receiveMessages(
         dao: TimelineDao, identity: Membership, rows: List<Message>, since: Long = 0L,
     ): Unit = receiveLock.withLock {
+        if (current.value.key != identity.key || !current.value.paired) return@withLock
         val cursor = dao.last(identity.key) ?: 0L
+        for (row in rows) row.recalledAt?.let { removeOriginal(dao, identity, row.id, it) }
         val fresh = rows.filter { row ->
             row.seq > cursor && row.createdAt >= since && row.readAt == null && row.recalledAt == null &&
                 row.coupleId == identity.pair.id && row.senderId == identity.pair.partnerId &&
                 row.senderId.isNotBlank() && row.senderId != identity.uid &&
-                dao.storedPayload(identity.key, row.seq) == null
+                dao.storedPayload(identity.key, row.seq) == null &&
+                dao.metadata(identity.key, "chat-recall/${row.id}") == null
         }
         dao.receive(identity.key, rows)
         val batch = reader?.takeIf { it.member.key == identity.key }?.batch
@@ -331,12 +338,70 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         }
         // 补拉可能同时包含较早的已读消息和更新的未读消息。
         val partnerRows = rows.filter { it.senderId == identity.pair.partnerId }
-        for (row in partnerRows) if (row.recalledAt != null)
-            notices.emit(ChatNotice.Recall(row.coupleId, row.id))
         partnerRows.filter { it.readAt != null }.maxOfOrNull { it.seq }?.let {
             batch?.confirm(it, true)
             notices.emit(ChatNotice.Read(identity.pair.id, it))
         }
+    }
+
+    /** 多端撤回、实时回执与补拉共用一条清理路径。 */
+    suspend fun recalled(identity: Membership, id: String, at: Long): Unit = receiveLock.withLock {
+        if (member.value.key == identity.key) removeOriginal(timeline(), identity, id, at)
+    }
+
+    /** 先提交不可逆占位，再清理原件、缩略图与系统打开的临时副本。 */
+    private suspend fun removeOriginal(dao: TimelineDao, identity: Membership, id: String, at: Long): Unit {
+        val key = identity.key
+        if (dao.metadata(key, "chat-recall/$id") != null) return
+        val seq = dao.sequenceOf(key, id)
+        val old = seq?.let { dao.storedPayload(key, it) }?.let { codec.decodeFromString<Message>(it) }
+        val media = old?.cacheIds().orEmpty()
+        dao.markRecalled(key, id, at)
+        notices.emit(ChatNotice.Recall(identity.pair.id, id, media))
+        if (media.isNotEmpty()) withContext(io) {
+            val directory = ownerDirectory(File(context.cacheDir, "session-media"), key)
+            for (name in media) {
+                File(directory, "$name.bin").delete()
+                File(directory, "$name.tmp").delete()
+            }
+            // 旧版本临时导出路径随机，无法反查附件 ID。
+            File(context.cacheDir, "chat-exports").deleteRecursively()
+        }
+    }
+
+    /** 已读消息也可能在离线时撤回。旧服没有撤回接口时，按收藏所在的历史页核对。 */
+    suspend fun reconcileRecalls(identity: Membership, session: String): Unit {
+        var after = 0L
+        try {
+            while (member.value.key == identity.key) {
+                val rows = api.chatRecalls(session, identity.pair.id, after)
+                for (row in rows) {
+                    require(row.id.isNotBlank() && row.seq > after)
+                    recalled(identity, row.id, row.at)
+                    after = row.seq
+                }
+                if (rows.size < 500) return
+            }
+        } catch (e: RequestFailure) {
+            if (e.status != 404) throw e
+            val seqs = timeline().stars(identity.key).first().map { codec.decodeFromString<ChatStar>(it.reference).seq }
+            var end = 0L
+            for (seq in seqs.sorted()) {
+                if (seq <= end) continue
+                if (api.sessions.first()?.sessionId != session || member.value.key != identity.key) return
+                val page = api.history(seq - 1)
+                if (page.any { it.coupleId != identity.pair.id }) return
+                for (row in page) row.recalledAt?.let { recalled(identity, row.id, it) }
+                end = page.lastOrNull()?.seq ?: seq
+            }
+        }
+    }
+
+    /** 网络请求不占用配对锁。写入前复核身份，撤回标记和收藏在同一事务中检查。 */
+    suspend fun saveStars(key: String, session: String, remote: List<ChatStar>? = null,
+        before: ChatStar? = null, local: ChatStar? = null): Unit = gate.withLock {
+        checkFavoriteOwner(key, session)
+        timeline().saveStars(key, remote, before, local)
     }
 
     /** 仅允许相同关系回写完整账本，与归档清理共用配对锁。 */
@@ -755,7 +820,11 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         if (current.value.key != member.key || !current.value.writable || message.coupleId != member.pair.id ||
             message.senderId != member.uid) return
         val dao = timeline()
-        dao.receive(member.key, listOf(message))
+        receiveLock.withLock {
+            if (current.value.key != member.key || !current.value.writable) return
+            message.recalledAt?.let { removeOriginal(dao, member, message.id, it) }
+            dao.receive(member.key, listOf(message))
+        }
         if ((dao.last(member.key) ?: 0) < message.seq) safely { catchUp(current.value) }
     }
     suspend fun timeline(): TimelineDao = storage.open().timeline()
@@ -819,10 +888,22 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         }
     }
 
+    /** 延迟的媒体队列写入不得在已清档的分区恢复索引。 */
+    internal suspend fun persistMedia(row: Snapshot): Unit = gate.withLock {
+        require(current.value.key == row.owner && current.value.paired)
+        archive().put(row)
+    }
+
     suspend fun enqueue(value: Outgoing) {
         val identity = current.value
-        require(identity.writable)
-        timeline().enqueue(Outbox(value.clientMsgId, identity.key, codec.encodeToString(value)))
+        receiveLock.withLock {
+            require(identity.writable && current.value.key == identity.key && current.value.writable)
+            val dao = timeline()
+            val message = if (value.quoteMsgId.isNotEmpty() &&
+                dao.metadata(identity.key, "chat-recall/${value.quoteMsgId}") != null)
+                value.copy(msgType = "markdown", quoteMsgId = "") else value
+            dao.enqueue(Outbox(value.clientMsgId, identity.key, codec.encodeToString(message)))
+        }
         requestFlush(context)
         safely { flush() }
     }
@@ -842,7 +923,12 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             try {
                 val sent = deliver(codec.decodeFromString(row.payload), api::send)
                 check(sent.coupleId == identity.pair.id && sent.senderId == identity.uid)
-                dao.receive(identity.key, listOf(sent))
+                receiveLock.withLock {
+                    if (current.value.key == identity.key) {
+                        sent.recalledAt?.let { removeOriginal(dao, identity, sent.id, it) }
+                        dao.receive(identity.key, listOf(sent))
+                    }
+                }
             } catch (e: RequestFailure) {
                 if (e.status !in listOf(400, 404, 409)) throw e
                 dao.setFailed(row.clientId, true)

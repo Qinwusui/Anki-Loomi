@@ -89,7 +89,7 @@ func (s *scope) send(ctx context.Context, m store.Message, attachments string) (
 	}
 	if m.QuoteMsgID != "" {
 		var x int
-		if e = s.t.QueryRowContext(ctx, "SELECT 1 FROM messages WHERE couple_id=? AND id=?", s.cid, m.QuoteMsgID).Scan(&x); e != nil {
+		if e = s.t.QueryRowContext(ctx, "SELECT 1 FROM messages WHERE couple_id=? AND id=? AND recalled_at IS NULL", s.cid, m.QuoteMsgID).Scan(&x); e != nil {
 			return nil, false, e
 		}
 	}

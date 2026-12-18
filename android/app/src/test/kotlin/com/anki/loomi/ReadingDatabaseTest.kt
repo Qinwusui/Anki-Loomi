@@ -34,6 +34,129 @@ import org.robolectric.annotation.SQLiteMode
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class ReadingDatabaseTest {
+    /** 只有当前登录在线确认的配对变更才能清档，失败、冷静期和退出均保留历史。 */
+    @Test fun archiveOnlyAfterConfirmation(): Unit = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(app, LoomiDatabase::class.java).build()
+        try {
+            val api = mock(Api::class.java)
+            val storage = mock(Storage::class.java)
+            `when`(storage.open()).thenReturn(db)
+            val session = Session(User("me", gender = "female"), "sid", "", "", 0)
+            `when`(api.sessions).thenReturn(flowOf(session))
+            val pair = Couple("pair", status = "active", partnerId = "other")
+            `when`(api.couple()).thenReturn(pair, pair.copy(status = "cooling_off"))
+                .thenThrow(IllegalStateException("offline")).thenReturn(pair.copy(id = "new"))
+            val sync = Sync(api, storage, app, StandardTestDispatcher(testScheduler))
+            val first = sync.refresh()
+            val dao = db.timeline()
+            val key = first.key
+            val row = Message("mid", "pair", "other", "client", 1, "text", "secret")
+            dao.receive(key, listOf(row))
+            dao.enqueue(Outbox("queued", key, "draft"))
+            dao.receive("other/pair", listOf(row))
+            val staged = app.noBackupFilesDir.resolve("chat-media/$key")
+            staged.mkdirs()
+            staged.resolve("file").writeText("temporary")
+            val drafts = app.getSharedPreferences("loomi_chat_drafts", Application.MODE_PRIVATE)
+            drafts.edit().putString(key, "secret").apply()
+            val star = ChatStar("mid", 1, false, "private")
+            sync.saveStars(key, "sid", local = star)
+            sync.refresh()
+            assertEquals(1, dao.stars(key).first().size)
+            try { sync.refresh(); fail() } catch (_: IllegalStateException) {}
+            `when`(api.sessions).thenReturn(flowOf(null))
+            sync.refresh()
+            assertNotNull(dao.storedPayload(key, 1))
+            assertNotNull(dao.next(key))
+            assertTrue(staged.exists())
+            assertTrue(drafts.contains(key))
+            `when`(api.sessions).thenReturn(flowOf(session))
+            dao.receive("me/new", listOf(row.copy(coupleId = "new")))
+            sync.refresh()
+            assertTrue(dao.stars(key).first().isEmpty())
+            assertNull(dao.storedPayload(key, 1))
+            assertNull(dao.last(key))
+            assertNull(dao.next(key))
+            assertFalse(staged.exists())
+            assertFalse(drafts.contains(key))
+            assertNotNull(dao.storedPayload("other/pair", 1))
+            assertNotNull(dao.storedPayload("me/new", 1))
+        } finally { db.close() }
+    }
+
+    /** 本机标签、线上冲突、过期写入、断线已读撤回与解配。 */
+    @Test fun chatStarMigrationAndRecall(): Unit = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(app, LoomiDatabase::class.java).build()
+        try {
+            val api = mock(Api::class.java)
+            val storage = mock(Storage::class.java)
+            `when`(storage.open()).thenReturn(db)
+            `when`(api.sessions).thenReturn(flowOf(Session(User("me", gender = "female"), "sid", "", "", 0)))
+            val pair = Couple("pair", status = "active", partnerId = "other")
+            `when`(api.couple()).thenReturn(pair, pair.copy(id = "new"))
+            val sync = Sync(api, storage, app, StandardTestDispatcher(testScheduler))
+            val member = sync.refresh()
+            val key = member.key
+            val dao = db.timeline()
+            val original = Message("mid", "pair", "other", "client", 1, "image", "secret",
+                mediaId = "original", readAt = 1, attachmentsJson = """[{"media_id":"original","thumb_id":"small","kind":"image","name":"a","mime":"image/png","size_bytes":2}]""")
+            val cache = app.cacheDir.resolve("session-media/$key")
+            cache.mkdirs()
+            cache.resolve("small.bin").writeText("a")
+            dao.receive(key, listOf(original))
+            val star = ChatStar("mid", 1, false, "private")
+            sync.saveStars(key, "sid", local = star)
+            assertTrue(dao.stars("other/pair").first().isEmpty())
+            try { sync.saveStars(key, "obsolete", local = star); fail() } catch (_: IllegalArgumentException) {}
+            val remote = listOf(star.copy(tags = "online", revision = "r"))
+            sync.saveStars(key, "sid", remote = remote)
+            assertEquals(2, dao.stars(key).first().size)
+            sync.saveStars(key, "sid", remote = remote, before = star)
+            assertEquals(1, dao.stars(key).first().size)
+            `when`(api.chatRecalls("sid", "pair", 0)).thenReturn(listOf(ChatRecall("mid", 1, 7)))
+            sync.reconcileRecalls(member, "sid")
+            assertFalse(cache.resolve("small.bin").exists())
+            assertTrue(dao.stars(key).first().isEmpty())
+            sync.saveStars(key, "sid", remote = remote)
+            assertTrue(dao.stars(key).first().isEmpty())
+            try { sync.saveStars(key, "sid", local = star); fail() } catch (_: IllegalArgumentException) {}
+            dao.receive(key, listOf(original.copy(id = "two", seq = 2)))
+            sync.saveStars(key, "sid", local = star.copy(message = "two", seq = 2))
+            sync.refresh()
+            assertTrue(dao.stars(key).first().isEmpty())
+            try { sync.saveStars(key, "sid", local = star); fail() } catch (_: IllegalArgumentException) {}
+        } finally { db.close() }
+    }
+
+    /** 先收到撤回、迟到回执、重复漫游均不得恢复原文或关联。 */
+    @Test fun recallIsPermanentAndScoped(): Unit = runTest {
+        val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), LoomiDatabase::class.java).build()
+        try {
+            val dao = db.timeline()
+            val owner = "me/pair"
+            val original = Message("mid", "pair", "other", "client", 9, "quote", "secret",
+                mediaId = "file", quoteTxNote = "secret", quotePostExcerpt = "secret",
+                quoteQuestionAnswersJson = "secret", botCard = "secret", attachmentsJson = "secret")
+            val quote = Message("reply", "pair", "me", "reply", 10, "quote", "reply", quoteMsgId = "mid")
+            dao.receive("other/pair", listOf(original))
+            dao.enqueue(Outbox("pending", owner, codec.encodeToString(Outgoing("pending", "quote", "draft", quoteMsgId = "mid"))))
+            dao.markRecalled(owner, "mid", 3)
+            dao.receive(owner, listOf(quote, original))
+            dao.receive(owner, listOf(original, quote))
+            val pending = codec.decodeFromString<Outgoing>(requireNotNull(dao.next(owner)).payload)
+            assertTrue(pending.quoteMsgId.isBlank())
+            assertEquals("draft", pending.contentMd)
+            assertFalse(dao.storedPayload(owner, 9)!!.contains("secret"))
+            assertTrue(dao.storedPayload("other/pair", 9)!!.contains("secret"))
+            assertNull(codec.decodeFromString<Message>(dao.storedPayload(owner, 10)!!).quoteMsgId)
+            dao.receive(owner, listOf(original.copy(id = "new", seq = 11)))
+            dao.receive(owner, listOf(original.copy(id = "new", seq = 11, recalledAt = 4)))
+            assertFalse(dao.storedPayload(owner, 11)!!.contains("secret"))
+        } finally { db.close() }
+    }
+
     /** 冷静期只读，换配对时清理本人的设置、纪念缓存，不影响其他账号。 */
     @Test fun lifeHomeHonorsPairLockAndOnlyCountsOwnFailures(): Unit = runTest {
         val app = RuntimeEnvironment.getApplication()

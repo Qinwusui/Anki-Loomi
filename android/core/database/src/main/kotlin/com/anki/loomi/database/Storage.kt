@@ -29,6 +29,9 @@ data class Outbox(@PrimaryKey val clientId: String, val owner: String, val paylo
 @Entity(primaryKeys = ["owner", "section"])
 data class Snapshot(val owner: String, val section: String, val payload: String)
 
+/** 仅在查询期间联表，不保存预览。 */
+data class StarRecord(val reference: String, val original: String)
+
 @Dao
 interface TimelineDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -94,26 +97,108 @@ interface TimelineDao {
         }
     }
 
-    /** 仅更新被撤回的那一条消息。 */
+    /** 清理范围与生活档案一致，保留当前配对及本机其他账号。 */
+    @Query("DELETE FROM StoredMessage WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep")
+    suspend fun clearMessages(uid: String, keep: String): Unit
+    @Query("DELETE FROM Outbox WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep")
+    suspend fun clearPending(uid: String, keep: String): Unit
+    @Query("DELETE FROM Cursor WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep")
+    suspend fun clearCursors(uid: String, keep: String): Unit
+    @Query("""DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep
+        AND (section GLOB 'chat-star/*' OR section GLOB 'chat-recall/*' OR section GLOB 'receipt.*'
+        OR section IN ('chat.media.jobs', 'chat.read.progress'))""")
+    suspend fun clearChatMetadata(uid: String, keep: String): Unit
+
+    /** 已在线确认的归档才允许原文、索引、撤回标记与待发送记录一并销毁。 */
     @Atomic
-    suspend fun markRecalled(owner: String, msgId: String, recalledAt: Long) {
-        for (row in findByToken(owner, msgId)) {
-            val msg = codec.decodeFromString<Message>(row.payload)
-            if (msg.id == msgId && msg.recalledAt == null) {
-                put(StoredMessage(owner, msg.seq, codec.encodeToString(
-                    msg.copy(recalledAt = recalledAt, contentMd = "", mediaId = null, quoteMsgId = null,
-                        cycleCard = 0, attachmentsJson = null, botCard = null)
-                )))
-                break
+    suspend fun clearOldChat(uid: String, keep: String): Unit {
+        clearMessages(uid, keep)
+        clearPending(uid, keep)
+        clearCursors(uid, keep)
+        clearChatMetadata(uid, keep)
+    }
+
+    /** 收藏与撤回共用同一个账户分区和 Room 事务。预览仅从实时原件解析。 */
+    @Query("""SELECT s.payload AS reference,m.payload AS original FROM Snapshot s JOIN StoredMessage m
+        ON m.owner=s.owner AND m.seq=json_extract(s.payload,'$.seq')
+        WHERE s.owner=:owner AND s.section GLOB 'chat-star/*'
+        AND json_extract(m.payload,'$.id')=json_extract(s.payload,'$.message')
+        AND json_extract(m.payload,'$.recalled_at') IS NULL ORDER BY m.seq DESC,s.section""")
+    fun stars(owner: String): Flow<List<StarRecord>>
+
+    @Query("SELECT payload FROM Snapshot WHERE owner=:owner AND section=:section")
+    suspend fun metadata(owner: String, section: String): String?
+
+    @Upsert suspend fun index(row: Snapshot): Unit
+
+    @Query("DELETE FROM Snapshot WHERE owner=:owner AND section=:section")
+    suspend fun dropIndex(owner: String, section: String): Unit
+
+    @Query("DELETE FROM Snapshot WHERE owner=:owner AND section GLOB 'chat-star/*/false'")
+    suspend fun dropRemoteStars(owner: String): Unit
+
+    /** 本机编辑必须匹配现有版本。刷新只替换线上版本，不能擦掉离线草稿。 */
+    @Atomic
+    suspend fun saveStars(owner: String, remote: List<ChatStar>?, before: ChatStar?, local: ChatStar?): Unit {
+        if (before != null) {
+            require(before.local && metadata(owner, "chat-star/${before.key}") == codec.encodeToString(before))
+            dropIndex(owner, "chat-star/${before.key}")
+        }
+        if (remote != null) {
+            dropRemoteStars(owner)
+            for (row in remote) {
+                require(!row.local && row.message.isNotBlank() && row.seq > 0)
+                if (metadata(owner, "chat-recall/${row.message}") == null)
+                    index(Snapshot(owner, "chat-star/${row.key}", codec.encodeToString(row)))
             }
         }
+        if (local != null) {
+            val message = codec.decodeFromString<Message>(requireNotNull(storedPayload(owner, local.seq)))
+            require(local.local && local.tags.length <= 100 && message.id == local.message &&
+                message.recalledAt == null && metadata(owner, "chat-star/${local.key}") == null)
+            index(Snapshot(owner, "chat-star/${local.key}", codec.encodeToString(local)))
+        }
+    }
+
+    @Query("""DELETE FROM Snapshot WHERE owner=:owner AND section GLOB 'chat-star/*'
+        AND json_extract(payload,'$.message')=:id""")
+    suspend fun removeStars(owner: String, id: String): Unit
+
+    @Query("""UPDATE StoredMessage SET payload=json_remove(payload,'$.quote_msg_id')
+        WHERE owner=:owner AND json_extract(payload,'$.quote_msg_id')=:id""")
+    suspend fun unlinkReplies(owner: String, id: String): Unit
+
+    @Query("""UPDATE Outbox SET payload=json_set(json_remove(payload,'$.quote_msg_id'),'$.msg_type','markdown')
+        WHERE owner=:owner AND json_extract(payload,'$.quote_msg_id')=:id""")
+    suspend fun unlinkPending(owner: String, id: String): Unit
+
+    /** 先于原消息到达的撤回也要落盘。按精确 ID 查找，不受同一消息被多次引用影响。 */
+    @Atomic
+    suspend fun markRecalled(owner: String, msgId: String, recalledAt: Long): Unit {
+        if (metadata(owner, "chat-recall/$msgId") != null) return
+        index(Snapshot(owner, "chat-recall/$msgId", recalledAt.toString()))
+        removeStars(owner, msgId)
+        dropIndex(owner, "receipt.$msgId")
+        unlinkReplies(owner, msgId)
+        unlinkPending(owner, msgId)
+        val seq = sequenceOf(owner, msgId) ?: return
+        val msg = codec.decodeFromString<Message>(requireNotNull(storedPayload(owner, seq)))
+        put(StoredMessage(owner, seq, codec.encodeToString(msg.tombstone(msg.recalledAt ?: recalledAt))))
     }
 
     /** HTTP 发送回执可能先于旧消息到达，游标只能沿连续前缀推进。 */
     @Atomic
     suspend fun receive(owner: String, messages: List<Message>) {
         var seq = last(owner) ?: 0
-        for (message in messages) {
+        for (incoming in messages) {
+            incoming.recalledAt?.let { markRecalled(owner, incoming.id, it) }
+            val removed = metadata(owner, "chat-recall/${incoming.id}")?.toLong()
+            val message = when {
+                removed != null -> incoming.tombstone(removed)
+                incoming.quoteMsgId != null && metadata(owner, "chat-recall/${incoming.quoteMsgId}") != null ->
+                    incoming.copy(quoteMsgId = null)
+                else -> incoming
+            }
             // 在线卡片的 HTTP 回执可能晚于推送、已读或撤回，不能让旧回执复活消息。
             val previous = if (message.botCard != null || message.seq <= seq || message.cycleCard == 1 || !message.attachmentsJson.isNullOrEmpty()) storedPayload(owner, message.seq)?.let {
                 codec.decodeFromString<Message>(it)

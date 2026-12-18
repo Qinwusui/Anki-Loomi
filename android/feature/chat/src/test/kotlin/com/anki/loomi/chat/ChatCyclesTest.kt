@@ -97,7 +97,7 @@ class ChatCyclesTest {
         val memory = ChatQuoteMemory()
         val original = h.state.items.filterIsInstance<BubbleItem>().single()
         memory.capture(member.key, State(quote = original))
-        h.state = memory.restore(member.key, State())
+        h.state = memory.restore(member.key, State(items = listOf(original)))
         h.cycles.attach(pending)
         assertEquals(original, h.state.quote)
         assertNull(h.state.pendingCycle)

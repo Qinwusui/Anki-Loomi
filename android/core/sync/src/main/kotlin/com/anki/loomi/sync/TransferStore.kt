@@ -72,7 +72,7 @@ private const val MEDIA_JOBS = "chat.media.jobs"
 private val safeSegment = Regex("[A-Za-z0-9_-]+")
 
 /** 仅使用服务器身份和本地生成的消息标识作为路径段，禁止使用附件名拼接路径。 */
-private fun ownerDirectory(parent: File, owner: String): File {
+internal fun ownerDirectory(parent: File, owner: String): File {
     val segments = owner.split('/')
     require(segments.size == 2 && segments.all { safeSegment.matches(it) })
     return File(parent, owner)
@@ -121,7 +121,7 @@ internal class AndroidTransferStore(
     override suspend fun read(owner: String): TransferLedger = decodeLedger(sync.archive().read(owner, MEDIA_JOBS))
 
     override suspend fun write(owner: String, ledger: TransferLedger): Unit =
-        sync.archive().put(Snapshot(owner, MEDIA_JOBS, ledger.encode()))
+        sync.persistMedia(Snapshot(owner, MEDIA_JOBS, ledger.encode()))
 
     override suspend fun retain(jobs: List<MediaTransfer>): Unit {
         for (part in jobs.flatMap { it.parts }.distinctBy { it.pick.uri }) {
@@ -169,14 +169,24 @@ internal class AndroidTransferStore(
         val sender = identity.member
         val sent = api.sendAttachments(sender.pair.id, outgoing, ids, identity.sessionId)
         check(sent.clientMsgId == job.id && sent.coupleId == sender.pair.id && sent.senderId == sender.uid)
+        checkIdentity(identity)
         for (part in job.parts) {
             val media = part.uploaded ?: continue
             val ready = part.prepared ?: continue
             if (media.thumbId.isNotBlank()) safely { cache(sender.key, ready.thumbPath, media.thumbId) }
             safely { cache(sender.key, ready.path, media.mediaId) }
         }
-        checkIdentity(identity)
         sync.receiveSentMedia(sender, sent)
+        // 发送回包可能晚于撤回。旧回包携带的原件和缩略图都不能重新进入缓存。
+        if (member.value.key != sender.key || sync.timeline().metadata(sender.key, "chat-recall/${sent.id}") != null) {
+            val dir = ownerDirectory(File(context.cacheDir, "session-media"), sender.key)
+            for (media in job.parts.mapNotNull { it.uploaded }) {
+                for (name in listOf(media.mediaId, media.thumbId)) {
+                    if (safeSegment.matches(name)) File(dir, "$name.bin").delete()
+                }
+            }
+            return
+        }
         // 加急提醒只有布尔信号，不能将草稿、内容或本机路径写入信令。
         if (job.urgent) safely {
             checkIdentity(identity)

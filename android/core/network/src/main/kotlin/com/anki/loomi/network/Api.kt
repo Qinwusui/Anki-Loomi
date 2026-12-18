@@ -179,6 +179,19 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun lifeEntries(session: String, id: String, entries: List<TransactionInput>): Accepted =
         call("life-ai/entries", codec.encodeToString(LifeEntries(id, entries)), expectedSessionId = session)
 
+    /** 登录态与配对都绑定到本次操作，缺少列表不能当成清空。 */
+    suspend fun chatStars(session: String, couple: String, change: StarChange? = null): List<ChatStar> {
+        require(change == null || change.couple == couple)
+        val path = if (change == null) "chat/stars?couple=${couple.encodeURLParameter()}" else "chat/stars"
+        return requireNotNull(call<BotRows<ChatStar>>(path, change?.let { codec.encodeToString(it) },
+            expectedSessionId = session).rows)
+    }
+
+    /** 按原序号分页，重连从零开始，涵盖已读的旧消息。 */
+    suspend fun chatRecalls(session: String, couple: String, after: Long): List<ChatRecall> =
+        requireNotNull(call<BotRows<ChatRecall>>("chat/recalls?couple=${couple.encodeURLParameter()}&after=$after",
+            expectedSessionId = session).rows)
+
     /** 不在本机落盘实时来源的详情。 */
     suspend fun chatLinks(session: String, couple: String, source: String, id: String, offset: Int): List<ChatLink> =
         call<BotRows<ChatLink>>("chat/links?couple=${couple.encodeURLParameter()}&source=${source.encodeURLParameter()}" +

@@ -11,7 +11,8 @@ import com.anki.loomi.model.QuotedTransaction
 class ChatQuoteMemory {
     private class Reference(
         val owner: String,
-        val message: BubbleItem?,
+        val message: String?,
+        val seq: Long?,
         val question: QuotedQuestion?,
         val post: QuotedPost?,
         val transaction: QuotedTransaction?,
@@ -20,8 +21,11 @@ class ChatQuoteMemory {
     private var previous: Reference? = null
 
     internal fun capture(owner: String, state: State) {
-        previous = Reference(owner, state.quote, state.quoteQuestion, state.quotePost, state.quoteTx)
+        previous = Reference(owner, state.quote?.messageId, state.quote?.seq, state.quoteQuestion, state.quotePost, state.quoteTx)
     }
+
+    /** 跨页只保留定位信息，重新进入时由宿主从数据库解析。 */
+    internal fun sequence(owner: String): Long? = previous?.takeIf { it.owner == owner }?.seq
 
     /** 交给新聊天页后清除引用，不跨身份或配对恢复。 */
     internal fun restore(owner: String, state: State): State {
@@ -29,7 +33,10 @@ class ChatQuoteMemory {
         previous = null
         if (source.owner != owner || state.pendingCycle != null || state.quote != null ||
             state.quoteQuestion != null || state.quotePost != null || state.quoteTx != null) return state
-        return state.copy(quote = source.message, quoteQuestion = source.question,
+        val live = state.items.filterIsInstance<BubbleItem>().firstOrNull {
+            it.messageId == source.message && it.seq == source.seq && !it.recalled
+        }
+        return state.copy(quote = live, quoteQuestion = source.question,
             quotePost = source.post, quoteTx = source.transaction)
     }
 }

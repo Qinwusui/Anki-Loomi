@@ -214,6 +214,7 @@ fun ChatScreen(
 ): Unit {
     val member = LocalMember.current
     var sheet by rememberSaveable { mutableStateOf<Sheet?>(null) }
+    if (s.stars.open && member.writable) StarSheet(s.stars, send)
     var scheduleOpen by remember(member.key) { mutableStateOf(false) }
     if (scheduleOpen && member.writable) {
         ChatSchedules(s.schedules, s.scheduleBusy, s.scheduleSaved, { send(Intent.Schedule(it)) },
@@ -229,6 +230,9 @@ fun ChatScreen(
     var focusMins by rememberSaveable { mutableStateOf(25) }
     var ambience by rememberSaveable { mutableStateOf(Ambience.Rain) }
     var previewPhoto by remember { mutableStateOf<File?>(null) }
+    LaunchedEffect(s.recallTick) {
+        if (s.recallTick > 0) previewPhoto = null
+    }
     var selection by rememberSaveable(member.key, stateSaver = SelectionSaver) {
         mutableStateOf(MediaSelection())
     }
@@ -466,6 +470,10 @@ fun ChatScreen(
                                 toolsOpen = s.tools,
                                 writable = canAct,
                                 onDismiss = { moreOpen = false },
+                                onStars = {
+                                    moreOpen = false
+                                    send(Intent.Stars(StarAction.Open()))
+                                },
                                 onToggleSearch = {
                                     send(Intent.Search(!s.searching, ""))
                                     moreOpen = false
@@ -509,7 +517,7 @@ fun ChatScreen(
                                     pageReady = s.pageReady,
                                     initialUnread = s.initialUnread,
                                     canRead = member.writable && sheet == null && s.bot.page == null && !confirm && !moreOpen &&
-                                        !fullEditorOpen && previewPhoto == null && s.openedMedia == null &&
+                                        !fullEditorOpen && !s.stars.open && previewPhoto == null && s.openedMedia == null &&
                                         reactPickerTarget == null && selection.uris.isEmpty() &&
                                         s.receipt == null && !LocalChatCovered.current && !requestCall &&
                                         s.displayedQuery == s.query && s.targetSeq == 0L && LocalNoticeJump.current == null,
@@ -1687,6 +1695,10 @@ private fun ChatBubbleRow(
                                 menuOpen = false
                                 onOpenReactPicker(item.messageId)
                             },
+                            onStar = {
+                                menuOpen = false
+                                onMediaAction(Intent.Stars(StarAction.Open(ChatStar(item.messageId, item.seq, false, ""))))
+                            },
                             onCopy = {
                                 clipboard.setText(AnnotatedString(item.contentMd))
                                 menuOpen = false
@@ -2001,6 +2013,7 @@ private fun ChatMoreGlassPopover(
     toolsOpen: Boolean,
     writable: Boolean,
     onDismiss: () -> Unit,
+    onStars: () -> Unit,
     onToggleSearch: () -> Unit,
     onToggleFocus: () -> Unit,
     onStartCompanion: (SessionMode) -> Unit,
@@ -2070,6 +2083,13 @@ private fun ChatMoreGlassPopover(
                                 },
                             )
                         }
+                        if (writable) GlassPopoverActionRow(
+                            icon = Icons.Rounded.Star,
+                            label = "聊天收藏",
+                            tone = p.primary,
+                            modifier = Modifier.testTag("chat.stars.open"),
+                            onClick = onStars,
+                        )
                         GlassPopoverActionRow(
                             icon = Icons.Rounded.Search,
                             label = if (searching) "关闭搜索" else "搜索消息",
@@ -2211,6 +2231,7 @@ private fun MessageGlassMenuPopup(
     onDismiss: () -> Unit,
     onReact: (String, String) -> Unit,
     onOpenMoreReactions: () -> Unit,
+    onStar: () -> Unit,
     onCopy: () -> Unit,
     onQuote: () -> Unit,
     onRecall: () -> Unit,
@@ -2303,6 +2324,15 @@ private fun MessageGlassMenuPopup(
                                 label = "复制",
                                 tint = p.primary,
                                 onClick = onCopy,
+                            )
+                        }
+                        if (showQuote && item.seq > 0 && writable && !item.recalled) {
+                            MessageGlassActionItem(
+                                icon = Icons.Rounded.Star,
+                                label = "收藏",
+                                tint = p.primary,
+                                modifier = Modifier.testTag("chat.star." + item.messageId),
+                                onClick = onStar,
                             )
                         }
                         if (showQuote) {

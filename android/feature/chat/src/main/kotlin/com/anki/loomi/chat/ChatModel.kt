@@ -118,6 +118,8 @@ data class DraftInlineImage(
 
 @Immutable
 data class State(
+    val stars: StarView = StarView(),
+    val recallTick: Int = 0,
     val schedules: ScheduleView = ScheduleView(),
     val scheduleBusy: Boolean = false,
     val schedulePreview: Pair<String, File>? = null,
@@ -184,6 +186,7 @@ data class State(
 )
 
 sealed interface Intent {
+    data class Stars(val action: StarAction) : Intent
     data class Schedule(val action: ScheduleAction) : Intent
     data class SchedulePreview(val row: ScheduledChat?) : Intent
     /** 接收日历选择，不触发实际发送。 */
@@ -589,6 +592,9 @@ class ChatViewModel(
     private val transfers: MediaTransfers,
 ) : ScreenModel<State, Intent>(State()) {
     private val member = sync.member.value
+    private val stars = ChatStars(member, api, sync, io, { state.value.stars },
+        { change -> reduce { copy(stars = stars.change()) } }, ::perform, ::emit)
+    private val expiredMedia = mutableSetOf<String>()
     private var scheduleSession: String? = null
     private var schedulePreviewJob: Job? = null
     private val cache = File(context.cacheDir, "session-media/" + member.uid + "/" + member.pair.id)
@@ -663,9 +669,22 @@ class ChatViewModel(
                 val active = sessionId?.takeIf { current.writable && current.key == member.key }
                 if (active != scheduleSession) {
                     scheduleSession = active
+                    stars.clear()
                     schedulePreviewJob?.cancel()
                     reduce { copy(schedules = ScheduleView(), scheduleBusy = false, schedulePreview = null) }
                 }
+            }
+        }
+        perform {
+            sync.chatNotices.filterIsInstance<ChatNotice.Recall>().collect { notice ->
+                if (notice.pair != member.pair.id) return@collect
+                stars.recalled(notice.id)
+                cycles.forget(notice.id)
+                expiredMedia.addAll(notice.media)
+                opened.removeAll { it.first in notice.media }
+                reduce { copy(quote = quote?.takeUnless { it.messageId == notice.id },
+                    openedMedia = opened.firstOrNull()?.second, media = media - notice.media,
+                    reactions = reactions - notice.id, receipt = null, recallTick = recallTick + 1) }
             }
         }
         perform { api.cardOnline.collect(cycles::connected) }
@@ -815,6 +834,8 @@ class ChatViewModel(
                         if (cached != null && cached.first == row.payload) cached.second
                         else codec.decodeFromString<Message>(row.payload).also { decodedCache[row.seq] = row.payload to it }
                     }
+                    // 清除已撤回或离开当前页面的正文缓存。
+                    decodedCache.keys.retainAll(rows.mapTo(hashSetOf()) { it.seq })
                     val ordinary = outbox.map { Pending(codec.decodeFromString(it.payload), it.failed, it.queued / 1000L, queuedAtMs = it.queued) }
                     val pend = mergePending(member.key, ordinary, jobs)
                     val items = buildChatItems(decoded, pend, member.uid, q, zone, today, initial.first)
@@ -882,6 +903,13 @@ class ChatViewModel(
         }
     }
 
+    /** 撤回与下载完成可能交错，拒绝重新发布失效的文件。 */
+    private suspend fun canPublish(id: String, file: File): Boolean {
+        if (id !in expiredMedia && sync.member.value.key == member.key) return true
+        withContext(io) { file.delete() }
+        return false
+    }
+
     private fun prefetchMedia(list: List<Message>) {
         val ids = buildSet {
             list.take(30).forEach { msg ->
@@ -898,6 +926,7 @@ class ChatViewModel(
             perform {
                 try {
                     val file = api.cachedMedia(id, cache)
+                    if (!canPublish(id, file)) return@perform
                     reduce { copy(media = media + (id to file)) }
                 } finally { prefetching.remove(id) }
             }
@@ -910,6 +939,7 @@ class ChatViewModel(
         perform {
             try {
                 val file = api.cachedMedia(id, cache)
+                if (!canPublish(id, file)) return@perform
                 reduce { copy(media = media + (id to file)) }
             } catch (e: CancellationException) {
                 throw e
@@ -943,7 +973,7 @@ class ChatViewModel(
                                 })
                             }
                         }
-                        if (file != null && sync.member.value.key == member.key) {
+                        if (file != null && canPublish(id, file)) {
                             reduce { copy(media = media + (id to file)) }
                         }
                     }
@@ -971,7 +1001,7 @@ class ChatViewModel(
                         }
                     }
                 } ?: return@perform
-                if (session != currentSession() || !state.value.items.containsAttachment(id)) return@perform
+                if (session != currentSession() || !canPublish(id, file) || !state.value.items.containsAttachment(id)) return@perform
                 opened.addLast(id to OpenedMedia(file, request.kind, request.name, request.mime))
                 reduce { copy(media = media + (id to file), openedMedia = opened.first().second) }
             } finally {
@@ -1125,14 +1155,29 @@ class ChatViewModel(
 
     /** 切页时先保存最后一次输入，避免 250 毫秒防抖被页面销毁取消。 */
     internal fun leaveComposer(memory: ChatQuoteMemory?) {
+        stars.clear()
         memory?.capture(member.key, state.value)
         draftSaveJob?.cancel()
         persistDraft(_draft.value, state.value.draftImages)
     }
 
     internal fun restoreReferences(memory: ChatQuoteMemory?) {
-        val restored = memory?.restore(member.key, state.value) ?: return
-        reduce { restored }
+        memory ?: return
+        val seq = memory.sequence(member.key)
+        if (seq == null) {
+            val restored = memory.restore(member.key, state.value)
+            reduce { restored }
+            return
+        }
+        val tick = state.value.recallTick
+        perform {
+            val payload = sync.timeline().storedPayload(member.key, seq)
+            val row = payload?.let { codec.decodeFromString<Message>(it) }
+            val live = row?.takeIf { it.coupleId == member.pair.id && it.recalledAt == null }
+            val items = buildChatItems(listOfNotNull(live), emptyList(), member.uid)
+            val restored = memory.restore(member.key, state.value.copy(items = items))
+            if (restored.quote != null && member.key == sync.member.value.key && state.value.recallTick == tick) reduce { copy(quote = restored.quote) }
+        }
     }
 
     private fun scheduleDraftPersist(text: String, blocks: List<DraftInlineImage>) {
@@ -1145,6 +1190,8 @@ class ChatViewModel(
     }
 
     private fun persistDraft(text: String, blocks: List<DraftInlineImage>) {
+        val active = sync.member.value
+        if (active.uid == member.uid && active.key != member.key) return
         if (text.isBlank() && blocks.isEmpty()) {
             draftPrefs.edit().remove(member.key).apply()
             return
@@ -1268,6 +1315,7 @@ class ChatViewModel(
             return
         }
         when (intent) {
+            is Intent.Stars -> stars.accept(intent.action, scheduleSession ?: return)
             is Intent.SchedulePreview -> {
                 schedulePreviewJob?.cancel()
                 reduce { copy(schedulePreview = null) }
@@ -1507,7 +1555,7 @@ class ChatViewModel(
             is Intent.Recall -> perform {
                 api.recall(intent.messageId)
                 cycles.forget(intent.messageId)
-                sync.timeline().markRecalled(member.key, intent.messageId, now())
+                sync.recalled(member, intent.messageId, now())
             }
             is Intent.Attach -> perform {
                 try {

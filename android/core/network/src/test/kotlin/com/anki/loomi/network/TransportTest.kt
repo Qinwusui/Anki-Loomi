@@ -12,6 +12,24 @@ import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 个人修改只带本人明确提交的标签，不携带原消息或本机路径。 */
+    @Test fun chatStarProtocol(): Unit = runTest {
+        val patch = StarChange("pair", "id", false, "标签")
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/chat/stars", request.url.encodedPath)
+            if (request.method == HttpMethod.Post)
+                assertEquals(patch, codec.decodeFromString<StarChange>(request.body.toByteArray().decodeToString()))
+            else assertEquals("pair", request.url.parameters["couple"])
+            respondOk("""{"rows":[{"message":"id","seq":7,"shared":false,"tags":"标签","revision":"r"}]}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try { api.chatStars("other", "pair", patch); fail() } catch (e: RequestFailure) { assertEquals(401, e.status) }
+            assertEquals("r", api.chatStars("s", "pair").single().revision)
+            assertEquals("标签", api.chatStars("s", "pair", patch).single().tags)
+        }
+    }
+
     /** 只读探测与任务修改绑定登录会话，不将设备路径发送至服务端。 */
     @Test fun scheduledProtocol(): Unit = runTest {
         val patch = ScheduleChange("pair", "id", "create", due = 3600, kind = "text", body = "hello")

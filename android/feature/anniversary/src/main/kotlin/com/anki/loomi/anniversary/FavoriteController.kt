@@ -27,6 +27,8 @@ data class FavoriteState(
     val rows: List<Favorite> = emptyList(), val ready: Boolean = false, val busy: Boolean = false,
     val saved: Int = 0, val selected: String? = null, val problem: String = "",
     val photo: FavoritePhoto? = null, val writing: Boolean = false,
+    /** 只有现有收藏读图失败才绑定来源，读取列表和提交失败仍单独保留。 */
+    val failedPhotoFor: String? = null,
 )
 
 /** 登录切换或者宿主退出时取消未完成的工作，图片和列表不跨会话复用。 */
@@ -68,13 +70,14 @@ internal class FavoriteController(
         val current = state()
         if (intent == FavoriteIntent.ClearPhoto) {
             if (reading) job?.cancel()
-            update(current.copy(photo = null, busy = current.busy && !reading))
+            val keep = if (current.failedPhotoFor == null) current.problem else ""
+            update(current.copy(photo = null, busy = current.busy && !reading, failedPhotoFor = null, problem = keep))
             return
         }
         val change = (intent as? FavoriteIntent.Apply)?.change
         if (current.busy || (!current.ready && change != FavoriteChange.Load)) return
         reading = change == null
-        update(current.copy(busy = true, problem = "", writing = change != null && change != FavoriteChange.Load))
+        update(current.copy(busy = true, problem = "", failedPhotoFor = null, writing = change != null && change != FavoriteChange.Load))
         job = task {
             try {
                 if (change != null) {
@@ -108,17 +111,18 @@ internal class FavoriteController(
                         FavoritePhoto(favoritePhotoId(encoded), encoded, Base64.getDecoder().decode(encoded))
                     }
                     ensureActive()
-                    if (active(sid)) update(current.copy(busy = false, problem = "", photo = image))
+                    if (active(sid)) update(current.copy(busy = false, problem = "", failedPhotoFor = null, photo = image))
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
                 if (!active(sid)) return@task
                 val error = when (change) {
-                    null -> "图片无法读取，请重选或继续填写文字"
+                    null -> if (intent is FavoriteIntent.Read) "收藏图片读取失败，请重试"
+                        else "图片无法读取，请重选或继续填写文字"
                     FavoriteChange.Load -> "收藏读取失败，请重试"
                     else -> "未保存，请检查重复内容、可用空间或重新预览"
                 }
-                update(current.copy(busy = false, problem = error))
+                update(current.copy(busy = false, problem = error, failedPhotoFor = (intent as? FavoriteIntent.Read)?.row?.id))
             }
         }
     }

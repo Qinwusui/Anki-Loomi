@@ -128,8 +128,8 @@ private fun FavoriteDetail(row: Favorite, s: FavoriteState, travel: TravelState,
     if (row.note.isNotBlank()) Text("私人备注 · ${row.note}")
     val image = s.photo
     // 反向打开时先等待列表刷新。失败后只接受本人重试，避免 busy 改变触发循环。
-    LaunchedEffect(row, enabled, image?.id, s.problem) {
-        if (row.photo != null && row.photo != image?.id && enabled && s.problem.isEmpty()) {
+    LaunchedEffect(row, enabled, image?.id, s.failedPhotoFor) {
+        if (row.photo != null && row.photo != image?.id && enabled && s.failedPhotoFor != row.id) {
             send(FavoriteIntent.Read(row))
         }
     }
@@ -192,10 +192,10 @@ internal fun FavoritePanel(s: FavoriteState, source: String?, travel: TravelStat
         Muted("当前配对暂不可用")
         return
     }
-    if (s.problem.isNotBlank()) {
+    val visible = (page as? FavoritePage.View)?.id
+    if (s.problem.isNotBlank() && (s.failedPhotoFor == null || s.failedPhotoFor == visible)) {
         Text(s.problem)
-        val visible = (page as? FavoritePage.View)?.id
-        val missing = s.rows.find { it.id == visible && it.photo != null && it.photo != s.photo?.id }
+        val missing = s.rows.find { it.id == s.failedPhotoFor && it.photo != null && it.photo != s.photo?.id }
         if (missing != null && s.ready) {
             LifeButton("重新读取图片", "favorite.retry", enabled = !s.busy) { send(FavoriteIntent.Read(missing)) }
         } else LifeButton("重新读取", "favorite.retry", enabled = !s.busy) { applyChange(FavoriteChange.Load) }

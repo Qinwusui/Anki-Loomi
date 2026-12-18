@@ -690,18 +690,44 @@ class FluentHostTest {
         ui.runOnIdle { state = state.copy(busy = false) }
         ui.runOnIdle {
             assertEquals(FavoriteIntent.Read(row), seen.last())
-            state = state.copy(busy = false, problem = "读取失败")
+            state = state.copy(busy = false, problem = "读取失败", failedPhotoFor = row.id)
         }
         ui.runOnIdle { assertEquals(1, seen.count { it is FavoriteIntent.Read }) }
         node("favorite.retry").performScrollTo().performClick()
         ui.runOnIdle {
             assertEquals(2, seen.count { it is FavoriteIntent.Read })
-            state = state.copy(busy = false, problem = "", photo = FavoritePhoto("A", "AA==", byteArrayOf(0)))
+            state = state.copy(busy = false, problem = "", failedPhotoFor = null, photo = FavoritePhoto("A", "AA==", byteArrayOf(0)))
         }
         node("favorite.picture").assertExists()
         node("favorite.detach.trip").performScrollTo().performClick()
         ui.runOnIdle { state = FavoriteState(listOf(row.copy(trip = null)), ready = true, saved = 1, selected = row.id) }
         ui.runOnIdle { assertEquals(FavoriteIntent.Read(row.copy(trip = null)), seen.last()) }
+    }
+
+    /** A 失败后返回列表，B 即便在收到清理回执前打开也应独立加载。 */
+    @Test fun favoriteFailedThumbnailDoesNotBlockAnotherRow(): Unit {
+        val first = Favorite("a", "湖边", photo = "A")
+        val second = Favorite("b", "山谷", photo = "B")
+        val reads = mutableListOf<Favorite>()
+        var state by mutableStateOf(FavoriteState(listOf(first, second), ready = true))
+        paired {
+            LifeHomeScreen(LifeHomeState(preferences = LifePreferences(listOf("Collection")), favorites = state), {
+                val read = ((it as? LifeAction.Favorites)?.intent as? FavoriteIntent.Read)
+                if (read != null) {
+                    reads.add(read.row)
+                    if (read.row == first) state = state.copy(problem = "读取失败", failedPhotoFor = first.id)
+                }
+            }, {}, {}, {})
+        }
+        node("life.quick.Collection").performClick()
+        node("favorite.view.a").performScrollTo().performClick()
+        node("favorite.retry").assertExists()
+        ui.runOnIdle { assertEquals(listOf(first), reads) }
+        node("favorite.back").performScrollTo().performClick()
+        node("favorite.retry").assertDoesNotExist()
+        node("favorite.view.b").performScrollTo().performClick()
+        node("favorite.retry").assertDoesNotExist()
+        ui.runOnIdle { assertEquals(listOf(first, second), reads) }
     }
 
     /** 写入期间提交内容固定，操作不得伪装为已取消。失败后恢复输入。 */

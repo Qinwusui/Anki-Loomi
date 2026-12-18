@@ -85,6 +85,7 @@ internal class CalendarController(
     private var mutation: Job? = null
     private var periods: Job? = null
     private var online = false
+    private var remoteWrite = false
     private var female = false
     private var reload = false
 
@@ -117,7 +118,7 @@ internal class CalendarController(
                         api.cardOnline.collectLatest {
                             online = it
                             readPeriods()
-                            if (it) refresh()
+                            if (it) refresh() else disconnect()
                         }
                     }
                     while (isActive) {
@@ -136,6 +137,21 @@ internal class CalendarController(
             CalendarIntent.Refresh -> refresh()
             is CalendarIntent.Remote, is CalendarIntent.Save, is CalendarIntent.Remove -> write(intent)
         }
+    }
+
+    /** 断线先清掉所有伴侣投影，再异步重算本人预览。只取消依赖在线回执的修改。 */
+    private fun disconnect(): Unit {
+        loading?.cancel()
+        rendering?.cancel()
+        if (remoteWrite) mutation?.cancel()
+        val uid = member.uid
+        update {
+            copy(online = false, inbox = emptyList(), soon = emptyList(),
+                dates = dates.filter { it.row == null || it.row.item.owner == uid },
+                all = all.filter { it.item.owner == uid })
+        }
+        render()
+        if (!state().ready) refresh()
     }
 
     /** 不留原始健康记录。暂停、失联、翻页和字段失效都先撤销前一份数据。 */
@@ -196,10 +212,11 @@ internal class CalendarController(
         loading = launchTask {
             try {
                 val local = sync.editCalendar(member.key, session) { it }
+                ensureActive()
                 if (!valid()) return@launchTask
                 update { copy(ready = true, all = local, failed = false, inbox = emptyList(), online = false) }
                 render()
-                consume(api.calendar(session))
+                if (online) consume(api.calendar(session))
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 update { copy(online = false, failed = e !is RequestFailure || e.status != 404) }
@@ -209,12 +226,13 @@ internal class CalendarController(
 
     /** 对方日程和待处理邀请不会写入离线缓存。撤回后重读即消失。 */
     private suspend fun consume(book: CalendarBook): Unit {
-        require(valid() && book.couple == member.pair.id && book.items.all {
+        currentCoroutineContext().ensureActive()
+        require(online && valid() && book.couple == member.pair.id && book.items.all {
             (it.owner == member.uid || it.owner == member.pair.partnerId) && it.plan.valid() && it.revision > 0
         })
         val local = sync.editCalendar(member.key, session) { reconcilePlans(member.uid, it, book.items) }
         currentCoroutineContext().ensureActive()
-        if (!valid()) return
+        if (!online || !valid()) return
         val shared = book.items.filter { it.owner != member.uid }
         update {
             copy(online = true, failed = false,
@@ -227,6 +245,8 @@ internal class CalendarController(
     private fun write(intent: CalendarIntent): Unit {
         if (!valid() || state().busy || !state().ready) return
         loading?.cancel()
+        remoteWrite = intent is CalendarIntent.Remote || (intent is CalendarIntent.Save &&
+            intent.before != null && intent.before.revision > 0 && intent.plan != intent.before.plan)
         update { copy(busy = true, problem = "") }
         mutation = launchTask {
             try {
@@ -265,6 +285,7 @@ internal class CalendarController(
                     "日程已变更，已保留输入。刷新后核对，可另存本机副本。" else "未能完成，请检查输入或联网重试"
                 update { copy(problem = issue, failed = true) }
             } finally {
+                remoteWrite = false
                 update { copy(busy = false) }
                 if (reload) { reload = false; refresh() }
             }

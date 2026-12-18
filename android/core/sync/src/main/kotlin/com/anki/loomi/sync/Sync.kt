@@ -396,12 +396,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         val now = Instant.now()
         val next = editCalendar(active.key, session.sessionId) { rows ->
             if (current.value.key != active.key) return@editCalendar rows
-            val due = rows.map { it.due(now) }
-            if (due.none { it != null } || !notifyCalendar(context, due.count { it != null })) rows
-            else rows.mapIndexed { index, row ->
-                val day = due[index] ?: return@mapIndexed row
-                row.copy(delivered = (row.delivered + day.toString()).takeLast(40))
-            }
+            deliverPlanReminders(rows, now) { count -> notifyCalendar(context, count) }
         }
         withContext(io) { queuePlanReminder(context, next, now) }
     }

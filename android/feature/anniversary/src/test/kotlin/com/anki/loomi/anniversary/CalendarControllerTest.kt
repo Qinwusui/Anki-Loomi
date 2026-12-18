@@ -74,6 +74,49 @@ class CalendarControllerTest {
         assertEquals(0, events.subscriptionCount.value)
     }
 
+    /** 断开时清掉伴侣预览与邀请，重连必须再次拉取，期间仍能看本人记录。 */
+    @Test fun disconnectHidesSharedRowsAndRefreshesOnReconnect(): Unit = runTest {
+        val api = mock(Api::class.java)
+        val sync = mock(Sync::class.java)
+        val online = MutableStateFlow(true)
+        val mine = PersonalPlan(invitation.copy(id = "my", owner = "me", status = PlanStatus.Private,
+            plan = plan.copy(title = "个人")))
+        val accepted = invitation.copy(id = "accepted", status = PlanStatus.Accepted)
+        `when`(sync.member).thenReturn(MutableStateFlow(member))
+        `when`(sync.editCalendar(eqString(member.key), eqString("sid"), editMatcher())).thenReturn(listOf(mine))
+        `when`(api.events).thenReturn(MutableSharedFlow())
+        `when`(api.cardOnline).thenReturn(online)
+        `when`(api.partnerCycle("sid")).thenReturn(PartnerCycle())
+        `when`(api.calendar("sid")).thenReturn(CalendarBook("pair", listOf(accepted, invitation)))
+        var state = CalendarState()
+        val controller = CalendarController(api, sync, StandardTestDispatcher(testScheduler), { date }, { emptyList() },
+            { state }, { state = state.it() }, {}, { backgroundScope.launch(block = it) })
+        controller.dispatch(CalendarIntent.Start("sid", false))
+        runCurrent()
+        assertTrue(state.online)
+        assertTrue(state.soon.any { "值班" in it.title })
+        assertEquals(listOf(invitation), state.inbox)
+        online.value = false
+        runCurrent()
+        assertFalse(state.online)
+        assertEquals(listOf(mine), state.all)
+        assertTrue(state.inbox.isEmpty())
+        assertTrue(state.dates.none { "值班" in it.title })
+        assertTrue(state.soon.none { "值班" in it.title })
+        assertTrue(state.soon.any { "个人" in it.title })
+        controller.dispatch(CalendarIntent.Refresh)
+        runCurrent()
+        assertFalse(state.online)
+        assertTrue(state.inbox.isEmpty())
+        `when`(api.calendar("sid")).thenReturn(CalendarBook("pair", listOf(mine.item)))
+        online.value = true
+        runCurrent()
+        assertTrue(state.online)
+        assertEquals(listOf(mine), state.all)
+        assertTrue(state.inbox.isEmpty())
+        controller.stop()
+    }
+
     private fun eqString(value: String): String = eq(value) ?: value
     private fun editMatcher(): (List<PersonalPlan>) -> List<PersonalPlan> =
         any<(List<PersonalPlan>) -> List<PersonalPlan>>() ?: { it }

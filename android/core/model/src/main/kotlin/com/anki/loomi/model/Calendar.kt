@@ -107,12 +107,15 @@ fun Plan.occurrences(from: LocalDate, through: LocalDate, display: ZoneId): List
 }
 
 /** WorkManager 延迟时只在尚未开始且已进入提醒窗口时投递。 */
-fun PersonalPlan.due(now: Instant): LocalDate? {
-    if (minutes !in 1..10080) return null
+fun PersonalPlan.due(now: Instant): LocalDate? = dueAnchors(now).firstOrNull()
+
+/** 一次检查覆盖提醒窗口内的所有期次，包含同一日程的多个改期。 */
+fun PersonalPlan.dueAnchors(now: Instant): List<LocalDate> {
+    if (minutes !in 1..10080) return emptyList()
     val zone = ZoneId.of(item.plan.zone)
     val day = now.atZone(zone).toLocalDate()
-    return item.plan.occurrences(day, day.plusDays(8), zone).firstOrNull {
+    return item.plan.occurrences(day, day.plusDays(8), zone).filter {
         val start = it.start.toInstant()
         now < start && now >= start.minusSeconds(minutes * 60L) && it.anchor.toString() !in delivered
-    }?.anchor
+    }.map { it.anchor }
 }

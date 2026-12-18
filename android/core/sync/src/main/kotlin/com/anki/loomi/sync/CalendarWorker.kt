@@ -23,16 +23,32 @@ class CalendarWorker(context: Context, params: WorkerParameters) : LoomiWorker(c
     }
 }
 
-/** 为最近一项预约一次性任务，定期巡检同时覆盖更远的事件。 */
-fun queuePlanReminder(context: Context, rows: List<PersonalPlan>, now: Instant): Unit {
-    val next = rows.filter { it.minutes > 0 }.mapNotNull { row ->
+/** 配对锁内只发一次合并通知。拒绝权限时不写投递记录，仍可预约其他未来提醒。 */
+internal fun deliverPlanReminders(rows: List<PersonalPlan>, now: Instant,
+    notify: (Int) -> Boolean): List<PersonalPlan> {
+    val due = rows.map { it.dueAnchors(now) }
+    val count = due.sumOf { it.size }
+    if (count == 0 || !notify(count)) return rows
+    return rows.mapIndexed { index, row ->
+        if (due[index].isEmpty()) row
+        // 允许 366 条改期集中到同一周，同时保留本周全部自然期次。
+        else row.copy(delivered = (row.delivered + due[index].map { it.toString() }).takeLast(400))
+    }
+}
+
+/** 只按未来的提醒时间排序，已到期但无法投递的项不能阻塞其他任务。 */
+internal fun nextPlanReminder(rows: List<PersonalPlan>, now: Instant): Instant? =
+    rows.filter { it.minutes > 0 }.mapNotNull { row ->
         val zone = ZoneId.of(row.item.plan.zone)
         val day = now.atZone(zone).toLocalDate()
         row.item.plan.occurrences(day, day.plusDays(40), zone).firstOrNull {
-            it.start.toInstant() > now && it.anchor.toString() !in row.delivered
+            it.start.toInstant().minusSeconds(row.minutes * 60L) > now && it.anchor.toString() !in row.delivered
         }?.start?.toInstant()?.minusSeconds(row.minutes * 60L)
-    }.minOrNull() ?: return
-    if (next <= now) return
+    }.minOrNull()
+
+/** 为最近一项预约一次性任务，定期巡检同时覆盖更远的事件。 */
+fun queuePlanReminder(context: Context, rows: List<PersonalPlan>, now: Instant): Unit {
+    val next = nextPlanReminder(rows, now) ?: return
     val delay = next.toEpochMilli() - now.toEpochMilli()
     val request = OneTimeWorkRequestBuilder<CalendarWorker>().setInitialDelay(delay, TimeUnit.MILLISECONDS).build()
     WorkManager.getInstance(context).enqueueUniqueWork("loomi.calendar.next", ExistingWorkPolicy.REPLACE, request)

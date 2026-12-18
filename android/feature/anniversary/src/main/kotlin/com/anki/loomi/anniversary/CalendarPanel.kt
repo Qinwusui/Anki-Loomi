@@ -34,7 +34,8 @@ internal fun CalendarPanel(s: CalendarState, today: LocalDate, send: (CalendarIn
     val date = s.selected ?: today
     val enabled = member.writable && s.ready && !s.busy
     var editor by remember(s.saved) { mutableStateOf<Editor?>(null) }
-    var detail by remember(s.saved) { mutableStateOf<CalendarLine?>(null) }
+    // 不在详情导航状态持有已撤回的伴侣日程内容。
+    var detail by remember(s.saved) { mutableStateOf<Pair<String, LocalDate?>?>(null) }
     var all by remember { mutableStateOf(false) }
     val edit = editor
     val selected = detail
@@ -43,9 +44,9 @@ internal fun CalendarPanel(s: CalendarState, today: LocalDate, send: (CalendarIn
         return
     }
     if (selected != null) {
-        val row = s.all.find { it.item.id == selected.row?.item?.id }
+        val row = s.all.find { it.item.id == selected.first }
         if (row != null) {
-            CalendarDetails(row, selected.anchor, s, { detail = null }, {
+            CalendarDetails(row, selected.second, s, { detail = null }, {
                 editor = Editor(row, it, date)
             }, send)
             return
@@ -86,7 +87,7 @@ internal fun CalendarPanel(s: CalendarState, today: LocalDate, send: (CalendarIn
             items(s.all, key = { it.item.id }) { row ->
                 val item = row.item
                 LifeButton("${item.plan.title} · ${item.plan.date} · ${item.syncLabel()}", "cal.manage.${item.id}") {
-                    detail = CalendarLine(date, item.plan.title, row)
+                    detail = item.id to null
                 }
             }
         } else {
@@ -111,7 +112,7 @@ internal fun CalendarPanel(s: CalendarState, today: LocalDate, send: (CalendarIn
                 val row = line.row
                 val text = "${line.date}  ${line.title}"
                 if (row == null) Text(text)
-                else LifeButton(text, "cal.line.${row.item.id}.${line.anchor}.${line.date}") { detail = line }
+                else LifeButton(text, "cal.line.${row.item.id}.${line.anchor}.${line.date}") { detail = row.item.id to line.anchor }
             }
         }
     }
@@ -197,7 +198,12 @@ private fun CalendarDetails(row: PersonalPlan, anchor: LocalDate?, s: CalendarSt
         LifeButton("返回日历", "cal.back", enabled = !s.busy, click = back)
         PlanPreview(item.plan)
         Text(item.syncLabel())
-        if (row.minutes > 0) Muted("本机提前 ${row.minutes} 分钟提醒")
+        if (row.minutes > 0) {
+            Muted("本机提前 ${row.minutes} 分钟提醒")
+            if (mine && shared) LifeButton("关闭本机提醒", "cal.mute", enabled = enabled) {
+                send(CalendarIntent.Save(item, item.plan, 0, item.id))
+            }
+        }
         if (s.problem.isNotEmpty()) Muted(s.problem)
         if (mine && !shared) {
             if (anchor != null && item.plan.rhythm != Rhythm.Once) {

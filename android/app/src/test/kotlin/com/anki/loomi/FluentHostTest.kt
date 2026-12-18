@@ -222,6 +222,28 @@ class FluentHostTest {
         ui.runOnIdle { assertTrue(sent.contains(LifeAction.Calendar(CalendarIntent.Remote(item, PlanAction.Accept)))) }
     }
 
+    /** 已邀请及已加入的本人日程都可离线关闭提醒，无须先撤回。 */
+    @Test fun calendarInviterCanMutePendingAndAcceptedWithoutWithdrawing(): Unit {
+        val sent = mutableListOf<LifeAction>()
+        val today = LocalDate.of(2026, 12, 18)
+        val item = CalendarItem("one", "mine", 1, PlanStatus.Pending,
+            Plan("夜班", today.toString(), "22:00", "07:00", "UTC"))
+        var row by mutableStateOf(PersonalPlan(item, 30))
+        paired {
+            LifeHomeScreen(LifeHomeState(today = today, preferences = LifePreferences(),
+                calendar = CalendarState(ready = true, all = listOf(row))), { sent.add(it) }, {}, {}, {})
+        }
+        node("life.quick.Calendar").performClick()
+        node("cal.manage").performClick()
+        node("cal.manage.one").performScrollTo().performClick()
+        node("cal.mute").performScrollTo().performClick()
+        ui.runOnIdle { row = row.copy(item = item.copy(status = PlanStatus.Accepted, revision = 2)) }
+        node("cal.mute").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(listOf(item, row.item).map { LifeAction.Calendar(CalendarIntent.Save(it, it.plan, 0, it.id)) }, sent)
+        }
+    }
+
     /** 调整排序、跳过示例、进入日历与待处理走相同真实回调。 */
     @Test fun lifeControlsAreActionable() {
         var s by mutableStateOf(LifeHomeState(preferences = LifePreferences(), failedMessages = 2, datesFailed = true))

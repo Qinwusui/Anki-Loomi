@@ -5,9 +5,30 @@ import org.junit.Assert.*
 import com.anki.loomi.model.*
 import kotlinx.coroutines.test.runTest
 import java.time.LocalDate
+import java.time.Instant
 import java.io.IOException
 
 class ScheduleTest {
+    /** 一次登记全部已到期锚点，不影响几分钟后另一个提醒。 */
+    @Test fun everyDueOccurrenceIsMergedAndFutureAlarmIsStillQueued(): Unit {
+        val now = Instant.parse("2026-12-21T08:00:00Z")
+        val weekdays = Plan("排班", "2026-12-21", "09:00", "10:00", "UTC", rhythm = Rhythm.Weekdays)
+        val item = CalendarItem("first", "me", 0, PlanStatus.Private, weekdays)
+        val once = item.copy(id = "second", plan = weekdays.copy(start = "08:06", rhythm = Rhythm.Once))
+        val rows = listOf(PersonalPlan(item, 10080), PersonalPlan(once, 1))
+        val times = mutableListOf<Int>()
+        val delivered = deliverPlanReminders(rows, now) { times.add(it) }
+        assertEquals(listOf(5), times)
+        assertEquals(listOf("2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25"),
+            delivered.first().delivered)
+        assertEquals(delivered, deliverPlanReminders(delivered, now) { fail("重复投递"); false })
+        val next = Instant.parse("2026-12-21T08:05:00Z")
+        assertEquals(next, nextPlanReminder(delivered, now))
+        assertEquals(rows, deliverPlanReminders(rows, now) { false })
+        assertEquals(next, nextPlanReminder(rows, now))
+        assertEquals(listOf("2026-12-21"), deliverPlanReminders(delivered, next) { it == 1 }.last().delivered)
+    }
+
     @Test fun lunarNewYearAndAutumnFestival() {
         val spring = Entry(calendarType = "lunar", lunarMonth = 1, lunarDay = 1)
         assertEquals(1L, anniversaryDays(spring, LocalDate.parse("2025-01-28")))

@@ -38,8 +38,9 @@ internal data class PaymentRules(
         enabled.all { !it.bank || it in templates } && (PaymentSource.Custom !in enabled || bankPackage(customPackage))
 
     /** 不按前缀、名称或通配符匹配，用户选择的额外银行也必须有规则。 */
-    fun sourceFor(pkg: String): PaymentSource? = enabled.singleOrNull {
-        if (it == PaymentSource.Custom) bankPackage(customPackage) && customPackage == pkg else it.pkg == pkg
+    fun sourceFor(pkg: String, defaultSms: String? = null): PaymentSource? = enabled.singleOrNull {
+        if (it == PaymentSource.Custom) pkg != defaultSms && bankPackage(customPackage) && customPackage == pkg
+        else it.pkg == pkg
     }
 
     /** 试算只反馈命中字段，绝不把通知、卡号、金额、商户或具体时刻回显到结果。 */
@@ -51,8 +52,17 @@ internal data class PaymentRules(
     }
 }
 
+/** 即使换了默认处理器，常见短信应用也不能充当自选银行。 */
+private val messagingPackages = setOf(
+    "com.android.mms", "com.android.messaging", "com.google.android.apps.messaging",
+    "com.samsung.android.messaging", "com.sonyericsson.conversations", "com.htc.sense.mms",
+    "com.huawei.message", "com.miui.mms", "com.coloros.mms", "com.oppo.mms", "com.vivo.mms",
+    "com.oneplus.mms", "org.thoughtcrime.securesms", "com.whatsapp", "org.telegram.messenger",
+)
+
 /** 只接受 Android 应用包名，不允许复用内置来源绕过判定。 */
 private fun bankPackage(pkg: String): Boolean {
+    if (pkg.lowercase() in messagingPackages) return false
     if (pkg.length !in 3..200 || '.' !in pkg || PaymentSource.entries.any { it.pkg == pkg }) return false
     return pkg.split('.').all { part ->
         part.isNotEmpty() && part.first().isLetter() && part.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '_' }

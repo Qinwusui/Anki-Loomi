@@ -37,14 +37,20 @@ internal fun reviewBills(
     rows: List<Bill>, history: List<Transaction>, journal: List<BillLine>, zone: ZoneId, includeBatch: Boolean = true,
 ): List<BillReview> {
     val orders = mutableMapOf<String, BillMatch>()
+    // 更新后的通知发布时间会变。没有商户时按事件摘要提示，不能静默丢弃同额新交易。
+    val updates = mutableMapOf<String, BillMatch>()
     val dates = mutableMapOf<Fingerprint, BillMatch>()
     val coarse = mutableMapOf<Fingerprint, BillMatch>()
     val minutes = mutableMapOf<Pair<Fingerprint, Long>, BillMatch>()
     val fractions = mutableMapOf<Triple<Fingerprint, Long, String>, BillMatch>()
     val previous = journal.filter { it.stage == Stage.Saved }.associateBy { it.transaction?.id }
-    fun index(entry: BillMatch, seconds: Long, digest: String, add: Boolean = true): BillMatch? {
+    fun index(entry: BillMatch, seconds: Long, digest: String, event: String, add: Boolean = true): BillMatch? {
         val exact = if (digest.isEmpty()) null else if (add) orders.putIfAbsent(digest, entry) else orders[digest]
-        if (entry.merchant.isBlank() || seconds <= 0) return exact?.copy(exact = true)
+        if (entry.merchant.isBlank() || seconds <= 0) {
+            val eventKey = "$event/${entry.direction}/${entry.amount}"
+            val update = if (event.isEmpty()) null else if (add) updates.putIfAbsent(eventKey, entry) else updates[eventKey]
+            return exact?.copy(exact = true) ?: update
+        }
         val day = Instant.ofEpochSecond(seconds).atZone(zone).toLocalDate().toEpochDay()
         val key = Fingerprint(entry.merchant.trim().lowercase(), entry.direction, entry.amount, day)
         val sameDay = if (add) dates.putIfAbsent(key, entry) else dates[key]
@@ -70,13 +76,13 @@ internal fun reviewBills(
         val time = old?.time?.takeIf { old.seconds == tx.occurredAt } ?: tx.occurredAt.ledgerTime(zone)
         val entry = BillMatch(false, old?.source ?: "账本", tx.note, time, tx.amountCents,
             if (tx.txType == "income") "收入" else "支出", tx.category, tx.accountId, tx.id)
-        index(entry, tx.occurredAt, old?.digest.orEmpty())
+        index(entry, tx.occurredAt, old?.digest.orEmpty(), old?.eventDigest.orEmpty())
     }
     val result = mutableListOf<BillReview>()
     for ((i, bill) in rows.withIndex()) {
         val entry = BillMatch(false, "第 ${i + 1} 笔 · ${bill.source}", bill.merchant, bill.time,
             bill.amount, bill.direction, bill.category)
-        val duplicate = if (bill.selectable) index(entry, bill.seconds, bill.digest, includeBatch) else null
+        val duplicate = if (bill.selectable) index(entry, bill.seconds, bill.digest, bill.eventDigest, includeBatch) else null
         result += BillReview(bill, duplicate)
     }
     return result

@@ -54,6 +54,7 @@ internal fun PaymentSettings(state: BillState, send: (ImportAction) -> Unit): Un
         Heading(if (state.active && granted) "通知记账已开启" else "通知记账已暂停")
         Muted("Android 通知访问可读取所有应用的通知。恋屿只解析你勾选的来源，不读取短信或联系人。原文不保存、不上传，草稿仅本人在本机可见。")
         Muted("不授权或通知内容不足时，仍可返回选择账单文件。")
+        Muted("通知服务断开或应用进程重启后，请回来重新保存开启。")
         Actions {
             Action("返回导入", "payments.back", !state.busy) { send(ImportAction.Back) }
             Action(if (granted) "去系统撤权" else "授权通知访问", "payments.access", !state.busy) {
@@ -106,11 +107,13 @@ internal fun PaymentSettings(state: BillState, send: (ImportAction) -> Unit): Un
                 }
             }
         }
-        if (!rules.valid) Muted("请勾选来源，检查每个已选银行及自定义规则。")
+        val bankAllowed = remember(rules, granted) { context.bankAllowed(rules) }
+        if (!bankAllowed) Muted("请核对自选银行包名，不能使用短信或聊天应用。")
+        else if (!rules.valid) Muted("请勾选来源，检查每个已选银行及自定义规则。")
         if (!granted) Muted("尚未授权。系统授权后仍需本人保存开启。")
         FluentButton("保存并开启", ButtonStyle.Primary,
             Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("payments.start"),
-            enabled = granted && rules.valid && !state.busy) { send(ImportAction.Start(rules)) }
+            enabled = granted && rules.valid && bankAllowed && !state.busy) { send(ImportAction.Start(rules)) }
     }
 }
 

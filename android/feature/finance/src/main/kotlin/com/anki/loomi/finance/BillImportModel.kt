@@ -21,6 +21,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
@@ -144,12 +145,13 @@ internal class BillImportModel(
                 }
             }
             is ImportAction.Start -> work {
-                require(intent.rules.valid && app.paymentGranted())
-                changeInbox { it.copy(rules = intent.rules, activeSession = paymentDigest(session),
+                require(intent.rules.valid && app.paymentGranted() && app.bankAllowed(intent.rules))
+                val proof = paymentConsent.proof(session)
+                changeInbox { it.copy(rules = intent.rules, activeSession = proof,
                     started = System.currentTimeMillis()) }
                 reduce { copy(settings = false) }
             }
-            ImportAction.Pause -> work { changeInbox { it.copy(activeSession = "") } }
+            ImportAction.Pause -> work { changeInbox { it.afterAccessChange(false) } }
             is ImportAction.SkipNotice -> work {
                 require(state.value.reviewingNotices && state.value.rows.any { it.bill.digest == intent.digest })
                 changeInbox { it.consume(setOf(intent.digest)) }
@@ -203,7 +205,8 @@ internal class BillImportModel(
         observing?.cancel()
         observing = perform {
             withContext(io) {
-                sync.archive().observePaymentInbox(owner.key).distinctUntilChanged().collect { payload ->
+                sync.archive().observePaymentInbox(owner.key).distinctUntilChanged()
+                    .combine(paymentConsent.changes) { payload, _ -> payload }.collect { payload ->
                     if (valid(owner)) showInbox(payload.toInbox())
                 }
             }
@@ -211,7 +214,7 @@ internal class BillImportModel(
     }
 
     private fun showInbox(value: PaymentInbox) {
-        val enabled = value.activeSession == paymentDigest(session)
+        val enabled = value.activeSession == paymentConsent.proof(session) && app.paymentGranted()
         reduce { copy(inbox = value, active = enabled) }
     }
 

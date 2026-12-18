@@ -187,14 +187,17 @@ class BillPanelTest {
         val notification = Notification()
         notification.extras.putString(Notification.EXTRA_TITLE, "微信支付")
         notification.extras.putString(Notification.EXTRA_TEXT, "支付成功8元")
-        assertNotNull(notification.paymentText())
+        assertNotNull(notification.paymentText(PaymentSource.WeChat))
+        notification.extras.putString(Notification.EXTRA_TITLE, "好友")
+        assertNull(notification.paymentText(PaymentSource.WeChat))
+        notification.extras.putString(Notification.EXTRA_TITLE, "微信支付")
         for (field in listOf(Notification.EXTRA_BIG_TEXT, Notification.EXTRA_SUB_TEXT,
             Notification.EXTRA_TITLE_BIG, Notification.EXTRA_SUMMARY_TEXT)) {
             notification.extras.putString(field, "验证码")
-            assertNull(notification.paymentText())
+            assertNull(notification.paymentText(PaymentSource.WeChat))
             notification.extras.remove(field)
         }
         notification.flags = Notification.FLAG_GROUP_SUMMARY
-        assertNull(notification.paymentText())
+        assertNull(notification.paymentText(PaymentSource.WeChat))
     }
 }

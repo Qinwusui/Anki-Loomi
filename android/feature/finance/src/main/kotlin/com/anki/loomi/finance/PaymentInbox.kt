@@ -3,9 +3,12 @@ package com.anki.loomi.finance
 import androidx.compose.runtime.Immutable
 import com.anki.loomi.database.Snapshot
 import com.anki.loomi.model.codec
+import com.anki.loomi.model.messageKey
 import com.anki.loomi.sync.Sync
 import java.security.MessageDigest
 import java.time.ZoneId
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -13,6 +16,22 @@ import kotlinx.serialization.Serializable
 /** 事件标识和当前登录会话只留单向摘要，切换会话后需要重新开启。 */
 internal fun paymentDigest(value: String): String =
     MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).toHexString()
+
+/** 只有本进程中的当前连接可以继续使用授权。断开和进程重建后必须由本人重新开启。 */
+internal class PaymentConsent {
+    private val generation = MutableStateFlow(messageKey())
+    val changes = generation.asStateFlow()
+
+    /** 持久化的摘要无法跨进程恢复授权。 */
+    fun proof(session: String): String = paymentDigest("${generation.value}/$session")
+
+    /** 同步使旧授权失效，无需依赖销毁时可能已被取消的数据库任务。 */
+    fun disconnect(): Unit {
+        generation.value = messageKey()
+    }
+}
+
+internal val paymentConsent = PaymentConsent()
 
 /** 限制单条 SQLCipher 快照大小。达到上限时保留所有未处理项，停止接收新通知。 */
 internal const val MAX_PENDING_PAYMENTS = 500
@@ -23,19 +42,22 @@ internal data class PaymentInbox(
     val pending: List<Bill> = emptyList(), val seen: List<String> = emptyList(),
     val started: Long = 0,
 ) {
+    /** 恢复系统权限不会让已暂停的来源自行开启。 */
+    fun afterAccessChange(granted: Boolean): PaymentInbox = if (granted) this else copy(activeSession = "")
+
     /** 来源和登录校验之后才向系统取正文，拒绝追溯授权前的通知。 */
     fun recognize(
         pkg: String, granted: Boolean, session: String, event: String, posted: Long, zone: ZoneId,
-        read: () -> PaymentText?,
+        read: (PaymentSource) -> PaymentText?,
     ): Bill? {
         if (!granted || session.isEmpty() || activeSession != session || posted < started ||
             pending.size >= MAX_PENDING_PAYMENTS) return null
         val source = rules.sourceFor(pkg) ?: return null
-        val text = read() ?: return null
+        val text = read(source) ?: return null
         if (!source.accepts(text.title)) return null
         val bill = parsePayment(source, rules.templates[source].orEmpty(), text.body, posted, zone) ?: return null
         val id = paymentDigest("$pkg/$event/$posted/${bill.amount}/${bill.direction}/${bill.merchant}")
-        return bill.copy(digest = id)
+        return bill.copy(digest = id, eventDigest = paymentDigest("$pkg/$event"))
     }
 
     /** 同一事件重放不会把已跳过、已关联或已确认的通知再次送审。 */

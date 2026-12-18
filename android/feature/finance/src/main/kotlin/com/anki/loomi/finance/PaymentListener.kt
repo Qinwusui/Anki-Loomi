@@ -7,6 +7,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
+import android.provider.Telephony
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.anki.loomi.network.Api
@@ -40,18 +41,29 @@ internal fun Context.paymentGranted(): Boolean {
     }
 }
 
-/** 不拼接隐藏字段。折叠内容不同、分组、多消息或附带副标题时整条放弃。 */
-internal fun Notification.paymentText(): PaymentText? {
+/** 设置时和每次自选银行通知到达时重新确认，防止更换默认短信应用绕过排除。 */
+internal fun Context.bankAllowed(rules: PaymentRules): Boolean {
+    if (PaymentSource.Custom !in rules.enabled) return true
+    return try {
+        rules.sourceFor(rules.customPackage, Telephony.Sms.getDefaultSmsPackage(this)) == PaymentSource.Custom
+    } catch (_: SecurityException) {
+        false
+    }
+}
+
+/** 先核验支付标题再访问正文，不拼接分组、折叠内容或带有其他字段的通知。 */
+internal fun Notification.paymentText(source: PaymentSource): PaymentText? {
     if (flags and (Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_ONGOING_EVENT) != 0) return null
     val data = extras ?: return null
+    val title = data.getCharSequence(Notification.EXTRA_TITLE) ?: return null
+    if (title.length !in 1..32 || !source.accepts(title.toString())) return null
     if (data.containsKey(Notification.EXTRA_MESSAGES) || data.containsKey(Notification.EXTRA_TEXT_LINES) ||
         data.getCharSequence(Notification.EXTRA_SUB_TEXT) != null || data.getCharSequence(Notification.EXTRA_INFO_TEXT) != null) return null
     if (data.getCharSequence(Notification.EXTRA_TITLE_BIG) != null ||
         data.getCharSequence(Notification.EXTRA_SUMMARY_TEXT) != null) return null
-    val title = data.getCharSequence(Notification.EXTRA_TITLE) ?: return null
     val text = data.getCharSequence(Notification.EXTRA_TEXT) ?: return null
     val expanded = data.getCharSequence(Notification.EXTRA_BIG_TEXT)
-    if (title.length !in 1..32 || text.length !in 1..PAYMENT_LIMIT ||
+    if (text.length !in 1..PAYMENT_LIMIT ||
         (expanded != null && (expanded.length != text.length || !expanded.toString().contentEquals(text)))) return null
     return PaymentText(title.toString(), text.toString())
 }
@@ -80,7 +92,7 @@ class PaymentListener : NotificationListenerService(), KoinComponent {
                     val box = payload.toInbox()
                     val session = api.sessions.first()
                     ensureActive()
-                    allowed = if (session != null && box.activeSession == paymentDigest(session.sessionId)) {
+                    allowed = if (session != null && box.activeSession == paymentConsent.proof(session.sessionId)) {
                         key to box.rules
                     } else null
                 }
@@ -99,10 +111,15 @@ class PaymentListener : NotificationListenerService(), KoinComponent {
                 if (inbox.activeSession.isBlank() || inbox.rules.sourceFor(sbn.packageName) == null) return@updateInbox inbox
                 val auth = api.sessions.first()
                 if (sync.member.value.key != owner.key || auth?.user?.id != owner.uid) return@updateInbox inbox
-                val bill = inbox.recognize(sbn.packageName, paymentGranted(), paymentDigest(auth.sessionId),
-                    sbn.key, sbn.postTime, ZoneId.systemDefault()) { sbn.notification.paymentText() } ?: return@updateInbox inbox
+                val proof = paymentConsent.proof(auth.sessionId)
+                val bill = inbox.recognize(sbn.packageName, paymentGranted(), proof,
+                    sbn.key, sbn.postTime, ZoneId.systemDefault()) { source ->
+                    if (source == PaymentSource.Custom && !bankAllowed(inbox.rules)) null
+                    else sbn.notification.paymentText(source)
+                } ?: return@updateInbox inbox
                 ensureActive()
-                if (auth.sessionId == api.sessions.first()?.sessionId && paymentGranted()) inbox.add(bill) else inbox
+                if (auth.sessionId == api.sessions.first()?.sessionId && paymentGranted() &&
+                    paymentConsent.proof(auth.sessionId) == proof) inbox.add(bill) else inbox
             }
         }.invokeOnCompletion { permits.release() }
     }
@@ -115,6 +132,7 @@ class PaymentListener : NotificationListenerService(), KoinComponent {
 
     /** 注销后立即阻断新事件并取消排队中的存储任务。 */
     private fun stopListening() {
+        if (host != null) paymentConsent.disconnect()
         host?.cancel()
         host = null
         allowed = null

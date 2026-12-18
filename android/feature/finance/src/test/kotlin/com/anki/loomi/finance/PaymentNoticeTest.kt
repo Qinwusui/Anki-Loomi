@@ -1,6 +1,7 @@
 package com.anki.loomi.finance
 
 import com.anki.loomi.model.codec
+import com.anki.loomi.model.Transaction
 import java.time.ZoneId
 import org.junit.Assert.*
 import org.junit.Test
@@ -15,7 +16,7 @@ class PaymentNoticeTest {
         text: String = input, title: String = "微信支付", rules: PaymentRules = rule,
         source: PaymentSource = wx, granted: Boolean = true, session: String = "login",
     ): Bill? = PaymentInbox(rules, "login").recognize(
-        source.pkg, granted, session, "event", 1_800_000_000_000, zone,
+        source.pkg, granted, session, "fixture-notice-payload-7b32", 1_800_000_000_000, zone,
     ) { PaymentText(title, text) }
 
     @Test fun rejectedSourcesNeverReadText() {
@@ -38,7 +39,11 @@ class PaymentNoticeTest {
         assertFalse(bill.selected)
         assertTrue("通知时间" in bill.status)
         assertFalse(codec.encodeToString(bill).contains(input))
-        assertFalse(codec.encodeToString(bill).contains("event"))
+        assertTrue(bill.eventDigest.matches(Regex("[a-f0-9]{64}")))
+        assertNotEquals(bill.digest, bill.eventDigest)
+        val stored = PaymentInbox(rule, "login").add(bill).snapshot("me/pair").payload
+        assertFalse(stored.contains("fixture-notice-payload-7b32"))
+        assertFalse(stored.contains(input))
         val income = read("支付宝到账0.01元", "支付宝", PaymentRules(setOf(PaymentSource.Alipay)), PaymentSource.Alipay)
         assertEquals("收入", income?.direction)
         assertEquals(1L, income?.amount)
@@ -105,6 +110,55 @@ class PaymentNoticeTest {
         assertEquals(setOf(notice.digest), selected.consumedNotices())
         assertTrue(selected.edit(ImportAction.PairNotice(0)).consumedNotices().isEmpty())
         assertEquals(setOf(notice.digest), s.edit(ImportAction.ReviewNotices).edit(ImportAction.Normal).consumedNotices())
+    }
+
+    @Test fun blockedPackagesNeverReadNotificationBody() {
+        for (pkg in listOf("com.android.mms", "com.google.android.apps.messaging", "org.sample.sms")) {
+            val custom = PaymentSource.Custom
+            val rules = PaymentRules(setOf(custom), mapOf(custom to "{方向}{金额}元"), pkg)
+            assertNull(rules.sourceFor(pkg, defaultSms = "org.sample.sms"))
+        }
+    }
+
+    @Test fun reconnectRequiresFreshConsentButKeepsOldDrafts() {
+        val draft = requireNotNull(read())
+        val consent = PaymentConsent()
+        val proof = consent.proof("login")
+        val box = PaymentInbox(rule, proof).add(draft)
+        consent.disconnect()
+        for (reconnected in listOf(consent, PaymentConsent())) {
+            assertNull(box.recognize(wx.pkg, true, reconnected.proof("login"), "new", 1000, zone) {
+                error("旧授权失效")
+            })
+        }
+        val paused = box.afterAccessChange(false)
+        assertEquals(listOf(draft), paused.pending)
+        assertNull(paused.afterAccessChange(true).recognize(wx.pkg, true, proof, "new", 1000, zone) {
+            error("撤权后重连不得读取")
+        })
+    }
+
+    @Test fun repeatedNotificationUpdatesAndSeparateEventsNeedDifferentReview() {
+        val base = PaymentInbox(rule, "login")
+        fun item(key: String, millis: Long) = requireNotNull(
+            base.recognize(wx.pkg, true, "login", key, millis, zone) { PaymentText("微信支付", "支付成功5元") }
+        )
+        val first = item("a", 100000)
+        val replay = item("a", 100500)
+        val other = item("b", 101000)
+        val inbox = base.add(first).add(replay).add(other)
+        assertEquals(3, inbox.pending.size)
+        val rows = BillState(inbox = inbox).edit(ImportAction.ReviewNotices).edit(ImportAction.Normal).rows
+        assertEquals(2, rows.count { it.bill.selected })
+        assertNotNull(rows.last().match)
+        val original = Transaction("existing", "pair", "wallet", operatorId = "me",
+            txType = "expense", amountCents = 500, category = "其他", note = "", occurredAt = first.seconds)
+        val line = BillLine("batch", 1L, 0, first, "wallet", Stage.Saved, original)
+        val history = reviewBills(listOf(replay, other), listOf(original), listOf(line), zone).selectNormal()
+        assertFalse(history.first().bill.selected)
+        assertTrue(history.last().bill.selected)
+        assertNotNull(history.first().match)
+        assertTrue(BillState(rows = history).edit(ImportAction.Toggle(0)).rows.first().bill.selected)
     }
 
     @Test fun manuallyChosenBankMustMatchEntirePackageAndRule() {

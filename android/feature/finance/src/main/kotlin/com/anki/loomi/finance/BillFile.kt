@@ -18,6 +18,7 @@ internal data class Bill(
     val direction: String, val amount: Long, val category: String, val status: String,
     val digest: String, val problem: String = "", val special: Boolean = false,
     val selected: Boolean = false,
+    val eventDigest: String = "",
 ) {
     val kind: String get() = if (direction == "支出") "expense" else "income"
     val selectable: Boolean get() = problem.isEmpty()

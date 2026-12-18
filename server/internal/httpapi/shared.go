@@ -30,7 +30,7 @@ func (a *API) shared(v *gin.RouterGroup) {
 	v.POST("/chat/media/cancel", route(a.cancelAttachments))
 	v.GET("/media/sign/:id", route(a.sign))
 	v.GET("/media/download/:id", route(a.download))
-	for _, path := range []string{"chat/messages", "plaza/posts", "plaza/posts/:id/reactions", "plaza/albums", "plaza/albums/:id/photos", "plaza/guestbook", "finance/accounts", "finance/assets", "finance/jars", "finance/places", "finance/transactions", "calendar", "todos", "anniversaries", "ldr/daily", "ldr/capsules", "ldr/footprints", "ldr/wishes", "ldr/cowatch"} {
+	for _, path := range []string{"chat/messages", "plaza/posts", "plaza/posts/:id/reactions", "plaza/albums", "plaza/albums/:id/photos", "plaza/guestbook", "finance/accounts", "finance/assets", "finance/jars", "finance/places", "finance/transactions", "calendar", "chores", "todos", "anniversaries", "ldr/daily", "ldr/capsules", "ldr/footprints", "ldr/wishes", "ldr/cowatch"} {
 		v.GET("/"+path, route(a.data))
 		v.POST("/"+path, route(a.data))
 	}
@@ -359,6 +359,17 @@ func (a *API) data(c *gin.Context) (any, error) {
 			return result, err
 		}
 		event = "calendar.changed"
+	case "chores":
+		input, e := body[store.ChoreChange](c, write)
+		if e != nil {
+			return nil, e
+		}
+		op = func(ctx context.Context, g store.Group) (any, error) {
+			result, changed, err := g.Chores.Chores(ctx, input)
+			fresh = changed
+			return result, err
+		}
+		event = "chores.changed"
 	case "todos":
 		input, e := body[store.TodoChange](c, write)
 		if e != nil {
@@ -483,7 +494,7 @@ func (a *API) data(c *gin.Context) (any, error) {
 	if write && event != "" && fresh {
 		// Only invalidate the ledger. Investment details belong on the authorized read path.
 		payload := result
-		if path == "calendar" || path == "todos" || path == "finance/assets" || path == "finance/jars" || path == "finance/places" {
+		if path == "calendar" || path == "chores" || path == "todos" || path == "finance/assets" || path == "finance/jars" || path == "finance/places" {
 			payload = nil
 		}
 		a.Hub.Publish(pair, uid, event, payload)

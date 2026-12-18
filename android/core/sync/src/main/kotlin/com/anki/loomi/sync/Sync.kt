@@ -394,6 +394,22 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         purchaseUpdates.update { it + 1 }
     }
 
+    /** 仅本机家务与解绑共用配对锁，拒绝跨登录或带积分的快照。 */
+    suspend fun editChores(key: String, session: String, edit: (List<Chore>) -> List<Chore>): List<Chore> =
+        withContext(io) {
+            gate.withLock {
+                val identity = current.value
+                require(identity.writable && identity.acceptsFinance(key) && api.sessions.first()?.sessionId == session)
+                val dao = archive()
+                val old = dao.read(key, "chores")?.let { codec.decodeFromString<List<Chore>>(it) }.orEmpty()
+                val next = edit(old)
+                require(next.distinctBy { it.id }.size == next.size && next.all { it.privateFor(identity.uid) })
+                require(current.value.key == key && api.sessions.first()?.sessionId == session)
+                if (next != old) dao.put(lifeSnapshot(key, "chores", codec.encodeToString(next)))
+                next
+            }
+        }
+
     /** 待办与日历共用配对锁，隔离会话和冷静期。 */
     suspend fun editTodos(key: String, session: String, edit: (TodoStore) -> TodoStore): TodoStore =
         withContext(io) {

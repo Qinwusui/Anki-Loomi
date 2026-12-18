@@ -40,7 +40,7 @@ fun LifeHomeRoute(anniversary: () -> Unit, chat: () -> Unit, finance: () -> Unit
     }
 }
 
-private enum class Panel { Shopping, Tasks, Exchange, Calendar, All, Pending, Device }
+private enum class Panel { Chores, Shopping, Tasks, Exchange, Calendar, All, Pending, Device }
 
 /** 首页保留常驻纪念和待处理，手机单栏、平板双栏复用同一内容。 */
 @Composable
@@ -60,6 +60,7 @@ fun LifeHomeScreen(
     val next = decisions?.pendingAction
     val quick = remember(prefs, decision != null) { prefs?.quick(decision != null).orEmpty() }
     val calendar = state.calendar
+    val chores = state.chores
     val tasks = state.todos
     val uid = member.uid
     val upcoming = remember(tasks.rows, state.today, uid) {
@@ -71,7 +72,8 @@ fun LifeHomeScreen(
     val devicePending = calendar.device.orEmpty().count {
         it.difference == DeviceDifference.Conflict || it.difference == DeviceDifference.Delete
     } + (if (calendar.deviceIssue.isNotEmpty()) 1 else 0)
-    val pending = tasks.inbox(uid).size + (if (tasks.problem.isNotEmpty()) 1 else 0) + devicePending + calendar.inbox.size + (if (calendar.failed) 1 else 0) + state.failedMessages + (if (next != null) 1 else 0) +
+    val choreInbox = chores.inbox(uid)
+    val pending = choreInbox.size + (if (chores.problem.isNotEmpty()) 1 else 0) + tasks.inbox(uid).size + (if (tasks.problem.isNotEmpty()) 1 else 0) + devicePending + calendar.inbox.size + (if (calendar.failed) 1 else 0) + state.failedMessages + (if (next != null) 1 else 0) +
         (if (state.datesFailed || state.localFailed) 1 else 0)
     var panel by rememberSaveable(member.key) { mutableStateOf<Panel?>(null) }
     fun close() {
@@ -88,7 +90,7 @@ fun LifeHomeScreen(
             LifeShortcut.Finance -> finance()
             LifeShortcut.Todo -> panel = Panel.Tasks
             LifeShortcut.Shopping -> panel = Panel.Shopping
-            LifeShortcut.Chores,
+            LifeShortcut.Chores -> panel = Panel.Chores
             LifeShortcut.Habit, LifeShortcut.Travel, LifeShortcut.Collection -> Unit
         }
     }
@@ -147,6 +149,9 @@ fun LifeHomeScreen(
         }
     })
     when (panel) {
+        Panel.Chores -> FluentSheet("家务", ::close, Modifier.imePadding().testTag("life.chores")) {
+            ChorePanel(chores) { send(LifeAction.Housework(it)) }
+        }
         Panel.Shopping -> FluentSheet("购物", ::close, Modifier.imePadding().testTag("life.shopping")) {
             if (checkout == null) Muted("当前版本不支持购后记账")
             else ShoppingPanel(tasks, { panel = Panel.Exchange }, checkout,
@@ -171,6 +176,12 @@ fun LifeHomeScreen(
             }
             if (tasks.problem.isNotEmpty()) {
                 LifeButton("待办 · ${tasks.problem}", "life.todo.issue") { panel = Panel.Tasks }
+            }
+            if (chores.problem.isNotEmpty()) {
+                LifeButton("家务 · ${chores.problem}", "life.chore.issue") { panel = Panel.Chores }
+            }
+            choreInbox.forEach { row ->
+                ChoreProposalCard(row, row.day(chores.now), chores.online && !chores.busy) { send(LifeAction.Housework(it)) }
             }
             TodoInbox(tasks) { send(LifeAction.Tasks(it)) }
             CalendarInbox(calendar) { send(LifeAction.Calendar(it)) }

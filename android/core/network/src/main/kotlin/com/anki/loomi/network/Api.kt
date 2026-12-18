@@ -212,6 +212,13 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         }
     }
 
+    /** 共享家务由当前会话联网读取，旧服务保留本机功能。 */
+    suspend fun chores(sessionId: String): ChoreBook = call("chores", expectedSessionId = sessionId)
+
+    /** 带版本的家务写入，禁止排队替用户接受邀请。 */
+    suspend fun changeChore(change: ChoreChange, sessionId: String): ChoreBook =
+        call("chores", codec.encodeToString(change), expectedSessionId = sessionId)
+
     /** 待办协作只通过当前登录，不排队重试指派。 */
     suspend fun todos(sessionId: String): TodoBook = call("todos", expectedSessionId = sessionId)
 

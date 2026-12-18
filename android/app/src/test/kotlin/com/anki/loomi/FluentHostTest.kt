@@ -30,9 +30,12 @@ import com.anki.loomi.anniversary.LifeHomeScreen
 import com.anki.loomi.anniversary.LifeHomeState
 import com.anki.loomi.anniversary.CalendarState
 import com.anki.loomi.anniversary.CalendarIntent
+import com.anki.loomi.anniversary.ChoreState
+import com.anki.loomi.anniversary.ChoreIntent
 import com.anki.loomi.anniversary.TodoIntent
 import com.anki.loomi.anniversary.TodoState
 import java.time.LocalDate
+import java.time.ZoneOffset
 import com.anki.loomi.anniversary.LifeAction
 import com.anki.loomi.anniversary.LifePreferences
 import com.anki.loomi.sync.*
@@ -503,7 +506,7 @@ class FluentHostTest {
         node("life.up.Chat").performClick()
         ui.runOnIdle { assertEquals("Chat", s.preferences!!.order.first()) }
         node("life.open.Shopping").assertIsEnabled()
-        node("life.open.Chores").assertDoesNotExist()
+        node("life.open.Chores").assertIsEnabled()
         node("sheet.close").performClick()
         node("life.quick.Calendar").performClick()
         node("life.calendar").assertIsDisplayed()
@@ -514,6 +517,56 @@ class FluentHostTest {
         node("life.pending").performClick()
         node("life.failed").performClick()
         ui.runOnIdle { assertEquals(1, chat) }
+    }
+
+    /** 旧版家务可记录，待处理接受操作只对应所见的邀请版本。 */
+    @Test fun choreSheetAndPendingInvitation(): Unit {
+        val plan = Chore("id", "mine", "洗碗", "UTC", 1, "2026-12-27")
+        val other = plan.copy(id = "new", owner = "other", revision = 1, start = "",
+            pending = ChoreProposal(ChoreAction.Invite, "other", 4))
+        val day = LocalDate.parse("2026-12-27")
+        var state by mutableStateOf(ChoreState(ready = true, rows = listOf(plan), now = day.atStartOfDay().toInstant(ZoneOffset.UTC)))
+        var seen: LifeAction? = null
+        paired {
+            LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), chores = state), { seen = it }, {}, {}, {})
+        }
+        node("life.all").performScrollTo().performClick()
+        node("life.open.Chores").performScrollTo().performClick()
+        node("chore.invite.id").assertDoesNotExist()
+        node("chore.done.id.2026-12-27").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(LifeAction.Housework(ChoreIntent.Change(plan, ChoreAction.Done, day)), seen)
+            state = state.copy(online = true, rows = listOf(plan, other))
+        }
+        node("sheet.close").performClick()
+        node("life.pending").performScrollTo().performClick()
+        node("chore.accept.new").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(LifeAction.Housework(ChoreIntent.Change(other, ChoreAction.Accept)), seen) }
+    }
+
+    /** 上周的补做回到原期次，积分可查明细，不能替对方完成。 */
+    @Test fun choreWeekLinksOriginalDutyAndBalance(): Unit {
+        val day = LocalDate.parse("2026-12-28")
+        val now = day.atStartOfDay().toInstant(ZoneOffset.UTC)
+        val entry = ChoreEntry(3, "2026-12-27", "mine", ChoreAction.Done, now.epochSecond, 2, 5, 5)
+        val row = Chore("id", "mine", "洗碗", "UTC", 1, "2026-12-27", revision = 3,
+            points = 5, rule = 2, entries = listOf(entry))
+        val state = ChoreState(ready = true, online = true, rows = listOf(row), now = now)
+        var seen: LifeAction? = null
+        paired {
+            LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), chores = state), { seen = it }, {}, {}, {})
+        }
+        node("life.all").performScrollTo().performClick()
+        node("life.open.Chores").performScrollTo().performClick()
+        node("chore.done.id.2026-12-28").assertDoesNotExist()
+        node("chore.points.true").performScrollTo().performClick()
+        node("chore.entry.id.3").performScrollTo().assertIsDisplayed()
+        node("chore.week.id").performScrollTo().performClick()
+        node("chore.prev.id").performScrollTo().performClick()
+        node("chore.undo.id.2026-12-27").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(LifeAction.Housework(ChoreIntent.Change(row, ChoreAction.Undo, day.minusDays(1))), seen)
+        }
     }
 
     /** 大字下可见的邀请从待处理直接返回原生「一起决定」流程。 */

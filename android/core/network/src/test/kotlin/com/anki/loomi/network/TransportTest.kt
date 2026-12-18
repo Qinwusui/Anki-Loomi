@@ -12,6 +12,28 @@ import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 家务写入不得上送完成者、分值快照或本机历史。 */
+    @Test fun choresAreBoundToSessionAndUnsupportedIsExplicit(): Unit = runTest {
+        val change = ChoreChange("pair", "id", 2, ChoreAction.Done, date = "2026-12-18")
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/chores", request.url.encodedPath)
+            if (request.method == HttpMethod.Get) respondOk("""{"couple":"pair","items":[]}""")
+            else {
+                val body = request.body.toByteArray().decodeToString()
+                assertEquals(setOf("couple", "id", "revision", "action", "date"), codec.parseToJsonElement(body).jsonObject.keys)
+                respond("", HttpStatusCode.NotFound)
+            }
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try { api.changeChore(change, "old"); fail() }
+            catch (e: RequestFailure) { assertEquals(401, e.status) }
+            assertEquals("pair", api.chores("s").couple)
+            try { api.changeChore(change, "s"); fail() }
+            catch (e: RequestFailure) { assertEquals(404, e.status) }
+        }
+    }
+
     /** 待办只允许当前会话，旧服务不伪造邀请成功，接口不传本机提醒和经期。 */
     @Test fun todosScopeAndLegacyServer(): Unit = runTest {
         val plan = Todo("准备")

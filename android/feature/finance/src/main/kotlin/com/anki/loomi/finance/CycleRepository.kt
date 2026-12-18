@@ -74,12 +74,8 @@ internal class CycleRepository(private val store: CycleStore, private val clock:
         val base = if (changed == old) raw.orEmpty() else codec.encodeToString(changed)
         val size = base.toByteArray().size
         // 每个新期次只存序号。按 100 字节保守估算，含首次写入字段和游标增长。
-        var slots = ((FILL_BYTES - size) / 100).coerceIn(0, BATCH_SIZE)
-        val result = changed.map { rule ->
-            val advanced = rule.advance(date, slots)
-            slots -= advanced.pending.size - rule.pending.size
-            advanced
-        }
+        val slots = ((FILL_BYTES - size) / 100).coerceIn(0, BATCH_SIZE)
+        val result = backfill(changed, date, slots)
         require(valid(active))
         if (old != result) {
             val payload = if (result == changed) base else codec.encodeToString(result)
@@ -90,6 +86,34 @@ internal class CycleRepository(private val store: CycleStore, private val clock:
         }
         require(valid(active))
         result
+    }
+
+    /** 每轮每条到期规则先分一份。容量不足时随归档记录进度，重启也不会总从首条开始。 */
+    private fun backfill(rules: List<CycleRule>, today: LocalDate, slots: Int): List<CycleRule> {
+        if (slots == 0 || rules.isEmpty()) return rules
+        val start = rules.indexOfFirst { it.lastServed } + 1
+        val queue = ArrayDeque<Int>()
+        val due = IntArray(rules.size) { rules[it].dueCount(today) }
+        for (offset in rules.indices) {
+            val index = (start + offset) % rules.size
+            if (due[index] > 0) queue.addLast(index)
+        }
+        if (queue.isEmpty()) return rules
+
+        val counts = IntArray(rules.size)
+        var last = -1
+        for (slot in 0 until slots) {
+            if (queue.isEmpty()) break
+            last = queue.removeFirst()
+            counts[last]++
+            if (counts[last] < due[last]) queue.addLast(last)
+        }
+        // 按原顺序一次性生成各条规则的草稿，避免每个名额都复制一次已有列表。
+        return rules.mapIndexed { index, rule ->
+            val advanced = rule.advance(today, counts[index])
+            val mark = queue.isNotEmpty() && index == last
+            if (advanced.lastServed == mark) advanced else advanced.copy(lastServed = mark)
+        }
     }
 
     suspend fun load(key: String): List<CycleRule> = update(owner(key)) { rules, _ -> rules }

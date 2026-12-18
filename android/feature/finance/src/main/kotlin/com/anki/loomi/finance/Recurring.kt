@@ -44,6 +44,8 @@ internal data class CycleRule(
     val id: String, val anchor: String, val frequency: Frequency, val template: CycleValues,
     val paused: Boolean = false, val next: Int = 0, val pending: List<CycleDraft> = emptyList(),
     val deferred: List<CycleRange> = emptyList(),
+    /** 未分完时标记上次最后获配的规则。旧归档从首条开始。 */
+    val lastServed: Boolean = false,
 ) {
     fun values(draft: CycleDraft): CycleValues = draft.override ?: template
 
@@ -76,6 +78,14 @@ internal data class CycleRule(
         val end = maxOf(next, firstOnOrAfter(today.plusDays(1)))
         val owed = if (end == next) deferred else deferred + CycleRange(next, end)
         return copy(paused = true, next = end, deferred = owed)
+    }
+
+    /** 只计算到期的期次数，避免在分配名额前展开多年积压。 */
+    fun dueCount(today: LocalDate): Int {
+        if (paused) return 0
+        val end = firstOnOrAfter(today.plusDays(1))
+        val owed = deferred.sumOf { (minOf(it.end, end) - it.first).coerceAtLeast(0) }
+        return owed + (end - next).coerceAtLeast(0)
     }
 
     /** 每轮只分配可容纳的草稿，尚未生成的期次留到后续检查。 */

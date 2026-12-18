@@ -259,4 +259,25 @@ class RecurringTest {
         assertTrue(result.exceptionOrNull() is CycleNotDue)
         assertEquals(draft, store.repository().load(key).single().pending.single())
     }
+
+    @Test fun decadesOfDailyBacklogCannotDelayRentDueToday(): Unit = runTest {
+        val daily = rule.copy(id = "old", anchor = "1971-01-01", frequency = Frequency.Day)
+        repository.add(key, daily, store.account)
+        val rules = repository.add(key, rule, store.account)
+        assertEquals(listOf("old", "r"), rules.map { it.id })
+        assertEquals(listOf(0), rules.last().pending.map { it.number })
+        assertEquals(511, rules.first().pending.size)
+    }
+
+    @Test fun moreDueRulesThanSlotsRotateAfterRestartWithoutChangingDisplayOrder(): Unit = runTest {
+        val due = List(300) { rule.copy(id = "rule$it", anchor = "1971-01-01", frequency = Frequency.Day) }
+        store.row = Snapshot(key, "recurring", codec.encodeToString(due))
+        val page = repository.load(key)
+        assertEquals(256, page.count { it.pending.size == 1 })
+        assertEquals(256, page.sumOf { it.pending.size })
+        val nextPage = store.repository().load(key)
+        assertEquals(due.map { it.id }, nextPage.map { it.id })
+        assertTrue(nextPage.all { it.pending.isNotEmpty() })
+        assertEquals(512, nextPage.sumOf { it.pending.size })
+    }
 }

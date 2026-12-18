@@ -86,7 +86,7 @@ class TodoControllerTest {
         assertTrue(state.online)
         controller.dispatch(edit)
         runCurrent()
-        assertEquals(edit, state.conflict)
+        assertEquals(TodoIntent.Save(updated, updated.task.complete(), 0), state.conflict)
         assertTrue(state.rows.contains(updated))
         online.value = false
         runCurrent()
@@ -100,6 +100,56 @@ class TodoControllerTest {
         runCurrent()
         verify(api, never()).changeTodo(TodoChange("pair", local.id, 0, TodoAction.Save, local.task), "sid")
         controller.stop()
+    }
+
+    /** 409 后第一次刷新失败，第二次返回旧版本，第三次才拿到另一方写入的版本。 */
+    @Test fun staleRefreshDoesNotExposeChoicesOrLoseMyInput(): Unit = runTest {
+        val member = Membership("me", Couple("pair", status = "active", partnerId = "other"))
+        val api = mock(Api::class.java)
+        val sync = mock(Sync::class.java)
+        `when`(sync.member).thenReturn(MutableStateFlow(member))
+        `when`(sync.editTodos(eq(member.key) ?: "", eq("sid") ?: "", anyEdit())).thenReturn(TodoStore())
+        `when`(api.events).thenReturn(MutableSharedFlow<Envelope>())
+        `when`(api.cardOnline).thenReturn(MutableStateFlow(true))
+        val row = TodoItem("a", "other", 1, Todo("共享标题"))
+        val changed = row.copy(revision = 2, task = Todo("另一方修改"))
+        val edit = TodoIntent.Save(row, Todo("我的输入"), 0)
+        val change = TodoChange("pair", row.id, 1, TodoAction.Save, edit.task)
+        `when`(api.changeTodo(change, "sid")).thenAnswer { throw RequestFailure(409, "") }
+        val old = TodoBook("pair", listOf(row))
+        `when`(api.todos("sid")).thenReturn(old).thenAnswer { throw RequestFailure(503, "") }
+            .thenReturn(old, TodoBook("pair", listOf(changed)), TodoBook("pair", emptyList()))
+        var state = TodoState()
+        var misleading = false
+        val controller = TodoController(api, sync, StandardTestDispatcher(testScheduler), { state }, {
+            state = state.it()
+            if (state.conflict != null && changed !in state.rows) misleading = true
+        }, {}, {}, { backgroundScope.launch(block = it) })
+        controller.start("sid")
+        runCurrent()
+        controller.dispatch(edit)
+        runCurrent()
+        assertFalse(misleading)
+        assertFalse(state.online)
+        assertNull(state.conflict)
+        controller.dispatch(TodoIntent.Refresh)
+        runCurrent()
+        assertNull(state.conflict)
+        controller.dispatch(TodoIntent.Refresh)
+        runCurrent()
+        assertEquals(edit.task, state.conflict?.task)
+        assertTrue(changed in state.rows)
+        controller.dispatch(TodoIntent.Refresh)
+        runCurrent()
+        assertNull(state.conflict)
+        controller.stop()
+    }
+
+    /** 多处输入之间的受限原文必须来自重新授权的版本。 */
+    @Test fun twoEditsDoNotRestoreOldMiddleAfterRevocation(): Unit {
+        val original = "第一行\n受限事项\n最后一行"
+        val change = original.changesTo("新第一行\n受限事项\n最后一行。")
+        assertEquals("新第一行\n最新事项\n最后一行。", change?.applyTo("第一行\n最新事项\n最后一行"))
     }
 
     private fun anyEdit(): (TodoStore) -> TodoStore = any<(TodoStore) -> TodoStore>() ?: { it }

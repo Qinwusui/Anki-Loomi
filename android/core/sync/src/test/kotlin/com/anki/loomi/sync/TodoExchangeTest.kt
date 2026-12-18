@@ -27,12 +27,26 @@ class TodoExchangeTest {
         try { data.copy(plans = listOf(plan.copy(start = ""))).encrypt(password); fail() } catch (_: IllegalArgumentException) {}
     }
 
-    @Test fun dueOnlyBeforeDeadlineAndOncePerDate(): Unit {
+    /** 同日改时、换时区按新的截止瞬间重新提醒。 */
+    @Test fun changedDeadlineIsNotSuppressedByMorningDelivery(): Unit {
+        val row = TodoItem("id", "me", 1, task)
+        val stored = TodoStore(alarms = mapOf("id" to TodoAlarm(10)))
+        val morning = stored.remind(listOf(row), Instant.parse("2027-01-01T08:51:00Z")) { true }
+        val evening = row.copy(task = task.copy(time = "18:00"))
+        val later = morning.remind(listOf(evening), Instant.parse("2027-01-01T17:51:00Z")) { true }
+        assertNotEquals(morning, later)
+        val zoned = evening.copy(task = evening.task.copy(zone = "America/New_York"))
+        val moved = later.remind(listOf(zoned), Instant.parse("2027-01-01T22:51:00Z")) { true }
+        assertNotEquals(later, moved)
+        assertEquals(moved, moved.remind(listOf(zoned), Instant.parse("2027-01-01T22:52:00Z")) { fail(); false })
+    }
+
+    @Test fun dueOnlyBeforeDeadlineAndOncePerDeadline(): Unit {
         val now = Instant.parse("2027-01-01T08:51:00Z")
         val row = TodoItem("id", "me", 0, task)
         val stored = TodoStore(listOf(row), mapOf("id" to TodoAlarm(10)))
         val result = stored.remind(listOf(row), now) { it == 1 }
-        assertEquals(plan.date, result.alarms["id"]?.sent)
+        assertEquals("2027-01-01T09:00:00Z", result.alarms["id"]?.sent)
         assertEquals(result, result.remind(listOf(row), now) { fail(); false })
         assertEquals(stored, stored.remind(listOf(row.copy(task = task.complete())), now) { fail(); false })
     }

@@ -30,10 +30,19 @@ internal fun TodoState.upcoming(uid: String, day: LocalDate, zone: ZoneId): List
 
 /** 指派和冲突展示相同的完整内容，接受不触发系统写入或提醒。 */
 @Composable
-internal fun TodoSummary(task: Todo): Unit {
+internal fun TodoSummary(task: Todo, modifier: Modifier = Modifier): Unit {
     Heading(if (task.done) "已完成 · ${task.title}" else task.title)
-    if (task.date.isNotEmpty()) Muted("${task.date}  ${task.time}  ${task.zone} · ${task.repeat.label}")
+    if (task.date.isNotEmpty()) Muted(task.deadlineLabel(), modifier)
     task.steps.forEach { Text((if (it.done) "完成 · " else "未完成 · ") + it.title) }
+}
+
+/** 月底顺延到二月后仍以最初的日号为准。 */
+private fun Todo.deadlineLabel(): String {
+    val rule = if (repeat == Rhythm.Monthly) {
+        val day = anchor.takeIf { it > 0 } ?: LocalDate.parse(date).dayOfMonth
+        "每月 $day 日（短月取月末）"
+    } else repeat.label
+    return "$date  $time  $zone · $rule"
 }
 
 /** 仅展示对方发起的邀请。 */
@@ -54,16 +63,27 @@ internal fun TodoInbox(s: TodoState, send: (TodoIntent) -> Unit): Unit {
     }
 }
 
-/** 编辑绑定打开时的版本。详情只记标识，服务撤回后不保留内容。 */
-private data class TodoEditor(val row: TodoItem?)
+/** 只记用户编辑的差异。离线时表单退出组合，原始标题和子任务不保留。 */
+@Immutable
+private data class TodoEditor(
+    val id: String? = null, val revision: Long = 0,
+    val title: TextEdit? = null, val steps: TextEdit? = null,
+    val due: Boolean? = null, val date: String? = null, val time: String? = null,
+    val zone: String? = null, val repeat: Rhythm? = null, val minutes: String? = null,
+)
 
 /** 待办主页、详情与编辑复用同一个 FluentSheet 容器。 */
 @Composable
 internal fun TodoPanel(s: TodoState, exchange: () -> Unit, send: (TodoIntent) -> Unit): Unit {
     val uid = LocalMember.current.uid
-    val enabled = LocalMember.current.writable && s.ready && !s.busy
-    var editor by remember(s.saved) { mutableStateOf<TodoEditor?>(null) }
-    var detail by remember { mutableStateOf<String?>(null) }
+    val enabled = LocalMember.current.writable && s.ready && !s.busy && !s.checking
+    val key = LocalMember.current.key
+    var editor by remember(key, s.scope, s.saved) { mutableStateOf<TodoEditor?>(null) }
+    var detail by remember(key, s.scope) { mutableStateOf<String?>(null) }
+    if (s.checking) {
+        Muted("正在核对最新版本…")
+        return
+    }
     if (s.problem.isNotEmpty()) {
         Muted(s.problem)
         LifeButton("刷新", "todo.retry", enabled = !s.busy) { send(TodoIntent.Refresh) }
@@ -71,7 +91,7 @@ internal fun TodoPanel(s: TodoState, exchange: () -> Unit, send: (TodoIntent) ->
     val conflict = s.conflict
     if (conflict != null) {
         val other = s.rows.find { it.id == conflict.before?.id }
-        if (other != null) {
+        if (other != null && s.online) {
             Heading("最新版本")
             TodoSummary(other.task)
             Heading("我的修改")
@@ -91,13 +111,25 @@ internal fun TodoPanel(s: TodoState, exchange: () -> Unit, send: (TodoIntent) ->
     }
     val edit = editor
     val row = s.rows.find { it.id == detail }
-    if (edit != null && (edit.row == null || s.rows.any { it.id == edit.row.id })) {
-        TodoForm(edit.row, s, { editor = null }, send)
-        return
+    if (edit != null) {
+        if (edit.id == null || (row != null && row.id == edit.id)) {
+            if (row != null && row.revision != edit.revision) {
+                Heading("当前版本 · 请对照确认修改")
+                TodoSummary(row.task)
+            }
+            TodoForm(row, edit, s, { editor = it }, { editor = null }, send)
+            return
+        }
+        if (edit.revision > 0 && !s.online) {
+            Muted("共享内容已隐藏。联网重新核对后可继续编辑。")
+            if (s.problem.isEmpty()) LifeButton("重新连接", "todo.reconnect") { send(TodoIntent.Refresh) }
+            LifeButton("放弃本次修改", "todo.discard") { editor = null; detail = null; send(TodoIntent.Dismiss) }
+            return
+        }
+        if (s.ready) LaunchedEffect(edit) { editor = null; detail = null }
     }
-    if (edit?.row != null && s.ready) LaunchedEffect(edit) { editor = null }
     if (row != null) {
-        TodoDetails(row, s, { detail = null }, { editor = TodoEditor(row) }, send)
+        TodoDetails(row, s, { detail = null }, { editor = TodoEditor(row.id, row.revision) }, send)
         return
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -139,7 +171,7 @@ private fun TodoDetails(row: TodoItem, s: TodoState, back: () -> Unit, edit: () 
     fun change(action: TodoAction) { send(TodoIntent.Change(row, action)) }
     LifeButton("返回清单", "todo.back", click = back)
     Heading(task.title)
-    if (task.date.isNotEmpty()) Muted("${task.date}  ${task.time}  ${task.zone} · ${task.repeat.label}")
+    if (task.date.isNotEmpty()) Muted(task.deadlineLabel())
     if (minutes > 0) Muted("仅此设备提前 $minutes 分钟提醒")
     task.steps.forEachIndexed { index, step ->
         LifeButton((if (step.done) "已完成 · " else "未完成 · ") + step.title, "todo.step.$index", enabled = enabled) {
@@ -177,48 +209,44 @@ private fun TodoDetails(row: TodoItem, s: TodoState, back: () -> Unit, edit: () 
 
 /** 默认只需标题。逐行编辑保留仍存在的子任务完成状态。 */
 @Composable
-private fun TodoForm(row: TodoItem?, s: TodoState, back: () -> Unit, send: (TodoIntent) -> Unit): Unit {
+private fun TodoForm(row: TodoItem?, edit: TodoEditor, s: TodoState, change: (TodoEditor) -> Unit,
+    back: () -> Unit, send: (TodoIntent) -> Unit): Unit {
     val original = row?.task ?: Todo("")
-    var title by remember { mutableStateOf(original.title) }
-    var steps by remember { mutableStateOf(original.steps.joinToString("\n") { it.title }) }
-    var due by remember { mutableStateOf(original.date.isNotEmpty()) }
-    var date by remember { mutableStateOf(original.date.ifEmpty { LocalDate.now().toString() }) }
-    var time by remember { mutableStateOf(original.time.ifEmpty { "18:00" }) }
-    var zone by remember { mutableStateOf(original.zone.ifEmpty { ZoneId.systemDefault().id }) }
-    var repeat by remember { mutableStateOf(original.repeat) }
-    var minutes by remember { mutableStateOf((s.minutes[row?.id] ?: 0).toString()) }
+    val title = edit.title?.applyTo(original.title) ?: original.title
+    val lines = remember(original.steps) { original.lines() }
+    val steps = edit.steps?.applyTo(lines) ?: lines
+    val due = edit.due ?: original.date.isNotEmpty()
+    val date = edit.date ?: original.date.ifEmpty { LocalDate.now().toString() }
+    val time = edit.time ?: original.time.ifEmpty { "18:00" }
+    val zone = edit.zone ?: original.zone.ifEmpty { ZoneId.systemDefault().id }
+    val repeat = edit.repeat ?: original.repeat
+    val minutes = edit.minutes ?: (s.minutes[row?.id] ?: 0).toString()
     val context = LocalContext.current
     var allowed by remember { mutableStateOf(context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed = it }
     LifeButton("返回", "todo.back", enabled = !s.busy, click = back)
-    FluentInput("待办标题", title, Modifier.testTag("todo.title")) { title = it }
-    FluentInput("子任务 · 每行一项", steps, Modifier.testTag("todo.steps"), lines = 5) { steps = it }
-    LifeButton(if (due) "移除截止和提醒" else "设置截止、重复和提醒", "todo.due") { due = !due }
+    FluentInput("待办标题", title, Modifier.testTag("todo.title")) { change(edit.copy(title = original.title.changesTo(it))) }
+    FluentInput("子任务 · 每行一项", steps, Modifier.testTag("todo.steps"), lines = 5) { change(edit.copy(steps = lines.changesTo(it))) }
+    LifeButton(if (due) "移除截止和提醒" else "设置截止、重复和提醒", "todo.due") { change(edit.copy(due = !due)) }
     if (due) {
-        FluentInput("日期 · 年-月-日", date, Modifier.testTag("todo.date")) { date = it }
-        FluentInput("截止 · 时:分", time, Modifier.testTag("todo.time")) { time = it }
-        FluentInput("时区", zone, Modifier.testTag("todo.zone")) { zone = it }
+        FluentInput("日期 · 年-月-日", date, Modifier.testTag("todo.date")) { change(edit.copy(date = it)) }
+        FluentInput("截止 · 时:分", time, Modifier.testTag("todo.time")) { change(edit.copy(time = it)) }
+        FluentInput("时区", zone, Modifier.testTag("todo.zone")) { change(edit.copy(zone = it)) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Rhythm.entries.filterNot { it == Rhythm.Rotation }.forEach { rule ->
-                LifeButton(rule.label, "todo.$rule", enabled = repeat != rule) { repeat = rule }
+                LifeButton(rule.label, "todo.$rule", enabled = repeat != rule) { change(edit.copy(repeat = rule)) }
             }
         }
-        FluentInput("本机提前分钟 · 0 关闭，最多 7 天", minutes, Modifier.testTag("todo.minutes")) { minutes = it }
+        FluentInput("本机提前分钟 · 0 关闭，最多 7 天", minutes, Modifier.testTag("todo.minutes")) { change(edit.copy(minutes = it)) }
         if (minutes != "0" && !allowed) {
             Muted("通知已关闭，仍可在生活页查看截止时间。")
             if (Build.VERSION.SDK_INT >= 33) LifeButton("允许通知", "todo.permission") {
                 permission.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
-            LifeButton("关闭提醒", "todo.mute") { minutes = "0" }
+            LifeButton("关闭提醒", "todo.mute") { change(edit.copy(minutes = "0")) }
         }
     }
-    val subtasks = remember(steps) {
-        val old = original.steps.toMutableList()
-        steps.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.take(51).map { label ->
-            val index = old.indexOfFirst { it.title == label }
-            if (index < 0) TodoStep(label) else old.removeAt(index)
-        }.toList()
-    }
+    val subtasks = remember(original.steps, steps) { original.editedSteps(steps) }
     val base = Todo(title.trim(), subtasks, done = original.done)
     val task = if (!due) base else base.copy(date = date, time = time, zone = zone, repeat = repeat,
         anchor = if (date == original.date && repeat == original.repeat) original.anchor else 0)

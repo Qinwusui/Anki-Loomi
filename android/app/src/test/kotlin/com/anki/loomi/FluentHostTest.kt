@@ -231,6 +231,43 @@ class FluentHostTest {
         }
     }
 
+    /** 在途编辑断线立即隐藏，授权恢复后仅重放本人输入，已删除项不再恢复。 */
+    @Test fun todoReconnectRestoresOnlyTypedChanges(): Unit {
+        val row = TodoItem("a", "other", 1, Todo("原始", listOf(TodoStep("旧内容"))))
+        var tasks by mutableStateOf(TodoState(ready = true, online = true, rows = listOf(row)))
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(listOf("Todo")), todos = tasks), {}, {}, {}, {}) }
+        node("life.quick.Todo").performClick()
+        node("todo.open.a").performClick()
+        node("todo.edit").performClick()
+        node("todo.title").performTextReplacement("我的输入")
+        ui.runOnIdle { tasks = TodoState(ready = true) }
+        node("todo.title").assertDoesNotExist()
+        node("todo.steps").assertDoesNotExist()
+        ui.runOnIdle {
+            tasks = TodoState(ready = true, online = true, rows = listOf(row.copy(revision = 2,
+                task = Todo("已更新", listOf(TodoStep("新内容"))))))
+        }
+        node("todo.title").assertTextContains("我的输入")
+        node("todo.steps").assertTextContains("新内容")
+        ui.runOnIdle { tasks = tasks.copy(rows = emptyList()) }
+        node("todo.title").assertDoesNotExist()
+        ui.runOnIdle { tasks = tasks.copy(rows = listOf(row)) }
+        node("todo.title").assertDoesNotExist()
+    }
+
+    /** 二月末可见同名事项各自的原始循环日。 */
+    @Test fun exchangeShowsMonthlyAnchor(): Unit {
+        val february = Todo("月末", date = "2027-02-28", time = "12:00", zone = "UTC", repeat = Rhythm.Monthly)
+        val preview = Exchange(listOf(february.copy(anchor = 31), february), emptyList())
+        val state = LifeHomeState(preferences = LifePreferences(listOf("Todo")),
+            todos = TodoState(ready = true, preview = preview), calendar = CalendarState(ready = true))
+        paired { LifeHomeScreen(state, {}, {}, {}, {}) }
+        node("life.quick.Todo").performClick()
+        node("todo.exchange").performClick()
+        node("exchange.task.0.rule").assertTextContains("每月 31 日", substring = true)
+        node("exchange.task.1.rule").assertTextContains("每月 28 日", substring = true)
+    }
+
     /** 交换预览须逐条选择，完全重复的日程不能再次导入。 */
     @Test fun encryptedExchangeRequiresExplicitSelections(): Unit {
         val sent = mutableListOf<LifeAction>()

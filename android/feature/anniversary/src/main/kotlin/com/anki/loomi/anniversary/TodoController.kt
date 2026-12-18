@@ -27,7 +27,7 @@ data class TodoState(
     val ready: Boolean = false, val busy: Boolean = false, val online: Boolean = false,
     val rows: List<TodoItem> = emptyList(), val minutes: Map<String, Int> = emptyMap(),
     val saved: Int = 0, val problem: String = "", val conflict: TodoIntent.Save? = null,
-    val preview: Exchange? = null,
+    val preview: Exchange? = null, val checking: Boolean = false, val scope: Long = 0,
 ) {
     /** 已发布事项每次重读，不显示待确认的指派为已认领。 */
     fun inbox(uid: String): List<TodoItem> = rows.filter { it.requestedBy.isNotEmpty() && it.requestedBy != uid }
@@ -49,6 +49,7 @@ internal class TodoController(
     private var remote = false
     private var reading = false
     private var generation = 0L
+    private var retry: TodoRetry? = null
 
     /** 切换后台后移除授权数据，文件选择器返回时重新读取。 */
     fun stop(): Unit {
@@ -60,7 +61,8 @@ internal class TodoController(
         pending = false
         connected = false
         remote = false
-        update { TodoState(saved = saved) }
+        retry = null
+        update { TodoState(saved = saved, scope = generation) }
     }
 
     private fun active(): Boolean = session.isNotBlank() && member.key == sync.member.value.key && sync.member.value.writable
@@ -86,6 +88,7 @@ internal class TodoController(
                         pending = false
                         update { copy(busy = false) }
                     }
+                    work?.takeIf { !state().busy }?.cancel()
                     clearShared()
                 }
                 refresh()
@@ -95,13 +98,15 @@ internal class TodoController(
     }
 
     private fun clearShared(): Unit = update {
-        copy(rows = rows.filter { it.revision == 0L }, online = false, conflict = null)
+        copy(rows = rows.filter { it.revision == 0L }, online = false, checking = false, conflict = null)
     }
 
     private fun refresh(): Unit {
         if (!active()) return
-        if (state().busy) { pending = true; return }
+        if (state().busy || (state().checking && work?.isActive == true)) { pending = true; return }
         work?.cancel()
+        val request = retry
+        if (request != null && connected) update { copy(checking = true, conflict = null) }
         work = launchTask {
             try {
                 val local = sync.editTodos(member.key, session) { it }
@@ -116,14 +121,34 @@ internal class TodoController(
                     ensureActive()
                     if (active() && connected) {
                         show(next, book.items)
+                        if (request != null) resolve(request, book.items)
                         if (next.alarms.isNotEmpty()) sync.armTodos(member.key, session, book.items)
                     }
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 clearShared()
-                if (e !is RequestFailure || e.status != 404) update { copy(problem = "待办刷新失败，请重试") }
+                if (request != null || e !is RequestFailure || e.status != 404) update { copy(problem = "待办刷新失败，请重试") }
+            } finally {
+                if (isActive && request != null) {
+                    update { copy(checking = false) }
+                    if (pending) { pending = false; refresh() }
+                }
             }
+        }
+    }
+
+    /** 只有重新获得同一任务的更新版本，才开放冲突选择。授权结果缺失表示已删除。 */
+    private fun resolve(request: TodoRetry, items: List<TodoItem>): Unit {
+        val current = items.find { it.id == request.id }
+        if (current == null) {
+            retry = null
+            update { copy(conflict = null, problem = "该待办已移除") }
+        } else if (current.revision <= request.revision) {
+            update { copy(conflict = null, problem = "尚未收到新版本，请刷新后核对") }
+        } else {
+            update { copy(conflict = request.preview(current), problem = "") }
         }
     }
 
@@ -166,7 +191,12 @@ internal class TodoController(
             if (intent is TodoIntent.File) intent.password.fill(0.toChar())
             return
         }
+        if (state().checking) {
+            if (intent is TodoIntent.File) intent.password.fill(0.toChar())
+            return
+        }
         if (intent == TodoIntent.Dismiss) {
+            retry = null
             if (reading) {
                 // Job 在第一次调度前取消不会执行 finally，需在此处同步复位。
                 generation++
@@ -188,6 +218,10 @@ internal class TodoController(
             is TodoIntent.Save -> intent.before
             is TodoIntent.Change -> intent.row
             is TodoIntent.File, is TodoIntent.Import, TodoIntent.Refresh, TodoIntent.Dismiss -> null
+        }
+        if (retry != null && state().conflict == null && connected && intent is TodoIntent.Save && before?.id == retry?.id) {
+            refresh()
+            return
         }
         if (before != null && before !in state().rows) {
             val latest = state().rows.find { it.id == before.id }
@@ -238,7 +272,8 @@ internal class TodoController(
                     remote -> "未能确认变更，请联网核对后重试"
                     else -> "保存失败，请检查输入和剩余空间"
                 }
-                update { copy(problem = hint, conflict = if (stale) intent as? TodoIntent.Save else conflict) }
+                if (stale && intent is TodoIntent.Save && intent.before != null) retry = TodoRetry(intent)
+                update { copy(problem = hint, conflict = if (stale) null else conflict) }
             } finally {
                 if (started == generation) {
                     update { copy(busy = false) }
@@ -255,6 +290,7 @@ internal class TodoController(
     private suspend fun finish(message: String): Unit {
         currentCoroutineContext().ensureActive()
         if (!active()) return
+        retry = null
         update { copy(saved = saved + 1, preview = null, conflict = null, problem = "") }
         notice(message)
     }

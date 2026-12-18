@@ -54,7 +54,7 @@ internal fun ExchangePanel(s: TodoState, calendar: CalendarState, send: (TodoInt
         Heading(if (exporting) "选择本人创建的内容" else "预览 · 逐项选择要保留的副本")
         if (content.tasks.isEmpty() && content.plans.isEmpty()) Muted("暂无可导出的本人记录")
         content.tasks.forEachIndexed { i, task ->
-            TodoSummary(task)
+            TodoSummary(task, Modifier.testTag("exchange.task.$i.rule"))
             val duplicate = task in existing
             val chosen = task in selected.tasks
             val sameName = existing.filter { it.title == task.title && it != task }

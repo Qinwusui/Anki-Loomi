@@ -40,6 +40,27 @@ private fun excelPrecision(id: Int, custom: String?): ExcelPrecision? {
     }
 }
 
+private val fractionalSeconds = Regex("""s\.([0#]{1,9})""", RegexOption.IGNORE_CASE)
+
+/** 整日与日内时间分别解析。仅在样式精度消除浮点误差，绝不将秒进位到次日。 */
+private fun excelTime(epoch: LocalDate, serial: Double, id: Int, custom: String?): String {
+    val day = serial.toLong()
+    val precision = excelPrecision(id, custom) ?:
+        if (serial == day.toDouble()) ExcelPrecision.Date else ExcelPrecision.Second
+    val format = custom?.let { literal.replace(it.substringBefore(';'), "") }.orEmpty()
+    val digits = fractionalSeconds.find(format)?.groupValues?.get(1)?.length ?: if (id == 47) 1 else 0
+    // 即使样式隐藏小数，也保留毫秒参与换算，末秒不会被舍入成零点。
+    val places = maxOf(3, digits)
+    var scale = 1L
+    repeat(places) { scale *= 10 }
+    val unitsPerDay = 86400L * scale
+    val units = ((serial - day) * unitsPerDay).roundToLong().coerceAtMost(unitsPerDay - 1)
+    val local = epoch.plusDays(day).atStartOfDay().plusSeconds(units / scale)
+    val prefix = local.format(precision.formatter)
+    if (digits == 0) return prefix
+    return prefix + "." + (units % scale).toString().padStart(places, '0').take(digits)
+}
+
 /** 仅解析 Open XML 表数据，不展开到磁盘。限制全部条目的累计解压大小。 */
 internal fun excelRows(bytes: ByteArray): List<List<List<String>>> = try {
     val parts = mutableMapOf<String, ByteArray>()
@@ -159,9 +180,7 @@ private class WorkbookReader : DefaultHandler() {
                 val serial = if (columns.size == dateColumn && (type.isEmpty() || type == "n")) text.toDoubleOrNull() else null
                 columns += if (serial != null && serial in 1.0..2958465.0) {
                     val format = styles.getOrNull(style) ?: 0
-                    val precision = excelPrecision(format, formats[format]) ?:
-                        if (serial % 1.0 == 0.0) ExcelPrecision.Date else ExcelPrecision.Second
-                    epoch.atStartOfDay().plusSeconds((serial * 86400).roundToLong()).format(precision.formatter)
+                    excelTime(epoch, serial, format, formats[format])
                 } else text
             }
             "row" -> rows += columns

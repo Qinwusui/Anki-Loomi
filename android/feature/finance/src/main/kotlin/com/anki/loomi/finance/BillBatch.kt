@@ -38,6 +38,7 @@ internal fun reviewBills(
     val dates = mutableMapOf<Fingerprint, BillMatch>()
     val coarse = mutableMapOf<Fingerprint, BillMatch>()
     val minutes = mutableMapOf<Pair<Fingerprint, Long>, BillMatch>()
+    val fractions = mutableMapOf<Triple<Fingerprint, Long, String>, BillMatch>()
     val previous = journal.filter { it.stage == Stage.Saved }.associateBy { it.transaction?.id }
     fun index(entry: BillMatch, seconds: Long, digest: String, add: Boolean = true): BillMatch? {
         val exact = if (digest.isEmpty()) null else if (add) orders.putIfAbsent(digest, entry) else orders[digest]
@@ -45,6 +46,12 @@ internal fun reviewBills(
         val day = Instant.ofEpochSecond(seconds).atZone(zone).toLocalDate().toEpochDay()
         val key = Fingerprint(entry.merchant.trim().lowercase(), entry.direction, entry.amount, day)
         val sameDay = if (add) dates.putIfAbsent(key, entry) else dates[key]
+        // 多笔流水落在同一秒时，优先展示小数秒一致的原单，再按既有时间窗口提示。
+        val fraction = entry.time.substringAfter('.', "")
+        val precise = if (fraction.isEmpty()) null else {
+            val stamp = Triple(key, seconds, fraction.padEnd(9, '0'))
+            if (add) fractions.putIfAbsent(stamp, entry) else fractions[stamp]
+        }
         val minute = seconds / 60
         val possible = if (':' !in entry.time) {
             if (add) coarse.putIfAbsent(key, entry)
@@ -53,7 +60,7 @@ internal fun reviewBills(
             val near = if (add) minutes.putIfAbsent(key to minute, entry) else minutes[key to minute]
             near ?: minutes[key to minute - 1] ?: minutes[key to minute + 1] ?: coarse[key]
         }
-        return exact?.copy(exact = true) ?: possible
+        return exact?.copy(exact = true) ?: precise ?: possible
     }
     for (tx in history) {
         if (tx.txType !in setOf("income", "expense")) continue

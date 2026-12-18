@@ -108,6 +108,25 @@ class BillFileTest {
         assertFalse(review[2].match!!.exact)
     }
 
+    @Test fun excelFractionalSecondsStayOnOriginalDayAndPreferMatchingMillis() {
+        val styles = """<styleSheet><numFmts><numFmt numFmtId="165" formatCode="yyyy-mm-dd hh:mm:ss.000"/>
+            </numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="165"/></cellXfs></styleSheet>"""
+        val heading = header.split(',').joinToString("") { "<c t=\"str\"><v>$it</v></c>" }
+        val tail = listOf("餐饮", "店", "", "支出", "5.50", "支付成功")
+            .joinToString("") { "<c t=\"str\"><v>$it</v></c>" }
+        val cells = listOf("46023.99998958333", "46023.99999710648", "46023.99999710648", "46024")
+            .joinToString("") { "<row><c s=\"1\"><v>$it</v></c>$tail</row>" }
+        val book = workbook("<worksheet><sheetData><row>$heading</row>$cells</sheetData></worksheet>", styles)
+        val rows = readBills(book, zone)
+        assertEquals("2026-01-01 23:59:59.100", rows[0].time)
+        assertEquals("2026-01-01 23:59:59.750", rows[1].time)
+        assertEquals("2026-01-02 00:00:00.000", rows.last().time)
+        val review = reviewBills(rows, emptyList(), emptyList(), zone)
+        assertEquals("2026-01-01 23:59:59.750", review[2].match!!.time)
+        assertNull(review.last().match)
+        assertEquals(1767283199L, BillLine("one", 1L, 0, rows[1], "wallet").input().occurredAt)
+    }
+
     private fun workbook(sheet: String, styles: String = ""): ByteArray {
         val bytes = ByteArrayOutputStream()
         ZipOutputStream(bytes).use { zip ->

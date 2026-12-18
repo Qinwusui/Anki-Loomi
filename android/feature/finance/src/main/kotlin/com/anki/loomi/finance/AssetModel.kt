@@ -98,7 +98,11 @@ internal class AssetModel(private val repository: AssetRepository, private val w
                 val reason = if (intent == AssetIntent.Save && e is IllegalArgumentException)
                     "请核对名称、日期顺序、金额和剩余份额。金额最多两位小数，数量最多四位。"
                 else "操作未完成，请检查登录、网络和存储后重试"
-                reduce { copy(busy = false, error = reason) }
+                // 只有仓库明确判定断网才能降级展示。身份、配对或权限错误不得停留在旧快照。
+                if (intent is AssetIntent.Open || intent == AssetIntent.Refresh ||
+                    (e is RequestFailure && e.status in setOf(401, 403))) {
+                    reduce { AssetState(key = input.member.key, error = reason) }
+                } else reduce { copy(busy = false, error = reason) }
                 return@perform
             }
             val submitted = when (intent) {

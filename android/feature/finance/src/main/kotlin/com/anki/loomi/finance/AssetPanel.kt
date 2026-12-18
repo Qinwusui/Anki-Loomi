@@ -75,12 +75,15 @@ internal fun AssetSheet(s: AssetState, close: () -> Unit, send: (AssetIntent) ->
                 return@Column
             }
             val status = when {
-                wallet.unresolved.isNotEmpty() -> "部分提交待核对 · 当前服务缺少在线持仓"
+                wallet.offline -> "离线只读 · 仅显示本机记录，请联网后刷新"
+                wallet.unresolved.isNotEmpty() -> "线上历史不完整 · 请待服务恢复后刷新"
                 wallet.local -> "持仓与分类仅本机 · 升级后确认同步"
                 wallet.pending.isNotEmpty() -> "待同步 · 汇总只计已同步持仓"
                 else -> "已同步 · 双方可见"
             }
-            Muted(status + if (wallet.cached) " · 余额为缓存" else "")
+            if (wallet.offline) Text(status, Modifier.testTag("asset.offline")) else Muted(status)
+            if (wallet.cached) Muted("余额为缓存")
+            if (wallet.unresolved.isNotEmpty()) Muted("缺少在线持仓，相关币种暂停计算净资产，相关账户暂停交易。")
             when {
                 s.form != null -> AssetEditor(s.form, wallet, s.busy, send)
                 s.review != null -> AssetHistory(wallet, s.review, s.busy, send)
@@ -112,10 +115,12 @@ private fun ColumnScope.AssetOverview(wallet: AssetWallet, busy: Boolean, send: 
         }
         wallet.accounts.forEach { account ->
             val id = account.id
-            val editable = account.editableBy(uid) && id !in wallet.unresolved && (wallet.local || (!wallet.cached && id !in wallet.pending))
+            val editable = !wallet.offline && account.editableBy(uid) && id !in wallet.unresolved &&
+                (wallet.local || (!wallet.cached && id !in wallet.pending))
             item("account.$id") {
                 Text("${account.name} · ${account.currency} ${money(account.balanceCents)}")
                 Muted("${account.pool(uid).label} · ${wallet.report.kinds.getValue(id).title}")
+                if (id in wallet.unresolved) Muted("持仓历史待核对")
                 Actions {
                     if (editable) {
                         Action("登记买入", "asset.add.$id", !busy) { send(AssetIntent.Start(id, AssetAction.Buy)) }
@@ -199,12 +204,14 @@ private fun ColumnScope.AssetHistory(wallet: AssetWallet, id: String, busy: Bool
             item { Text("本机 · ${draft.entries.size} 条") }
             items(draft.entries.asReversed()) { Text(it.description()) }
         }
-        if (wallet.remote != null) {
+        if (id in wallet.unresolved) {
+            item { Muted("未取得完整线上历史，请在服务恢复后刷新。") }
+        } else if (wallet.remote != null) {
             item { Text("已同步 · ${online.size} 条") }
             items(online.asReversed()) { Text(it.description()) }
         } else if (draft == null) item { Muted("暂无记录") }
     }
-    if (draft != null && (!wallet.local || account == null || id in wallet.unresolved)) {
+    if (!wallet.offline && draft != null && (!wallet.local || account == null || id in wallet.unresolved)) {
         when {
             account == null -> Muted("原账户已不可用，记录仅本机保留，不计入净值。")
             id in wallet.unresolved -> Muted("请待服务恢复后刷新并核对，暂不计算受影响币种的净资产。")

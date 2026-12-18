@@ -11,7 +11,7 @@ import org.junit.Test
 internal class AssetFixture : AssetStore {
     val member = Membership("me", Couple("pair", status = "active"))
     val account = Account("a", "pair", "me", "personal", "储蓄", 5000, "USD")
-    val partner = account.copy(id = "b", ownerUserId = "other")
+    val partner = account.copy(id = "b", ownerUserId = "other", balanceCents = 0)
     val ledger = State(accounts = listOf(account, partner), ledgerKey = member.key, loaded = true)
     var owner = CycleOwner(member, "login")
     var saved: Snapshot? = null
@@ -19,6 +19,7 @@ internal class AssetFixture : AssetStore {
     var posts = 0
     var fail = false
     var lostReply = false
+    var outage: Exception? = null
     override suspend fun current(): CycleOwner = owner
     override suspend fun read(key: String): String? = saved?.takeIf { it.owner == key }?.payload
     override suspend fun write(row: Snapshot): Unit {
@@ -27,6 +28,7 @@ internal class AssetFixture : AssetStore {
     }
     override suspend fun request(session: String, change: AssetChange?): AssetBooks {
         if (change != null) posts++
+        outage?.let { throw it }
         val books = server ?: throw RequestFailure(404, "")
         if (change != null) {
             val entries = books[change.account].orEmpty()
@@ -91,6 +93,58 @@ class AssetRepositoryTest {
         assertEquals(1, source.posts)
         source.server = accepted
         assertTrue(load().pending.isEmpty())
+    }
+
+    @Test fun acknowledgedMarketSurvivesRestartWithoutReportingBalanceAsNet(): Unit = runTest {
+        source.server = emptyMap()
+        val purchased = repository.save(load(), buy)
+        val priced = repository.save(purchased, buy.copy(action = AssetAction.Value, amount = "20"))
+        assertEquals("7000", priced.report.totals.getValue("USD").net.toString())
+        assertTrue(priced.pending.isEmpty())
+        val latest = source.server
+        source.server = null
+        val old = AssetRepository(source).load(source.member, source.ledger)
+        assertNull(old.report.totals.getValue("USD").net)
+        assertTrue("a" in old.unresolved)
+        try { repository.save(old, buy); fail("历史缺失时不可新建交易") } catch (_: IllegalArgumentException) { }
+        assertEquals(2, source.posts)
+        source.server = mapOf("a" to latest!!.getValue("a").take(1))
+        assertTrue("a" in load().unresolved)
+        source.server = latest
+        assertEquals("7000", load().report.totals.getValue("USD").net.toString())
+    }
+
+    @Test fun readOnlyPartnerPrefixAlsoBlocksOnlyAffectedCurrency(): Unit = runTest {
+        val account = source.partner.copy(currency = "CNY", balanceCents = 5000)
+        val ledger = source.ledger.copy(accounts = listOf(source.account, account))
+        source.server = mapOf("b" to listOf(buy.entry(), buy.copy(action = AssetAction.Value, amount = "20").entry()))
+        assertEquals("7000", repository.load(source.member, ledger).report.totals.getValue("CNY").net.toString())
+        source.server = null
+        val old = AssetRepository(source).load(source.member, ledger)
+        assertNull(old.report.totals.getValue("CNY").net)
+        assertEquals("5000", old.report.totals.getValue("USD").net.toString())
+        assertEquals(0, source.posts)
+        // 空缓存不是删除证据。确认账户消失后不再永久阻塞其他币种。
+        val cached = repository.load(source.member, ledger.copy(accounts = emptyList(), loaded = false))
+        assertTrue("b" in cached.unresolved)
+        val deleted = repository.load(source.member, ledger.copy(accounts = listOf(source.account)))
+        assertTrue(deleted.unresolved.isEmpty())
+    }
+
+    @Test fun offlineLocalRecordsAreReadableButNeverWritable(): Unit = runTest {
+        repository.save(load(), buy)
+        val initial = source.saved
+        source.outage = IOException()
+        val offline = AssetRepository(source).load(source.member, source.ledger.copy(loaded = false))
+        assertEquals(20000L, offline.report.positions.getValue("a").single().units)
+        try { repository.save(offline, buy); fail("离线新增") } catch (_: IllegalArgumentException) { }
+        try { repository.discard(offline, "a"); fail("离线删除") } catch (_: IllegalArgumentException) { }
+        assertEquals(initial, source.saved)
+        assertEquals(0, source.posts)
+        for (code in listOf(401, 403)) {
+            source.outage = RequestFailure(code, "")
+            try { load(); fail("未授权不得展示缓存") } catch (e: RequestFailure) { assertEquals(code, e.status) }
+        }
     }
 
     @Test fun sessionPairOwnerAndStalePreviewCannotWrite(): Unit = runTest {

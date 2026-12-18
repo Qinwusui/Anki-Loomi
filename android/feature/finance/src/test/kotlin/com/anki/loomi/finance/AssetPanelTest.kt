@@ -9,6 +9,8 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import com.anki.loomi.designsystem.FluentGlassTheme
 import com.anki.loomi.designsystem.LocalMember
 import java.time.Clock
+import java.io.IOException
+import com.anki.loomi.model.RequestFailure
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.junit.Assert.*
@@ -33,6 +35,31 @@ class AssetPanelTest {
 
     private fun click(tag: String): Unit {
         ui.onNodeWithTag(tag).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+    }
+
+    @Test fun offlineShowsHistoryButRefreshDenialHidesData(): Unit {
+        ui.setContent {
+            FluentGlassTheme { AssetSheet(model.state.collectAsState().value, {}, model::accept) }
+        }
+        ui.runOnIdle { model.accept(AssetIntent.Open(store.member, store.ledger)) }
+        click("asset.add.a")
+        ui.onNodeWithTag("asset.name").performTextInput("测试股票")
+        ui.onNodeWithTag("asset.units").performTextInput("2")
+        ui.onNodeWithTag("asset.amount").performTextInput("10")
+        click("asset.save")
+        store.outage = IOException()
+        click("asset.refresh")
+        ui.onNodeWithTag("asset.offline").assertExists()
+        ui.onNodeWithTag("asset.add.a").assertDoesNotExist()
+        click("asset.history.a")
+        ui.onNodeWithText("测试股票", substring = true).assertExists()
+        ui.onNodeWithTag("asset.askDiscard").assertDoesNotExist()
+        click("asset.back")
+        store.outage = RequestFailure(403, "")
+        click("asset.refresh")
+        ui.onNodeWithTag("asset.list").assertDoesNotExist()
+        ui.onNodeWithTag("asset.retry").assertExists()
+        ui.runOnIdle { assertNull(model.state.value.wallet) }
     }
 
     @Test fun ledgerToLocalPurchaseRetryThenReviewedMigration(): Unit {

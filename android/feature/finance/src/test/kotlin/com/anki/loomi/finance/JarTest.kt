@@ -140,4 +140,43 @@ class JarTest {
         assertEquals(401, (error as? RequestFailure)?.status)
         assertNull(store.row)
     }
+
+    @Test fun repairOnlyPendingItemAndRespectDependentWithdrawals(): Unit = runTest {
+        val out = pay.copy(id = "out", transfer = "out", kind = JarKind.Withdraw, amount = 100)
+        val second = open.copy(id = "second", wish = "gone", name = "第二罐")
+        val secondPay = pay.copy(id = "paid", transfer = "secondTx", jar = "second")
+        val ledger = store.ledger.copy(transactions = listOf(store.tx,
+            store.tx.copy(id = "out", amountCents = 100), store.tx.copy(id = "secondTx")))
+        var pending = repo.load(store.member, ledger)
+        for (item in listOf(open, second, pay, secondPay, out)) pending = repo.save(pending, item)
+        store.server = JarBook("pair", emptyList(), emptyList())
+        val missing = repo.load(store.member, ledger.copy(transactions = ledger.transactions.drop(1)))
+        assertFalse(missing.canConfirm)
+        assertTrue(runCatching { repo.repair(missing, pay) }.isFailure)
+        val withoutOut = repo.repair(missing, out)
+        val fixed = repo.repair(repo.repair(withoutOut, pay), second)
+        assertEquals(listOf(open, second.copy(wish = ""), secondPay), fixed.archive.pending)
+        assertTrue(fixed.canConfirm)
+        assertEquals(0, store.posts)
+        assertEquals(fixed.archive.pending, repo.confirm(fixed).items)
+    }
+
+    @Test fun conflictingTransferOrGoalCanBeDetachedWithoutChangingRemote(): Unit = runTest {
+        val source = open.copy(goal = "goal")
+        repo.save(repo.save(load(), source), pay)
+        val shared = listOf(source.copy(id = "other"), pay.copy(id = "used", jar = "other"))
+        store.server = JarBook("pair", shared.map { it.id }, shared)
+        val review = load()
+        assertFalse(review.canConfirm)
+        assertTrue(runCatching { repo.repair(review, shared.last()) }.isFailure)
+        val fixed = repo.repair(repo.repair(review, source), pay)
+        assertTrue(fixed.canConfirm)
+        assertEquals(shared, store.server?.items)
+        assertEquals(listOf(open), fixed.archive.pending)
+        assertEquals(0, store.posts)
+        store.lost = true
+        val lost = repo.confirm(fixed)
+        assertTrue(runCatching { repo.repair(lost, open) }.isFailure)
+        assertTrue(load().archive.pending.isEmpty())
+    }
 }

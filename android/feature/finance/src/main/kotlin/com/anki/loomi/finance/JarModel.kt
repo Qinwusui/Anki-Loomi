@@ -18,7 +18,7 @@ internal sealed interface JarPage {
     data class Choose(val jar: Jar, val kind: JarKind, val choices: List<Transaction>) : JarPage
     data class Check(val item: JarItem, val previous: JarPage) : JarPage
     data class History(val jar: Jar) : JarPage
-    data class Review(val discarding: Boolean = false) : JarPage
+    data class Review(val discarding: Boolean = false, val repair: JarItem? = null) : JarPage
 }
 
 /** 面板状态不跨账号保存。 */
@@ -37,6 +37,7 @@ internal sealed interface JarIntent {
     data object Sources : JarIntent
     data object Refresh : JarIntent
     data object Save : JarIntent
+    data object Repair : JarIntent
     data object Confirm : JarIntent
     data object Discard : JarIntent
     data object Back : JarIntent
@@ -79,7 +80,7 @@ internal class JarModel(private val repo: JarRepository, private val worker: Cor
                 val next = when (page) {
                     is JarPage.Check -> page.previous
                     is JarPage.Create -> if (page.sources != null) page.copy(sources = null) else JarPage.Overview
-                    is JarPage.Review -> if (page.discarding) JarPage.Review() else JarPage.Overview
+                    is JarPage.Review -> if (page.discarding || page.repair != null) JarPage.Review() else JarPage.Overview
                     JarPage.Overview, is JarPage.History, is JarPage.Choose -> JarPage.Overview
                 }
                 reduce { copy(page = next, error = "") }
@@ -102,7 +103,17 @@ internal class JarModel(private val repo: JarRepository, private val worker: Cor
                 return
             }
             is JarIntent.Open, JarIntent.Refresh -> pendingRefresh = false
-            JarIntent.Save, JarIntent.Sources, JarIntent.Confirm, JarIntent.Discard -> Unit
+            JarIntent.Save, JarIntent.Confirm, JarIntent.Repair -> {
+                // 账本新快照在预览期间延后渲染，但必须立即使旧确认失效。
+                val ledger = input.ledger
+                if (wallet == null || !ledger.loaded || !wallet.ledger.loaded ||
+                    ledger.transactions != wallet.ledger.transactions || ledger.accounts != wallet.ledger.accounts ||
+                    (intent != JarIntent.Save && pendingRefresh)) {
+                    reduce { copy(error = "账本已变化或尚未加载完成，请返回刷新后重新核对。") }
+                    return
+                }
+            }
+            JarIntent.Sources, JarIntent.Discard -> Unit
         }
         reduce { copy(busy = true, error = "") }
         task = perform {
@@ -117,13 +128,15 @@ internal class JarModel(private val repo: JarRepository, private val worker: Cor
                         is JarIntent.Open, JarIntent.Refresh -> repo.load(input.member, input.ledger)
                         JarIntent.Save -> {
                             requireNotNull(wallet)
-                            require(input.ledger.loaded && wallet.ledger.transactions == input.ledger.transactions &&
-                                wallet.ledger.accounts == input.ledger.accounts)
                             val item = if (page is JarPage.Create) page.form.entry(wallet.uid)
                                 else (page as JarPage.Check).item
                             repo.save(wallet, item)
                         }
-                        JarIntent.Confirm -> repo.confirm(requireNotNull(wallet))
+                        JarIntent.Repair -> repo.repair(requireNotNull(wallet), requireNotNull((page as JarPage.Review).repair))
+                        JarIntent.Confirm -> {
+                            require(page is JarPage.Review && page.repair == null && !page.discarding)
+                            repo.confirm(requireNotNull(wallet))
+                        }
                         JarIntent.Discard -> repo.discard(requireNotNull(wallet))
                         is JarIntent.Navigate, is JarIntent.Pick, is JarIntent.Preview, JarIntent.Sources,
                         JarIntent.Close, JarIntent.Back -> error("无效操作")
@@ -134,7 +147,9 @@ internal class JarModel(private val repo: JarRepository, private val worker: Cor
                         updated.archive.submitted -> "仍有未确认记录，请核对双方差异。"
                         else -> ""
                     }
-                    JarState(input.member.key, updated, rows, error = error)
+                    val target = if (intent == JarIntent.Repair && updated.archive.pending.isNotEmpty())
+                        JarPage.Review() else JarPage.Overview
+                    JarState(input.member.key, updated, rows, page = target, error = error)
                 }
                 reduce { next }
                 if ((intent == JarIntent.Save || intent == JarIntent.Confirm) && next.error.isEmpty()) {

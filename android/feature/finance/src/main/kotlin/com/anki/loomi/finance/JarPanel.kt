@@ -239,18 +239,41 @@ private fun JarLine(item: JarItem, w: JarWallet): Unit {
 /** 升级只追加预览过的本机差异，冲突时两份都保留。 */
 @Composable
 private fun ColumnScope.JarReview(page: JarPage.Review, w: JarWallet, busy: Boolean, send: (JarIntent) -> Unit): Unit {
-    LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val selected = page.repair
+    if (selected != null) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+            JarLine(selected, w)
+            Muted(if (selected.kind == JarKind.Open) "仅解除本机目标来源，保留罐名、金额和月计划。"
+                else "仅从本机存钱罐移除此笔记录，不删除原转账。")
+            Muted("其他记录保持不变，重新核对后再确认同步。")
+            Action("确认解除", "jar.repairConfirm", !busy && w.canRepair(selected)) { send(JarIntent.Repair) }
+        }
+        return
+    }
+    LazyColumn(Modifier.weight(1f).testTag("jar.review.list"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item { Text("已同步 · ${w.items.size} 条") }
         items(w.items) { JarLine(it, w) }
         item { Text("本机待同步 · ${w.archive.pending.size} 条") }
-        items(w.archive.pending) { JarLine(it, w) }
+        items(w.archive.pending) { item ->
+            JarLine(item, w)
+            if (!page.discarding) {
+                if (w.canRepair(item)) {
+                    val label = if (item.kind == JarKind.Open) "解除本机目标关联" else "解除本机转账关联"
+                    Action(label, "jar.repair.${item.id}", !busy) {
+                        send(JarIntent.Navigate(JarPage.Review(repair = item)))
+                    }
+                } else if (item.kind == JarKind.Deposit && w.ledger.loaded) {
+                    Muted("请先解除本机相关提款，避免余额为负。")
+                }
+            }
+        }
         item {
             if (page.discarding) {
                 Muted("仅清除以上本机副本，不会撤销已提交的记录。")
                 Action("确认清除", "jar.discard", !busy) { send(JarIntent.Discard) }
             } else {
                 Muted("同步后双方可见罐名、目标、月计划、币种、关联标识与转账明细，不会划款。")
-                if (!w.canConfirm) Muted("存在重复、缺失或余额不足。两份记录均保留，请返回刷新后核对。")
+                if (!w.canConfirm) Muted("请刷新并核对重复或缺失的关联。可逐项解除本机关联，保留其他记录。")
                 Action("确认同步", "jar.confirm", !busy && w.canConfirm) { send(JarIntent.Confirm) }
                 Action("清除本机副本", "jar.askDiscard", !busy) { send(JarIntent.Navigate(JarPage.Review(true))) }
             }

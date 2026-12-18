@@ -81,4 +81,39 @@ class JarPanelTest {
             assertNull(model.state.value.wallet)
         }
     }
+
+    @Test fun staleReviewRejectsConfirmationUntilLedgerReload(): Unit {
+        ui.setContent { FluentGlassTheme { JarSheet(model.state.collectAsState().value, {}, model::accept) } }
+        ui.runOnIdle { model.accept(JarIntent.Open(store.member, store.ledger)) }
+        click("jar.new")
+        ui.onNodeWithTag("jar.name").performTextInput("旅行")
+        ui.onNodeWithTag("jar.amount").performTextInput("12")
+        click("jar.save")
+        val id = ui.runOnIdle { model.state.value.jars.single().info.id }
+        click("jar.deposit.$id")
+        click("jar.tx.pay")
+        click("jar.save")
+        ui.runOnIdle { store.server = JarBook("pair", emptyList(), emptyList()) }
+        for (changed in listOf(store.ledger.copy(loaded = false), store.ledger.copy(transactions = emptyList()))) {
+            ui.runOnIdle { model.accept(JarIntent.Open(store.member, store.ledger)) }
+            click("jar.review")
+            ui.runOnIdle {
+                model.accept(JarIntent.Open(store.member, changed))
+                model.accept(JarIntent.Confirm)
+                assertEquals(0, store.posts)
+            }
+            ui.onNodeWithTag("jar.error").assertExists()
+            click("jar.back")
+        }
+        click("jar.review")
+        val transfer = ui.runOnIdle { model.state.value.wallet!!.archive.pending.last().id }
+        click("jar.repair.$transfer")
+        click("jar.repairConfirm")
+        ui.runOnIdle { assertEquals(0, store.posts) }
+        click("jar.confirm")
+        ui.runOnIdle {
+            assertEquals(1, store.posts)
+            assertEquals(id, store.server?.items?.single()?.id)
+        }
+    }
 }

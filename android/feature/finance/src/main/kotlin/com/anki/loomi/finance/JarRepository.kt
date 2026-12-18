@@ -100,6 +100,24 @@ internal data class JarWallet(
     val canConfirm: Boolean = !refreshRequired && !local && !offline && ledger.loaded && !missing && archive.pending.isNotEmpty() &&
         validPatch(archive.pending)
 
+    // 仅本机待迁移记录允许逐条修改。远端已接受的提交只能按线上规则另行解绑。
+    private val pendingOnly = remote != null && !offline && !historyMissing && !refreshRequired && ledger.loaded &&
+        archive.pending.none { it.id in remote.history }
+    private val localBalances: Map<String, Long> = archive.pending.groupBy { it.jar }.mapValues { (_, rows) ->
+        rows.sumOf { if (it.kind == JarKind.Withdraw) -it.amount else it.amount }
+    }
+
+    /** 暂存提款必须先有足够的暂存贡献，不能借用线上余额。 */
+    fun canRepair(item: JarItem): Boolean {
+        if (!pendingOnly || item.user != uid || item !in archive.pending) return false
+        return when (item.kind) {
+            JarKind.Open -> item.wish.isNotBlank() || item.goal.isNotBlank()
+            JarKind.Deposit -> localBalances.getValue(item.jar) >= item.amount
+            JarKind.Withdraw -> true
+            JarKind.Detach, JarKind.Unlink -> false
+        }
+    }
+
     /** 只允许绑定本人操作且双端同币的既有转账。 */
     fun available(currency: String): List<Transaction> {
         val used = items.mapTo(mutableSetOf()) { it.transfer }
@@ -209,6 +227,16 @@ internal class JarRepository(private val store: JarStore) {
         require(read(wallet.owner) == wallet.archive)
         val next = wallet.apply(item)
         if (wallet.local) persist(wallet.copy(archive = JarArchive(next))) else submit(wallet, listOf(item))
+    }
+
+    /** 仅改本机差异。来源失效时保留已核对的金额，转账解除时不改动其他罐和原流水。 */
+    suspend fun repair(wallet: JarWallet, item: JarItem): JarWallet = gate.withLock {
+        require(read(wallet.owner) == wallet.archive && wallet.canRepair(item))
+        val remaining = if (item.kind == JarKind.Open) {
+            wallet.archive.pending.map { if (it == item) it.copy(wish = "", goal = "") else it }
+        } else wallet.archive.pending - item
+        val archive = wallet.archive.copy(pending = remaining, submitted = false)
+        persist(wallet.copy(archive = archive))
     }
 
     /** 差异须本人确认，不能随打开或重试其他操作静默提交。 */

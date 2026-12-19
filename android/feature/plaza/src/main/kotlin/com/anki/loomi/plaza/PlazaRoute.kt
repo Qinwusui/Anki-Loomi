@@ -229,6 +229,11 @@ fun PlazaScreen(
     CompositionLocalProvider(LocalMediaLoader provides { id -> s.media[id] }) {
         FluentPage("plaza", top = {
             FluentTopBar("甜蜜广场", "专属二人 QQ 空间") {
+                // 时间线无需开通模型。沿用助手宿主的登录、配对和投屏隔离。
+                val launcher = LocalLifeAI.current
+                if (member.writable && launcher != null) {
+                    IconPill(Icons.Rounded.History, "那年今日", "plaza.onDay") { launcher.open("on_day") }
+                }
                 IconPill(Icons.Rounded.Refresh, "刷新", "post.refresh") { send(Intent.Reload) }
                 if (member.writable) PublishMenu(LocalLifeAI.current.takeIf { member.pair.memoirAvailable }) {
                     send(Intent.CancelEdit)

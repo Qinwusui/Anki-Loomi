@@ -47,6 +47,10 @@ internal fun LifeHost(session: String?, onChatDraft: (String) -> Unit, content: 
     }
     CompositionLocalProvider(LocalLifeAI provides launcher) { content() }
     val start = opening ?: return
+    if (start.feature == "on_day") {
+        DayRoute(member, start.session) { opening = null }
+        return
+    }
     if (start.feature == "memories") {
         MemoryRoute(member, start.session) { opening = null }
         return

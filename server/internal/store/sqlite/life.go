@@ -23,6 +23,11 @@ func (d *DB) lifeSignature(s lifeSession, r rule, q life.Request, in lifeInput, 
 	q.Action = ""
 	q.Token = ""
 	mac := hmac.New(sha256.New, d.key)
+	if q.OnDay != nil {
+		if err := json.NewEncoder(mac).Encode(q.Session); err != nil {
+			return "", err
+		}
+	}
 	err := json.NewEncoder(mac).Encode([]any{"life-v2", nonce, s.uid, s.cid, s.key, s.state.Testing, r.start(s.now), q, in.text, in.paths})
 	return nonce + "." + hex.EncodeToString(mac.Sum(nil)), err
 }
@@ -64,7 +69,11 @@ func (d *DB) snapshot(ctx context.Context, t *sql.Tx, s *lifeSession, q life.Req
 		}
 	}
 	var err error
-	s.state.Drafts, err = d.history(ctx, t, *s, "")
+	if q.OnDay == nil {
+		s.state.Drafts, err = d.history(ctx, t, *s, "")
+	} else {
+		s.state.Drafts = []life.Draft{}
+	}
 	if err != nil {
 		return in, err
 	}
@@ -114,8 +123,11 @@ func (d *DB) Life(ctx context.Context, uid, key string, q life.Request, model li
 		if err != nil {
 			return err
 		}
+		if err = s.scopeDay(ctx, t, q); err != nil {
+			return err
+		}
 		switch q.Action {
-		case "", "preview", "confirm", "status", "cancel", "ack":
+		case "on_day", "", "preview", "confirm", "status", "cancel", "ack":
 		case "save", "favorite", "delete", "share":
 			if err = d.changeLife(ctx, t, s, q); err != nil {
 				return err
@@ -128,7 +140,7 @@ func (d *DB) Life(ctx context.Context, uid, key string, q life.Request, model li
 			return store.Bad
 		}
 		in, err = d.snapshot(ctx, t, &s, q)
-		if err == nil && q.Action != "confirm" {
+		if err == nil && q.Action != "confirm" && (q.OnDay == nil || q.Action == "status" || q.Action == "cancel") {
 			s.state.Tasks, err = d.taskAction(ctx, t, s.owner(), q.Action, q.RequestID)
 			if q.Action == "cancel" && len(s.state.Tasks) == 0 {
 				s.state.Message = "已记录取消请求"
@@ -140,6 +152,7 @@ func (d *DB) Life(ctx context.Context, uid, key string, q life.Request, model li
 		for _, known := range []error{errTaskCancelled, errLifeBusy, errLifeOff, errLifePreview, errLifeSource} {
 			if errors.Is(err, known) && s.state.Sources != nil {
 				s.state.Message = known.Error()
+				s.state.Rejected = q.OnDay != nil && q.Action == "confirm"
 				return s.state, nil
 			}
 		}
@@ -155,11 +168,14 @@ func (d *DB) Life(ctx context.Context, uid, key string, q life.Request, model li
 			if _, err := d.pendingTask(work, t, s.owner(), s.state.RequestID, 0); err != nil {
 				return err
 			}
-			if !retry {
+			if !retry && q.OnDay == nil {
 				return nil
 			}
 			current, err := d.openLife(work, t, uid, key)
 			if err != nil {
+				return err
+			}
+			if err = current.scopeDay(work, t, q); err != nil {
 				return err
 			}
 			// Recompute the signed preview to catch changes in sources and mode.
@@ -285,6 +301,16 @@ func (d *DB) finishLife(parent context.Context, s lifeSession, q life.Request, i
 			discarded = true
 			return nil
 		}
+		if q.OnDay != nil {
+			e = d.checkDayResult(ctx, t, &current, q)
+			if errors.Is(e, store.Forbidden) || errors.Is(e, errLifePreview) || errors.Is(e, errLifeSource) {
+				discarded = true
+				return nil
+			}
+			if e != nil {
+				return e
+			}
+		}
 		// A message can be withdrawn while the provider is running. Check before
 		// saving even a private draft, in the same transaction as publication.
 		valid, e := d.sourcesCurrent(ctx, t, s.cid, botSources{messages: in.messages})
@@ -316,7 +342,11 @@ func (d *DB) finishLife(parent context.Context, s lifeSession, q life.Request, i
 		return life.State{}, err
 	}
 
-	state, err := d.Life(ctx, s.uid, s.key, life.Request{Action: "status", RequestID: s.state.RequestID}, nil, nil)
+	status := life.Request{Action: "status", RequestID: s.state.RequestID}
+	if q.OnDay != nil {
+		status.OnDay, status.Session, status.Feature = q.OnDay, q.Session, q.Feature
+	}
+	state, err := d.Life(ctx, s.uid, s.key, status, nil, nil)
 	state.RequestID = s.state.RequestID
 	switch {
 	case discarded:

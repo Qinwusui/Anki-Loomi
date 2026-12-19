@@ -50,7 +50,13 @@ func (s lifeSession) readSources(ctx context.Context, t *sql.Tx, q sourceQuery) 
 	if strings.Contains(q.query, "?2") {
 		args = append(args, s.uid)
 	}
-	rows, err := t.QueryContext(ctx, q.query+" ORDER BY 2 DESC,1 LIMIT 100", args...)
+	suffix := " ORDER BY 2 DESC,1 LIMIT 100"
+	if day := s.state.OnDay; day != nil {
+		// Date filtering precedes aggregation, including repeat uploads of one photo.
+		args = []any{s.cid, s.uid, day.Date}
+		suffix = " ORDER BY 2 DESC,1"
+	}
+	rows, err := t.QueryContext(ctx, q.query+suffix, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -67,6 +73,9 @@ func (s lifeSession) readSources(ctx context.Context, t *sql.Tx, q sourceQuery) 
 		}
 		m.tools = q.tools
 		m.Kind = q.kind
+		if s.state.OnDay != nil {
+			m.At = at.Int64
+		}
 		m.path = path.String
 		when := time.Unix(at.Int64, 0).In(analysis.Beijing).Format(time.DateOnly)
 		caption := s.identity.text(sourceLinks.ReplaceAllString(content.String, "[链接已省略]"))
@@ -88,7 +97,11 @@ func (s lifeSession) readSources(ctx context.Context, t *sql.Tx, q sourceQuery) 
 func (s *lifeSession) index(ctx context.Context, t *sql.Tx) (map[string]material, error) {
 	all := make(map[string]material)
 	s.state.Sources = []life.Source{}
-	for _, query := range sourceQueries {
+	queries := sourceQueries
+	if s.state.OnDay != nil {
+		queries = dayQueries
+	}
+	for _, query := range queries {
 		items, err := s.readSources(ctx, t, query)
 		if err != nil {
 			return nil, err
@@ -157,7 +170,7 @@ type lifeInput struct {
 
 func (s lifeSession) prepareLife(ctx context.Context, t *sql.Tx, r rule, q life.Request, all map[string]material) (lifeInput, error) {
 	in := lifeInput{photos: []string{}}
-	if len(q.IDs) > 12 || len(q.Images) > 4 || utf8.RuneCountInString(q.Text) > 2000 || utf8.RuneCountInString(q.Style) > 80 ||
+	if (q.OnDay != nil && len(q.IDs) == 0) || len(q.IDs) > 12 || len(q.Images) > 4 || utf8.RuneCountInString(q.Text) > 2000 || utf8.RuneCountInString(q.Style) > 80 ||
 		(q.Feature != life.Review && q.Period != "") || len(q.Images) > 0 && (q.Feature != life.Memoir && q.Feature != life.Receipt) {
 		return in, errLifeSource
 	}

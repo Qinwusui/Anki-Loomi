@@ -167,3 +167,22 @@ func TestLifePhoto(t *testing.T) {
 		t.Fatal("lost cancellation")
 	}
 }
+
+// TestOnDayReadOnly checks the scoped endpoint also works with AI switched off.
+func TestOnDayReadOnly(t *testing.T) {
+	s := setup(t)
+	a, b := token(s.login("a")), token(s.login("b"))
+	s.pair(a, b)
+	pair := s.request("GET", "/couple", a, nil, 200)["id"]
+	day := obj{"date": "2024-02-29", "pair": pair}
+	q := obj{"action": "on_day", "feature": "memoir", "on_day": day}
+	got := s.request("POST", "/life-ai", a, q, 200)
+	if got["token"] != nil || len(got["drafts"].([]any)) != 0 || got["on_day"] == nil {
+		t.Fatal("expected scoped browse only")
+	}
+	day["date"] = "2025-02-29"
+	s.request("POST", "/life-ai", a, q, 400)
+	day["date"] = "2024-02-29"
+	day["pair"] = "other"
+	s.request("POST", "/life-ai", a, q, 403)
+}

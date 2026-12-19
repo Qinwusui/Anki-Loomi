@@ -4,6 +4,10 @@ import androidx.compose.runtime.Immutable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
+/** 那年今日使用北京时间的公历日期；旧版助手不携带此字段。 */
+@Immutable @Serializable
+data class LifeDay(val date: String, val pair: String)
+
 /** 一次明确的操作。预览和确认共用来源与输入，只有确认携带一次性 [token]。 */
 @Immutable @Serializable
 data class LifeRequest(
@@ -24,6 +28,7 @@ data class LifeRequest(
     @SerialName("request_id") val requestId: String = "",
     /** 共享相册引用的脱敏图，预览和提交使用同一份处理结果。 */
     @SerialName("album_images") val albumImages: List<String> = emptyList(),
+    @SerialName("on_day") val onDay: LifeDay? = null,
 )
 
 /** 票据入账以草稿 [id] 去重，所有明细一并提交。 */
@@ -44,6 +49,9 @@ data class LifeState(
     val message: String = "",
     val drafts: List<LifeDraft> = emptyList(),
     val sources: List<LifeSource> = emptyList(),
+    @SerialName("on_day") val onDay: LifeDay? = null,
+    /** 服务端明确回滚了本次确认才为 true。网络故障不能据此重新提交。 */
+    val rejected: Boolean = false,
 )
 
 /** 单功能开关以服务端为准。 */
@@ -54,7 +62,7 @@ data class LifeFeature(
 
 /** 仅返回用户可选的来源索引，聊天正文由服务端过滤后预览。 */
 @Immutable @Serializable
-data class LifeSource(val id: String, val kind: String, val label: String = "")
+data class LifeSource(val id: String, val kind: String, val label: String = "", val at: Long = 0L)
 
 /** 已生成的草稿，时间为 Unix 秒。仅 [owner] 可以删除或主动共享。 */
 @Immutable @Serializable

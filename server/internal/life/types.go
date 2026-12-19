@@ -72,8 +72,16 @@ type Generator interface {
 // PhotoLoader resolves an authorized album asset to a resized JPEG.
 type PhotoLoader func(context.Context, string) (string, error)
 
+// OnDay restricts a memoir to prior years of one Beijing calendar date and couple.
+type OnDay struct {
+	Date string `json:"date"`
+	Pair string `json:"pair"`
+}
+
 // Request supplies a draft operation or a one-use generation consent.
 type Request struct {
+	OnDay        *OnDay   `json:"on_day,omitempty"`
+	Session      string   `json:"-"` // From the authenticated HTTP claims only.
 	RequestID    string   `json:"request_id,omitempty"`
 	Action       string   `json:"action"`
 	Feature      Feature  `json:"feature"`
@@ -112,6 +120,7 @@ type Draft struct {
 
 // Source labels are for local selection, never authoritative provider input.
 type Source struct {
+	At    int64  `json:"at,omitempty"`
 	ID    string `json:"id"`
 	Kind  string `json:"kind"`
 	Label string `json:"label"`
@@ -126,6 +135,9 @@ type FeatureState struct {
 
 // State never contains the other member's private drafts or future questions.
 type State struct {
+	// Rejected is sent only for a confirmation whose transaction was rolled back.
+	Rejected  bool           `json:"rejected,omitempty"`
+	OnDay     *OnDay         `json:"on_day,omitempty"`
 	RequestID string         `json:"request_id,omitempty"`
 	Tasks     []aitask.Task  `json:"tasks,omitempty"`
 	Enabled   bool           `json:"enabled"`

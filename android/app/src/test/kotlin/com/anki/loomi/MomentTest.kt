@@ -66,6 +66,23 @@ class MomentTest {
         assertNull(controller.state.value.partner)
     }
 
+    /** Server timestamps are truncated to seconds. Never show a body during the uncertain last second. */
+    @Test fun hidesBothMomentsAtConservativeSecondBoundary(): Unit = runTest {
+        val reply = MomentReply("pair", 100, true, Moment("mine", "", 101), Moment("partner", "", 102))
+        `when`(api.moment("s", MomentRequest("pair", MomentOp.Get))).thenReturn(reply)
+        val controller = MomentController(backgroundScope, api, who, "s", { who }) { testScheduler.currentTime }
+        backgroundScope.launch { controller.observe() }
+        runCurrent()
+        assertNull(controller.state.value.mine)
+        advanceTimeBy(999)
+        runCurrent()
+        assertNotNull(controller.state.value.partner)
+        advanceTimeBy(1)
+        runCurrent()
+        assertNull(controller.state.value.partner)
+        assertEquals(true, controller.state.value.receiving)
+    }
+
     @Test fun expiryReconnectionLogoutAndFailureDoNotReplay(): Unit = runTest {
         val get = MomentRequest("pair", MomentOp.Get)
         val reply = MomentReply("pair", 100, true, partner = Moment("private", "company", 102))

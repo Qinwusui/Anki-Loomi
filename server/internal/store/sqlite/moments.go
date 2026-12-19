@@ -45,6 +45,9 @@ func (s momentScope) ApplyMoment(ctx context.Context, q store.MomentRequest) (st
 		}
 		err = exec(ctx, s.t, `INSERT INTO pair_moments(couple,member,receiving) VALUES(?,?,?)
     ON CONFLICT(couple,member) DO UPDATE SET receiving=excluded.receiving,ticket=CASE WHEN excluded.receiving THEN ticket END`, s.cid, s.uid, *q.Enabled)
+		// Switching reception never reads or decrypts either status, even on the write path.
+		out.Receiving = *q.Enabled
+		return out, err
 	case store.MomentPat:
 		err = s.issuePat(ctx, partner, &out)
 		return out, err
@@ -100,13 +103,19 @@ func (s *scope) issuePat(ctx context.Context, partner string, out *store.MomentR
 	return exec(ctx, s.t, "UPDATE pair_moments SET ticket=?,last_pat=? WHERE couple=? AND member=?", out.Ticket, s.now, s.cid, partner)
 }
 
+// validMomentBody applies the same content limits to new and previously encrypted statuses.
+func validMomentBody(mood, company string) bool {
+	return (strings.TrimSpace(mood) != "" || strings.TrimSpace(company) != "") &&
+		utf8.RuneCountInString(mood) <= 32 && utf8.RuneCountInString(company) <= 60
+}
+
 // shareMoment uses the pair and author as authenticated context for the encrypted body.
 func (s *scope) shareMoment(ctx context.Context, q store.MomentRequest) error {
 	if q.Hours == 0 {
 		q.Hours = 4
 	}
 	mood, company := strings.TrimSpace(q.Mood), strings.TrimSpace(q.Company)
-	if (mood == "" && company == "") || utf8.RuneCountInString(mood) > 32 || utf8.RuneCountInString(company) > 60 || (q.Hours != 1 && q.Hours != 4 && q.Hours != 12 && q.Hours != 24) {
+	if !validMomentBody(mood, company) || (q.Hours != 1 && q.Hours != 4 && q.Hours != 12 && q.Hours != 24) {
 		return store.Bad
 	}
 	expires := s.now + int64(q.Hours)*3600
@@ -124,7 +133,8 @@ func (s *scope) shareMoment(ctx context.Context, q store.MomentRequest) error {
 
 // readMoments never returns expired text or a partner's reception preference.
 func (s *scope) readMoments(ctx context.Context, partner string, out *store.MomentResult) (err error) {
-	rows, err := s.t.QueryContext(ctx, "SELECT member,receiving,body,expires FROM pair_moments WHERE couple=? AND member IN (?,?)", s.cid, s.uid, partner)
+	rows, err := s.t.QueryContext(ctx, `SELECT member,receiving,body,CASE WHEN typeof(expires)='integer' THEN expires ELSE 0 END
+        FROM pair_moments WHERE couple=? AND member IN (?,?)`, s.cid, s.uid, partner)
 	if err != nil {
 		return err
 	}
@@ -143,16 +153,14 @@ func (s *scope) readMoments(ctx context.Context, partner string, out *store.Mome
 		if expires <= s.now || body == nil {
 			continue
 		}
+		// Only a bad payload is omitted. Query, scan and close failures still propagate.
 		raw, e := crypto.Open(s.db.key, "moment:"+s.cid+":"+member, body)
-		if e != nil {
-			return e
+		if e != nil || !utf8.Valid(raw) {
+			continue
 		}
 		var m store.Moment
-		if e = json.Unmarshal(raw, &m); e != nil {
-			return e
-		}
-		if m.Expires != expires {
-			return store.Bad
+		if json.Unmarshal(raw, &m) != nil || m.Expires != expires || !validMomentBody(m.Mood, m.Company) {
+			continue
 		}
 		if member == s.uid {
 			out.Mine = &m

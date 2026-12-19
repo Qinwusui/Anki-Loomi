@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"com.anki.loomi/server/internal/config"
+	"com.anki.loomi/server/internal/crypto"
 	"com.anki.loomi/server/internal/store"
 )
 
@@ -96,5 +97,70 @@ func TestMomentUpgradeRace(t *testing.T) {
 	must(t, d.db.QueryRowContext(ctx, "SELECT count(*) FROM pair_moments").Scan(&n))
 	if n != 0 {
 		t.Fatal("archive retained data")
+	}
+}
+
+// TestMomentCorruptionDoesNotBlockOptOut exercises both perspectives and the original in-flight ticket.
+func TestMomentCorruptionDoesNotBlockOptOut(t *testing.T) {
+	ctx, d := t.Context(), fixture(t)
+	d.now = func() time.Time { return time.Unix(1800000000, 0) }
+	pair, err := d.Pair(ctx, "a", "get", "")
+	must(t, err)
+	request := func(user string, q store.MomentRequest) (store.MomentResult, error) {
+		q.Couple = pair.ID
+		var result store.MomentResult
+		err := d.Within(ctx, user, q.Action != store.MomentGet, func(g store.Group) error {
+			var e error
+			result, e = g.Moments.ApplyMoment(ctx, q)
+			return e
+		})
+		return result, err
+	}
+	get := store.MomentRequest{Action: store.MomentGet}
+	for _, member := range []string{"a", "b"} {
+		_, err = request(member, store.MomentRequest{Action: store.MomentShare, Mood: "valid-" + member})
+		must(t, err)
+	}
+	broken := [][]byte{{1, 2, 3}}
+	for _, raw := range []string{`{"mood":`, `{"mood":"mismatch","expires":1800000010}`, `{"mood":"  ","expires":1800014400}`} {
+		body, err := crypto.Seal(d.key, "moment:"+pair.ID+":a", []byte(raw))
+		must(t, err)
+		broken = append(broken, body)
+	}
+	for _, bad := range broken {
+		_, err = d.db.ExecContext(ctx, "UPDATE pair_moments SET body=? WHERE couple=? AND member='a'", bad, pair.ID)
+		must(t, err)
+		a, err := request("a", get)
+		must(t, err)
+		b, err := request("b", get)
+		must(t, err)
+		if !a.Receiving || !b.Receiving || a.Mine != nil || b.Partner != nil || a.Partner == nil || a.Partner.Mood != "valid-b" || b.Mine == nil || b.Mine.Mood != "valid-b" {
+			t.Fatal("invalid body affected another projection or reception")
+		}
+	}
+	_, err = d.db.ExecContext(ctx, "UPDATE pair_moments SET expires='invalid' WHERE couple=? AND member='a'", pair.ID)
+	must(t, err)
+	for _, user := range []string{"a", "b"} {
+		sender := map[string]string{"a": "b", "b": "a"}[user]
+		issued, e := request(sender, store.MomentRequest{Action: store.MomentPat})
+		must(t, e)
+		if issued.Ticket == "" {
+			t.Fatal("no pending ticket")
+		}
+		off := false
+		disabled, e := request(user, store.MomentRequest{Action: store.MomentReceive, Enabled: &off})
+		must(t, e)
+		after, e := request(user, get)
+		must(t, e)
+		claim, e := request(user, store.MomentRequest{Action: store.MomentClaim, Ticket: issued.Ticket})
+		must(t, e)
+		if disabled.Receiving || after.Receiving || claim.Pat != store.PatUnavailable {
+			t.Fatal("opt-out ineffective")
+		}
+	}
+	_, err = d.db.ExecContext(ctx, "DROP TABLE pair_moments")
+	must(t, err)
+	if _, err = request("a", get); err == nil {
+		t.Fatal("database failure must propagate")
 	}
 }

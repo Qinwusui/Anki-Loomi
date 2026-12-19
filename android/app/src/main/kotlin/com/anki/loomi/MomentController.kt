@@ -75,7 +75,12 @@ internal class MomentController(
     private suspend fun showUntilExpiry(reply: MomentReply, start: Long, snapshot: Long): Unit {
         while (currentCoroutineContext().isActive && generation == snapshot) {
             val passed = elapsed() - start
-            fun remaining(m: Moment?): Long = if (m == null) 0 else (m.expires - reply.now) * 1000 - passed
+            // 两个时间戳都只有整秒精度，最后一秒可能已经到期，再扣除请求耗时。
+            fun remaining(m: Moment?): Long {
+                if (m == null) return 0
+                val seconds = m.expires - reply.now
+                return if (seconds in 2L..86_400L) (seconds - 1) * 1000 - passed else 0
+            }
             val mine = remaining(reply.mine)
             val partner = remaining(reply.partner)
             current.update { it.copy(receiving = reply.receiving, mine = reply.mine.takeIf { mine > 0 },

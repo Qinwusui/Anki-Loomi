@@ -196,7 +196,7 @@ func (d *DB) Within(ctx context.Context, uid string, write bool, fn func(store.G
 			return store.Cooling
 		}
 		s := &scope{d, t, uid, p.ID, now, write}
-		return fn(store.Group{Moments: momentScope{s, p.PartnerID, p.Status == "active"}, Desk: s, Scheduled: s, Habits: s, Chores: s, Todos: s, Calendar: s, Pair: p, Chat: s, Attachments: s, Social: s, Finance: s, Location: s})
+		return fn(store.Group{Duo: duoScope{s, p.PartnerID, p.Status == "active"}, Moments: momentScope{s, p.PartnerID, p.Status == "active"}, Desk: s, Scheduled: s, Habits: s, Chores: s, Todos: s, Calendar: s, Pair: p, Chat: s, Attachments: s, Social: s, Finance: s, Location: s})
 	})
 	if err != nil {
 		return err

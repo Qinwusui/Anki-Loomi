@@ -17,6 +17,7 @@ import com.anki.loomi.network.Api
 import com.anki.loomi.network.sameSocketOwner
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -69,8 +70,12 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     private val incoming = MutableSharedFlow<Message>(extraBufferCapacity = 16)
     val incomingMessages: SharedFlow<Message> = incoming.asSharedFlow()
     private val receiveLock = Mutex()
-    private val activeFocus = MutableStateFlow<List<Entry>>(emptyList())
-    val focus: StateFlow<List<Entry>> = activeFocus.asStateFlow()
+    private val timers = FocusRelay(api::duo, { who, session ->
+        sameSocketOwner(current.value, who) && api.sessions.first()?.sessionId == session
+    })
+    /** 来电和紧急穿透始终共用一份计时。 */
+    val focus: StateFlow<List<Entry>> = timers.focus
+    val duo: StateFlow<FocusView> = timers.view
     private val lastBatteryAlertAt = MutableStateFlow(0L)
     private val lastFenceLabel = MutableStateFlow("")
     /** 桌面只接收当前关系的城市和天气。撤回、解绑和过期时立即刷新。 */
@@ -250,7 +255,8 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         launch {
             // 每 30 秒刷新可能只改变对方在线状态或资料，保留相同身份下已授权的语音连接。
             member.distinctUntilChanged(::sameSocketOwner).collectLatest { identity ->
-                activeFocus.value = emptyList()
+                val session = api.sessions.first()?.takeIf { it.user.id == identity.uid }?.sessionId.orEmpty()
+                timers.reset(identity, session)
                 if (!identity.writable || latestCity.value?.coupleId != identity.pair.id) {
                     latestCity.value = null
                     lastFenceLabel.value = ""
@@ -266,6 +272,24 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                     return@collectLatest
                 }
                 val dao = storage.open().timeline()
+                // 消息帧只使缓存失效，串行重读由连接作用域托管，不阻塞收信。
+                val invalidated = Channel<Unit>(Channel.CONFLATED)
+                if (identity.writable) launch {
+                    api.cardOnline.collectLatest { online ->
+                        if (!online) {
+                            timers.offline()
+                            return@collectLatest
+                        }
+                        while (isActive) {
+                            try {
+                                timers.submit(session, DuoRequest(identity.pair.id, DuoAction.Read))
+                            } catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { timers.offline() }
+                            val interval = if (duo.value.online) 60_000L else 5_000L
+                            withTimeoutOrNull(interval) { invalidated.receive() }
+                        }
+                    }
+                }
                 launch(start = CoroutineStart.UNDISPATCHED) {
                     api.events.collect { event ->
                         val observed = current.value
@@ -293,7 +317,11 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                                             ?.confirm(seq, event.user_id == identity.uid)
                                     }
                                 }
-                                "chat.focus" -> activeFocus.value = codec.decodeFromJsonElement(event.data)
+                                "chat.focus", "duo.changed" -> {
+                                    if (duo.value.missing && event.type == "chat.focus") {
+                                        timers.legacy(codec.decodeFromJsonElement(event.data))
+                                    } else invalidated.trySend(Unit)
+                                }
                                 "desk.changed" -> deskChanged()
                                 "couple.meta" -> safely { refresh() }
                                 "presence.status", "presence.location" -> if (identity.writable && event.user_id == identity.pair.partnerId) {
@@ -308,7 +336,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                 launch {
                     while (isActive) {
                         delay(1000)
-                        activeFocus.update { entries -> entries.filter { it.endsAt > now() } }
+                        if (timers.tick()) invalidated.trySend(Unit)
                     }
                 }
                 if (identity.writable) schedule(context)
@@ -1065,7 +1093,31 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             message.clientMsgId == clientId && message.senderId == member.uid &&
                 message.coupleId == member.pair.id && (message.recalledAt != null || !message.attachmentsJson.isNullOrBlank())
         }
-    suspend fun setFocus(value: EntryInput?) { activeFocus.value = api.focus(value) }
+    /** 保留原个人专注入口。新服停止操作须带上本人当前计时编号。 */
+    suspend fun setFocus(value: EntryInput?) {
+        val who = current.value
+        val session = api.sessions.first()?.takeIf { it.user.id == who.uid }?.sessionId ?: return
+        val state = duo.value.state
+        when {
+            duo.value.missing -> legacyFocus(who, session, value)
+            value != null -> {
+                api.personalFocus(session, value)
+                timers.submit(session, DuoRequest(who.pair.id, DuoAction.Read))
+            }
+            state != null && state.mine.isNotBlank() ->
+                timers.submit(session, DuoRequest(who.pair.id, DuoAction.Stop, state.mine))
+        }
+    }
+
+    /** 不让旧聊天页的延迟点击借用新登录。 */
+    suspend fun legacyFocus(who: Membership, session: String, value: EntryInput?) {
+        require(who.writable && sameSocketOwner(current.value, who) && duo.value.missing && duo.value.online)
+        val rows = api.personalFocus(session, value)
+        if (sameSocketOwner(current.value, who) && api.sessions.first()?.sessionId == session) timers.legacy(rows)
+    }
+
+    /** 不重试用户写操作。失败后只允许重新读取权威状态。 */
+    suspend fun duoFocus(session: String, command: DuoRequest): DuoState? = timers.submit(session, command)
 
     /** 清理旧版本曾写入普通偏好的见面备注和成员资料。 */
     private fun clearLegacyWidget(): Unit {

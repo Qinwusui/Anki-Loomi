@@ -11,6 +11,7 @@ import (
 
 func (a *API) shared(v *gin.RouterGroup) {
 	v.GET("/couple", route(a.couple))
+	v.POST("/focus/duo", route(a.duoFocus))
 	v.POST("/ldr/moment", route(a.moment))
 	v.POST("/ldr/notes", route(a.desk))
 	v.PUT("/couple/meta", route(a.coupleMeta))

@@ -69,6 +69,7 @@ class ChatImageIntegrationTest {
             `when`(sync.chatNotices).thenReturn(notices)
             val active = MutableStateFlow(member)
             `when`(sync.member).thenReturn(active)
+            `when`(sync.duo).thenReturn(MutableStateFlow(FocusView()))
             `when`(sync.focus).thenReturn(MutableStateFlow(emptyList()))
             `when`(sync.reading).thenReturn(MutableStateFlow(Reading(owner = member.key)))
             `when`(sync.refresh()).thenReturn(member)

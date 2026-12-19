@@ -275,7 +275,7 @@ fun ChatScreen(
     var moreOpen by rememberSaveable { mutableStateOf(false) }
     var emojiOpen by rememberSaveable { mutableStateOf(false) }
     var fullEditorOpen by rememberSaveable { mutableStateOf(false) }
-    var focusTitle by rememberSaveable { mutableStateOf("专心学习") }
+    var focusTitle by remember(member.key) { mutableStateOf("专心学习") }
     var focusMins by rememberSaveable { mutableStateOf(25) }
     var ambience by rememberSaveable { mutableStateOf(Ambience.Rain) }
     var previewPhoto by remember { mutableStateOf<File?>(null) }
@@ -409,15 +409,24 @@ fun ChatScreen(
     }
 
     if (s.noise) Noise(ambience)
+    val showDuo = canAct && s.duo.visible && s.duo.view.state?.couple == member.pair.id
+    if (canAct && s.duo.view.state?.couple == member.pair.id) FocusTargets(s.duo, send)
     val tools: @Composable () -> Unit = {
+        if (showDuo) DuoCard(s.duo, member.uid, send)
         if (s.partnerFocus != null || s.mine) {
             val warning = LocalFluentPalette.current.warning
             GlassCard("", "focus.card", accentColor = warning) {
-                if (s.mine) PillBadge("我正在专注 · ${s.mineFocusTitle.ifBlank { "专注中" }}", Tone.Warning)
+                if (s.mine) {
+                    val label = if (s.duo.view.state?.mode == DuoMode.Together) "双人专注" else "我正在专注"
+                    PillBadge("$label · ${s.mineFocusTitle.ifBlank { "专注中" }}", Tone.Warning)
+                    FocusCountdown(s.duo.view, s.mineFocusEndsAt)
+                    if (!s.duo.view.online && canAct) FluentButton("重新连接", ButtonStyle.Ghost,
+                        Modifier.testTag("duo.reconnect")) { send(Intent.Duo(FocusAction.Refresh)) }
+                }
                 if (s.partnerFocus != null) {
-                    val left = ((s.partnerFocusEndsAt - now()).coerceAtLeast(0L) / 60L)
                     Heading("对方正在专注 · " + s.partnerFocus)
-                    Muted(if (left > 0) "预计还剩 $left 分钟 · 普通消息将静默送达。" else "普通消息将静默送达。")
+                    if (s.duo.view.state?.mode != DuoMode.Together) FocusCountdown(s.duo.view, s.partnerFocusEndsAt)
+                    Muted("普通消息将静默送达。")
                     if (canAct) FluentButton(if (s.urgent) "取消紧急穿透" else "紧急穿透",
                         ButtonStyle.Danger, Modifier.testTag("urgent"), Icons.Rounded.Bolt) {
                         if (s.urgent) send(Intent.Pierce) else confirm = true
@@ -539,7 +548,8 @@ fun ChatScreen(
                                 },
                                 onToggleFocus = {
                                     moreOpen = false
-                                    if (s.mine) send(Intent.Focus) else sheet = Sheet.Focus
+                                    if (s.mine) send(Intent.Duo(FocusAction.Act(DuoAction.Stop, s.duo.view.state?.mine.orEmpty())))
+                                    else sheet = Sheet.Focus
                                 },
                                 onStartCompanion = { mode ->
                                     moreOpen = false
@@ -562,7 +572,7 @@ fun ChatScreen(
                     if (tablet) Column(Modifier.weight(.88f).verticalScroll(rememberScrollState()),
                         Arrangement.spacedBy(14.dp)) { tools() }
                     Column(Modifier.weight(1.12f), Arrangement.spacedBy(8.dp)) {
-                        if (!tablet && cycle == null && (s.mine || s.partnerFocus != null || s.tools || s.noise)) {
+                        if (!tablet && cycle == null && (showDuo || s.mine || s.partnerFocus != null || s.tools || s.noise)) {
                             Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
                                 Arrangement.spacedBy(8.dp)) { tools() }
                         }
@@ -571,7 +581,7 @@ fun ChatScreen(
                                 MessageTimeline(
                                     pageReady = s.pageReady,
                                     initialUnread = s.initialUnread,
-                                    canRead = member.writable && sheet == null && s.bot.page == null && !confirm && !moreOpen &&
+                                    canRead = member.writable && s.duo.targets == null && sheet == null && s.bot.page == null && !confirm && !moreOpen &&
                                         !fullEditorOpen && s.imageText == null && s.voiceText == null && s.translation == null && s.creation.source == null && !s.stars.open && !s.markers.open && previewPhoto == null && s.openedMedia == null &&
                                         reactPickerTarget == null && selection.uris.isEmpty() &&
                                         s.receipt == null && !LocalChatCovered.current && !requestCall &&
@@ -852,6 +862,18 @@ fun ChatScreen(
             FluentButton("取消", ButtonStyle.Ghost, Modifier.fillMaxWidth()) { sheet = null }
         }
         Sheet.Focus -> FluentSheet("开启专注模式", { sheet = null }) {
+            val panel = s.duo
+            val state = panel.view.state
+            val ready = canAct && panel.view.online && !panel.busy && focusTitle.isNotBlank() && focusTitle.length <= 80
+            val latest = state?.finished
+            if (latest != null) {
+                if (latest.marked) Muted("上次专注已记入习惯")
+                else FluentButton("上次专注 · 查看打卡", ButtonStyle.Ghost, Modifier.testTag("duo.last"),
+                    enabled = canAct && panel.view.online && !panel.busy) {
+                    sheet = null
+                    send(Intent.Duo(FocusAction.Preview(latest.id)))
+                }
+            }
             Muted("开启后对方发送消息会看到你的专注状态，不被打扰")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("专心学习", "深度工作", "开会中", "准备答辩", "小憩片刻").forEach { preset ->
@@ -862,17 +884,31 @@ fun ChatScreen(
             }
             FluentInput("专注事由", focusTitle, Modifier.testTag("focus.title")) { focusTitle = it }
             Muted("专注时长")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(15, 25, 45, 60).forEach { mins ->
                     FluentButton("${mins}分钟", if (focusMins == mins) ButtonStyle.Primary else ButtonStyle.Ghost) {
                         focusMins = mins
                     }
                 }
             }
-            FluentButton("开始专注", ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("focus.start"),
-                enabled = focusTitle.isNotBlank()) {
-                send(Intent.StartFocus(focusTitle, focusMins))
+            if (!panel.view.online) FluentButton("联网刷新专注状态", ButtonStyle.Ghost,
+                Modifier.testTag("duo.retry")) { send(Intent.Duo(FocusAction.Refresh)) }
+            if (panel.view.missing) Muted("当前服务仅支持个人专注，升级后可邀请对方")
+            if (state?.invite != null) Muted("开始个人专注将取消当前邀请")
+            FluentButton("开始个人专注", ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("focus.start"),
+                enabled = ready && (panel.view.missing || state?.mode == DuoMode.Idle)) {
+                send(Intent.Duo(FocusAction.Act(DuoAction.Start, state?.key.orEmpty(), focusTitle, focusMins)))
                 sheet = null
+            }
+            if (state != null && state.invite == null) {
+                if (state.active.isEmpty()) {
+                    Muted("邀请有效 5 分钟，对方接受后一起计时")
+                    FluentButton("邀请一起专注", ButtonStyle.Ghost, Modifier.fillMaxWidth().testTag("duo.invite"),
+                        enabled = ready) {
+                        send(Intent.Duo(FocusAction.Act(DuoAction.Invite, state.key, focusTitle, focusMins)))
+                        sheet = null
+                    }
+                } else Muted("专注中不打扰，结束后请重新邀请")
             }
         }
         null -> Unit

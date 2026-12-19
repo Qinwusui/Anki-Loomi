@@ -138,6 +138,7 @@ data class State(
     val focusComposerTick: Int = 0,
     val myPresence: Presence? = null,
     val partnerPresence: Presence? = null,
+    val duo: DuoPanel = DuoPanel(),
     val partnerFocus: String? = null,
     val partnerFocusEndsAt: Long = 0L,
     val mine: Boolean = false,
@@ -253,6 +254,7 @@ sealed interface Intent {
     data class Dial(val video: Boolean) : Intent
     data class Link(val text: String) : Intent
     data class Control(val watch: Watch) : Intent
+    data class Duo(val action: FocusAction) : Intent
     data class StartFocus(val title: String, val minutes: Int) : Intent
     data class Search(val open: Boolean, val query: String = "") : Intent
     /** 修改组合条件从第一页重查，翻页只用序号，不保存上一页原文。 */
@@ -627,6 +629,8 @@ class ChatViewModel(
     private val voiceModel by lazy { VoiceModel(File(context.noBackupFilesDir, "speech")) }
     private val voiceText = ChatVoiceText({ state.value.voiceText }, { next -> reduce { copy(voiceText = next) } },
         ::canReadVoice, { consent -> withContext(io) { voiceModel.prepare(consent) } }, ::readVoice, ::perform)
+    private val duoFocus = DuoController(member, api, sync, { state.value.duo },
+        { change -> reduce { copy(duo = duo.change()) } }, ::perform, ::emit)
     private val markers = ChatMarkersController(member, sync, io, { state.value.markers },
         { change -> reduce { copy(markers = markers.change()) } }, ::perform, ::emit)
     private val cache = File(context.cacheDir, "session-media/" + member.uid + "/" + member.pair.id)
@@ -722,6 +726,7 @@ class ChatViewModel(
                     creation.clear()
                     stars.clear()
                     markers.bind(active)
+                    duoFocus.bind(active)
                     schedulePreviewJob?.cancel()
                     reduce { copy(schedules = ScheduleView(), scheduleBusy = false, schedulePreview = null) }
                 }
@@ -936,7 +941,7 @@ class ChatViewModel(
 
         perform {
             sync.focus.collect { rows ->
-                val partner = rows.firstOrNull { it.userId != member.uid }
+                val partner = rows.firstOrNull { it.userId == member.pair.partnerId }
                 val mineRow = rows.firstOrNull { it.userId == member.uid }
                 reduce {
                     copy(
@@ -1863,10 +1868,9 @@ class ChatViewModel(
                 calls.dial(intent.video, s.partnerFocus != null, s.urgent)
                 reduce { copy(urgent = false) }
             }
-            is Intent.StartFocus -> perform {
-                val mins = intent.minutes.coerceIn(5, 240)
-                sync.setFocus(EntryInput(intent.title.ifBlank { "专注中" }, now() + mins * 60L))
-            }
+            is Intent.Duo -> duoFocus.accept(intent.action, scheduleSession ?: return)
+            is Intent.StartFocus -> duoFocus.accept(FocusAction.Act(DuoAction.Start,
+                s.duo.view.state?.key.orEmpty(), intent.title.ifBlank { "专注中" }, intent.minutes), scheduleSession ?: return)
             is Intent.Search -> if (intent.open) {
                 search(SearchView(s.search.filters.copy(keyword = intent.query)))
             } else if (s.searching) {
@@ -1884,9 +1888,9 @@ class ChatViewModel(
                 val hit = s.search.page.hits.firstOrNull { it.id == intent.id } ?: return
                 locate(hit.seq, hit.id, fromSearch = true)
             }
-            Intent.Focus -> perform {
-                sync.setFocus(if (s.mine) null else EntryInput("专注 25 分钟", now() + 1500))
-            }
+            Intent.Focus -> if (s.mine) {
+                duoFocus.accept(FocusAction.Act(DuoAction.Stop, s.duo.view.state?.mine.orEmpty()), scheduleSession ?: return)
+            } else accept(Intent.StartFocus("专注 25 分钟", 25))
             Intent.Join -> perform {
                 require(s.url.startsWith("https://"))
                 api.cowatch(EntryInput(title = "一起看", url = s.url))

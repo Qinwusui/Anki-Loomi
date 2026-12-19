@@ -416,6 +416,18 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     }
 
     suspend fun nudge(): Accepted = call("ldr/nudge", "{}")
+    /** 实时操作只用当前登录，缺接口时不转发邀请。 */
+    suspend fun duo(session: String, request: DuoRequest): DuoState {
+        val result = call<DuoState>("focus/duo", codec.encodeToString(request), expectedSessionId = session)
+        require(result.couple == request.couple && result.now > 0)
+        return result
+    }
+
+    /** 老服仅保留个人开始和结束，操作仍绑定原登录。 */
+    suspend fun personalFocus(session: String, value: EntryInput?): List<Entry> =
+        if (value == null) call("focus/stop", "{}", expectedSessionId = session)
+        else call("focus/start", codec.encodeToString(value), expectedSessionId = session)
+
     suspend fun focus(value: EntryInput?): List<Entry> =
         if (value == null) call("focus/stop", "{}") else call("focus/start", codec.encodeToString(value))
     suspend fun history(after: Long): List<Message> = call("chat/messages?after_seq=$after")

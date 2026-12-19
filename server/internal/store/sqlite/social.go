@@ -221,18 +221,7 @@ func (s *scope) Entries(ctx context.Context, kind string, x *store.Entry) (store
 		if x == nil {
 			return nil, store.Bad
 		}
-		e = exec(ctx, s.t, "UPDATE focus_sessions SET active=0 WHERE couple_id=? AND user_id=?", s.cid, s.uid)
-		if e == nil && kind == "focus/start" {
-			if x.EndsAt <= s.now {
-				return nil, store.Bad
-			}
-			e = exec(ctx, s.t, "INSERT INTO focus_sessions VALUES(?,?,?,?,?,1,?)", eid, s.cid, s.uid, x.Title, x.EndsAt, s.now)
-		}
-		q = "SELECT id,user_id,title,ends_at,active,created_at FROM focus_sessions WHERE couple_id=? AND active=1 AND ends_at>?2"
-		if e != nil {
-			return nil, e
-		}
-		return list(ctx, s.t, q, s.cid, s.now)
+		return s.legacyFocus(ctx, kind == "focus/start", x)
 	case "anniversaries":
 		q = "SELECT id,title,calendar_type,date_str,lunar_month,lunar_day,remind_days_json,created_at FROM anniversaries WHERE couple_id=?"
 		if x != nil {

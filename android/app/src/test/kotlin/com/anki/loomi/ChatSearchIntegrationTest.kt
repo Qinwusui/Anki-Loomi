@@ -77,6 +77,7 @@ class ChatSearchIntegrationTest {
             val notices = MutableSharedFlow<ChatNotice>()
             `when`(sync.chatNotices).thenReturn(notices)
             `when`(sync.member).thenReturn(MutableStateFlow(member))
+            `when`(sync.duo).thenReturn(MutableStateFlow(FocusView()))
             `when`(sync.focus).thenReturn(MutableStateFlow(emptyList()))
             `when`(sync.reading).thenReturn(MutableStateFlow(Reading(owner = member.key)))
             `when`(sync.refresh()).thenReturn(member)

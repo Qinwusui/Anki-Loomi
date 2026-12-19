@@ -13,6 +13,26 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** Pair/session and the server clock are mandatory even on reconnect. */
+    @Test fun duoFocusReadRequiresCurrentPair(): Unit = runTest {
+        var pair = "other"
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/focus/duo", request.url.encodedPath)
+            assertEquals("""{"couple":"pair","action":"Read"}""", request.body.toByteArray().decodeToString())
+            if (pair.isEmpty()) respond("", HttpStatusCode.NotFound)
+            else respondOk("""{"couple":"$pair","key":"next","now":5000,"active":[],"mine":"","mode":""}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            val command = DuoRequest("pair", DuoAction.Read)
+            try { api.duo("old", command); fail() } catch (e: RequestFailure) { assertEquals(401, e.status) }
+            try { api.duo("s", command); fail() } catch (_: IllegalArgumentException) { }
+            pair = "pair"
+            assertEquals(5000L, api.duo("s", command).now)
+            pair = ""
+            try { api.duo("s", command); fail() } catch (e: RequestFailure) { assertEquals(404, e.status) }
+        }
+    }
     /** The pat route must never fall back to chat or accept a stale pair's receipt. */
     @Test fun patRequiresExplicitPairReceipt(): Unit = runTest {
         var response = """{"couple":"other","pat":"submitted"}"""

@@ -250,7 +250,10 @@ fun ChatScreen(
         CreationSheet(s.creation, openBatch, onOpenFinanceTransaction, openLife, send)
     }
     if (s.searching && member.paired) ChatSearchSheet(s.search, send)
-    if (s.stars.open && member.writable) StarSheet(s.stars, send)
+    val gif = s.stars.gif
+    if (s.stars.open && member.writable && (gif == null || gif.owner == member.key && visible)) {
+        key(member.key, gif) { StarSheet(s.stars, send, s.urgent && s.partnerFocus != null) }
+    }
     if (s.markers.open && member.writable && !LocalCycleHidden.current) MarkerSheet(s.markers, member.uid, s, send)
     var scheduleOpen by remember(member.key) { mutableStateOf(false) }
     if (scheduleOpen && member.writable) {
@@ -510,6 +513,10 @@ fun ChatScreen(
                                 onMarkers = {
                                     moreOpen = false
                                     send(Intent.Markers(MarkerAction.Open()))
+                                },
+                                onGif = {
+                                    moreOpen = false
+                                    send(Intent.Stars(StarAction.Open(gif = true)))
                                 },
                                 onStars = {
                                     moreOpen = false
@@ -1765,7 +1772,8 @@ private fun ChatBubbleRow(
                             },
                             onStar = {
                                 menuOpen = false
-                                onMediaAction(Intent.Stars(StarAction.Open(ChatStar(item.messageId, item.seq, false, ""))))
+                                val gif = item.attachments.any { it.kind == "image" && it.mime.equals("image/gif", true) }
+                                onMediaAction(Intent.Stars(StarAction.Open(ChatStar(item.messageId, item.seq, false, ""), gif)))
                             },
                             onCopy = {
                                 clipboard.setText(AnnotatedString(item.contentMd))
@@ -2083,6 +2091,7 @@ private fun ChatMoreGlassPopover(
     onDismiss: () -> Unit,
     onMarkers: () -> Unit,
     onStars: () -> Unit,
+    onGif: () -> Unit,
     onToggleSearch: () -> Unit,
     onToggleFocus: () -> Unit,
     onStartCompanion: (SessionMode) -> Unit,
@@ -2158,6 +2167,13 @@ private fun ChatMoreGlassPopover(
                             tone = p.primary,
                             modifier = Modifier.testTag("chat.markers.open"),
                             onClick = onMarkers,
+                        )
+                        if (writable) GlassPopoverActionRow(
+                            icon = Icons.Rounded.Gif,
+                            label = "GIF 制作与收藏",
+                            tone = p.primary,
+                            modifier = Modifier.testTag("chat.gif.open"),
+                            onClick = onGif,
                         )
                         if (writable) GlassPopoverActionRow(
                             icon = Icons.Rounded.Star,

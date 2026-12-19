@@ -4,13 +4,35 @@ import androidx.compose.runtime.Immutable
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.Sync
+import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
 /** 预览只在打开收藏时从原件生成，不落盘。 */
 @Immutable
-data class StarItem(val star: ChatStar, val preview: String)
+data class StarItem(val star: ChatStar, val preview: String, val gif: Boolean = false, val thumbnail: File? = null)
+
+/** 分组仅引用原件中的有效 GIF；撤回占位和同名伪装文件都不能进入分组。 */
+internal suspend fun Message.starItem(star: ChatStar, cache: File?): StarItem? {
+    if (star.message != id || star.seq != seq) return null
+    val preview = starPreview() ?: return null
+    val gif = chatAttachments().firstOrNull { it.kind == "image" && it.mime.equals("image/gif", ignoreCase = true) }
+    val thumb = gif?.thumbId?.takeIf { it.isNotBlank() }
+    val cached = if (cache != null && thumb != null) cachedAttachment(cache, thumb, null) else null
+    return StarItem(star, preview, gif != null, cached)
+}
+
+/** 一条消息可在多个标签组中展示。空标签保留为未分组。 */
+internal fun StarItem.groups(): List<String> = star.tags.split(' ').filter(String::isNotBlank).ifEmpty { listOf("") }
+
+/** [group] 为 null 表示全部 GIF，空串表示未分组，不进行子串匹配。 */
+internal fun List<StarItem>.gifFolder(shared: Boolean, group: String?): List<StarItem> =
+    filter { it.gif && it.star.shared == shared && (group == null || group in it.groups()) }
+
+/** 每次打开 GIF 面板创建独立对象，登录或配对变化时随收藏页销毁。 */
+@Immutable
+class GifTicket(val owner: String)
 
 enum class StarAccess { Checking, Online, Local }
 
@@ -23,11 +45,12 @@ data class StarView(
     val busy: Boolean = false,
     val selected: Boolean = false,
     val error: String = "",
+    val gif: GifTicket? = null,
 )
 
 /** 从原消息进入默认个人夹。迁移和替换必须经过单独的显式确认。 */
 sealed interface StarAction {
-    data class Open(val target: ChatStar? = null) : StarAction
+    data class Open(val target: ChatStar? = null, val gif: Boolean = false) : StarAction
     data object Close : StarAction
     data object Refresh : StarAction
     data class Edit(val row: ChatStar?) : StarAction
@@ -57,6 +80,7 @@ internal class ChatStars(
     private val api: Api,
     private val sync: Sync,
     private val io: CoroutineDispatcher,
+    private val cache: File,
     private val state: () -> StarView,
     private val reduce: (StarView.() -> StarView) -> Unit,
     private val launch: (suspend CoroutineScope.() -> Unit) -> Job,
@@ -83,13 +107,13 @@ internal class ChatStars(
             StarAction.Close -> clear()
             is StarAction.Open -> {
                 clear()
-                reduce { StarView(open = true, target = action.target) }
+                val ticket = if (action.gif) GifTicket(member.key) else null
+                reduce { StarView(open = true, target = action.target, gif = ticket) }
                 watch = launch {
                     sync.timeline().stars(member.key).distinctUntilChanged().map { records ->
                         records.mapNotNull {
                             val message = codec.decodeFromString<Message>(it.original)
-                            val preview = message.starPreview() ?: return@mapNotNull null
-                            StarItem(codec.decodeFromString<ChatStar>(it.reference), preview)
+                            message.starItem(codec.decodeFromString<ChatStar>(it.reference), if (action.gif) cache else null)
                         }
                     }.flowOn(io).collect { rows ->
                         reduce { copy(items = rows) }

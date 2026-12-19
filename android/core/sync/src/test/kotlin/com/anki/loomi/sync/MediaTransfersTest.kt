@@ -66,6 +66,11 @@ class MediaTransfersTest {
             snapshots[owner] = ledger.encode()
         }
 
+        val staged = mutableMapOf<String, ByteArray>()
+        override suspend fun stageGif(job: MediaTransfer, bytes: ByteArray): Unit {
+            staged[job.id] = bytes
+        }
+
         override suspend fun retain(jobs: List<MediaTransfer>): Unit = Unit
 
         override suspend fun prepare(job: MediaTransfer, index: Int): PreparedMedia {
@@ -97,6 +102,7 @@ class MediaTransfersTest {
         }
 
         override suspend fun release(job: MediaTransfer, remaining: List<MediaTransfer>): Unit {
+            staged.remove(job.id)
             released.add(job.id)
         }
 
@@ -111,6 +117,41 @@ class MediaTransfersTest {
         val queue = MediaTransfers(store, StandardTestDispatcher(testScheduler), backgroundScope)
         backgroundScope.launch { queue.tasks.collect() }
         return queue to backgroundScope.launch { queue.run() }
+    }
+
+    /** 仅原会话能移交成品，落盘失败和取消都不会触碰同一配对中的其他消息。 */
+    @Test fun gifHandoffChecksSessionAndCleansOnlyItsSource(): Unit = runTest {
+        val store = Store()
+        val (queue) = boot(store)
+        queue.chatActive(true)
+        val original = task(1)
+        queue.enqueue(sender, listOf(original))
+        runCurrent()
+        val bytes = "GIF89a + test data;".encodeToByteArray()
+        try {
+            queue.enqueueGif(sender, "previous", bytes, false)
+            fail("stale session")
+        } catch (_: RequestFailure) { }
+        assertTrue(store.staged.isEmpty())
+        store.failWrites = true
+        try {
+            queue.enqueueGif(sender, "session", bytes, false)
+            fail("disk full")
+        } catch (_: RequestFailure) { }
+        assertTrue(store.staged.isEmpty())
+        store.failWrites = false
+        val id = queue.enqueueGif(sender, "session", bytes, false)
+        runCurrent()
+        val task = store.read(sender.key).jobs.single { it.id == id }
+        assertEquals("image/gif", task.parts.single().pick.mime)
+        assertEquals(bytes.size.toLong(), task.parts.single().pick.sizeBytes)
+        assertEquals("", task.message.contentMd)
+        assertArrayEquals(bytes, store.staged[id])
+        queue.cancel(id)
+        runCurrent()
+        assertTrue(store.staged.isEmpty())
+        assertEquals(listOf(original.id), store.read(sender.key).jobs.map { it.id })
+        assertTrue(store.sent.isEmpty())
     }
 
     /** 全部气泡先可见，真实预览已经落盘时仍未开始上传，任何时刻最多两条。 */

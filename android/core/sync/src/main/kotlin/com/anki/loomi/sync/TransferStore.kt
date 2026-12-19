@@ -51,6 +51,8 @@ internal interface TransferStore {
     suspend fun read(owner: String): TransferLedger
     /** 原子替换同一身份的加密任务快照。 */
     suspend fun write(owner: String, ledger: TransferLedger): Unit
+    /** 将用户已确认的成品放入消息独占目录。 */
+    suspend fun stageGif(job: MediaTransfer, bytes: ByteArray): Unit
     /** 为等待准备的来源保留跨进程读取权限。 */
     suspend fun retain(jobs: List<MediaTransfer>): Unit
     /** 在消息独有的目录准备指定序号的附件。 */
@@ -118,7 +120,25 @@ internal class AndroidTransferStore(
         }
     }
 
-    override suspend fun read(owner: String): TransferLedger = decodeLedger(sync.archive().read(owner, MEDIA_JOBS))
+    /** 仅清理进程中断时未写入加密队列的 GIF，不碰普通附件或编辑草稿。 */
+    override suspend fun read(owner: String): TransferLedger {
+        val ledger = decodeLedger(sync.archive().read(owner, MEDIA_JOBS))
+        val active = ledger.jobs.mapTo(mutableSetOf()) { it.id }
+        val root = ownerDirectory(File(context.noBackupFilesDir, "chat-media"), owner)
+        root.listFiles()?.forEach { dir ->
+            if (dir.name !in active && File(dir, "generated-gif").isFile) dir.deleteRecursively()
+        }
+        return ledger
+    }
+
+    /** 单消费者串行交接，写完才签发恢复许可。普通准备链复用该 source.bin。 */
+    override suspend fun stageGif(job: MediaTransfer, bytes: ByteArray): Unit {
+        val dir = staging(job)
+        if (!dir.mkdirs() || !File(dir, "generated-gif").createNewFile()) throw IOException()
+        val part = File(dir, "0")
+        if (!part.mkdir()) throw IOException()
+        File(part, "source.bin").outputStream().use { it.write(bytes) }
+    }
 
     override suspend fun write(owner: String, ledger: TransferLedger): Unit =
         sync.persistMedia(Snapshot(owner, MEDIA_JOBS, ledger.encode()))

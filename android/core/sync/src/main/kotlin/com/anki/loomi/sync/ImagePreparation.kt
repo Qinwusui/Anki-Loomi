@@ -4,10 +4,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import androidx.exifinterface.media.ExifInterface as PhotoExif
 import com.anki.loomi.model.MediaPick
 import com.anki.loomi.model.PreparedMedia
 import com.anki.loomi.model.safeAttachmentName
 import java.io.File
+import java.io.FileDescriptor
 import java.io.InputStream
 import java.io.RandomAccessFile
 import kotlinx.coroutines.currentCoroutineContext
@@ -74,6 +76,30 @@ private fun orient(source: File, decoded: Bitmap): Bitmap {
     val orientation = previewOrNull {
         ExifInterface(source.absolutePath).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
     }
+    return orient(orientation, decoded)
+}
+
+/** GIF 输入复用图片发送的采样上限和 EXIF 矫正。仅读取同一个可定位的只读描述符。 */
+fun decodeGifPhoto(fd: FileDescriptor): Bitmap {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFileDescriptor(fd, null, bounds)
+    val sample = requireNotNull(imageSample(bounds.outWidth, bounds.outHeight, 960))
+    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+    val raw = requireNotNull(BitmapFactory.decodeFileDescriptor(fd, null, options))
+    var result: Bitmap? = null
+    try {
+        require(raw.width in 1..1024 && raw.height in 1..1024)
+        // EXIF 阅读器可能改变共享文件偏移，安排在最后一次像素解码之后。
+        val orientation = previewOrNull {
+            PhotoExif(fd).getAttributeInt(PhotoExif.TAG_ORIENTATION, PhotoExif.ORIENTATION_NORMAL)
+        }
+        result = orient(orientation, raw)
+        return result
+    } finally { if (result !== raw) raw.recycle() }
+}
+
+/** 输入仍归调用方所有；无需旋转时直接复用同一位图。 */
+private fun orient(orientation: Int?, decoded: Bitmap): Bitmap {
     val transform = Matrix()
     when (orientation) {
         ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> transform.setScale(-1f, 1f)

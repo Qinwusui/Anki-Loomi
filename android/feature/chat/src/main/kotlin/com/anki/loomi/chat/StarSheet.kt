@@ -6,6 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.ChatStar
 
@@ -14,16 +15,19 @@ private data class TagEdit(val original: ChatStar?, val tags: String)
 
 /** 切换范围时重置输入。每次只渲染一页，避免长收藏列表撑满弹层。 */
 @Composable
-internal fun StarSheet(view: StarView, send: (Intent) -> Unit): Unit {
+internal fun StarSheet(view: StarView, send: (Intent) -> Unit, urgent: Boolean): Unit {
     fun submit(action: StarAction): Unit = send(Intent.Stars(action))
     val target = view.target
     var folder by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf("") }
-    var limit by remember(folder, filter) { mutableIntStateOf(12) }
+    val gif = view.gif
+    var group by remember(folder) { mutableStateOf<String?>(null) }
+    var limit by remember(folder, filter, group) { mutableIntStateOf(12) }
     val shared = if (view.selected && target != null) target.shared else folder
     val enabled = !view.busy
-    FluentSheet("聊天收藏", { submit(StarAction.Close) }, Modifier.testTag("chat.stars.sheet"),
+    FluentSheet(if (gif == null) "聊天收藏" else "GIF 制作与收藏", { submit(StarAction.Close) }, Modifier.testTag("chat.stars.sheet"),
         sheetGesturesEnabled = enabled) {
+        if (gif != null && target == null) GifLauncher(gif, view.busy, view.error, urgent, send)
         if (!view.selected) Row {
             for (scope in listOf(false, true)) {
                 FluentButton(if (scope) "共同收藏" else "个人收藏",
@@ -57,7 +61,8 @@ internal fun StarSheet(view: StarView, send: (Intent) -> Unit): Unit {
             if (!changed && view.selected && old == null) {
                 Text("收藏已变化，请返回列表核对")
             } else {
-                FluentInput("标签（可选，空格分隔）", tags, Modifier.testTag("chat.stars.tags")) {
+                val label = if (gif != null || existing?.gif == true) "GIF 分组（空格分隔，可填多组）" else "标签（可选，空格分隔）"
+                FluentInput(label, tags, Modifier.testTag("chat.stars.tags")) {
                     if (editable && it.length <= 100 && it.none(Char::isISOControl)) {
                         draft = edit?.copy(tags = it) ?: TagEdit(old, it)
                     }
@@ -105,12 +110,26 @@ internal fun StarSheet(view: StarView, send: (Intent) -> Unit): Unit {
                 submit(StarAction.Edit(null))
             }
         } else {
-            FluentInput("筛选标签", filter, Modifier.testTag("chat.stars.filter")) { filter = it }
-            val rows = remember(view.items, shared, filter) { view.items.inFolder(shared, filter) }
-            if (rows.isEmpty() && !checking) Text(if (filter.isEmpty()) "长按已发送的消息即可收藏。原消息撤回后，收藏会一并移除。" else "未找到此标签")
+            if (gif == null) {
+                FluentInput("筛选标签", filter, Modifier.testTag("chat.stars.filter")) { filter = it }
+            } else if (!checking) {
+                GifGroups(view, shared, group) { group = it }
+            }
+            val rows = remember(view.items, shared, filter, group, gif) {
+                if (gif == null) view.items.inFolder(shared, filter) else view.items.gifFolder(shared, group)
+            }
+            if (rows.isEmpty() && !checking) Text(when {
+                gif != null -> "长按聊天里的 GIF 收藏，用空格分隔标签即可分组。撤回后同步移除。"
+                filter.isEmpty() -> "长按已发送的消息即可收藏。原消息撤回后，收藏会一并移除。"
+                else -> "未找到此标签"
+            })
             if (!checking) rows.take(limit).forEach { item ->
                 key(item.star.key) {
                     val row = item.star
+                    if (gif != null) {
+                        item.thumbnail?.let { LoomiImage(it, "GIF 缩略图", Modifier.size(80.dp)) }
+                        Text("GIF · 第 ${row.seq} 条消息")
+                    }
                     Text(item.preview)
                     Text((if (row.local) "仅本机" else if (ready) "已同步" else "上次同步") +
                         row.tags.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty())
@@ -138,5 +157,5 @@ internal fun StarSheet(view: StarView, send: (Intent) -> Unit): Unit {
 
 @Preview @Composable
 private fun StarSheetPreview(): Unit {
-    FluentGlassTheme { StarSheet(StarView(open = true, access = StarAccess.Local)) {} }
+    FluentGlassTheme { StarSheet(StarView(open = true, access = StarAccess.Local), {}, false) }
 }

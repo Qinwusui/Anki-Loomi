@@ -231,6 +231,8 @@ sealed interface Intent {
     data class InsertImageMd(val uri: Uri) : Intent
     /** 每个选取项都是独立的待发消息。 */
     data class SendAttachments(val picks: List<MediaPick>) : Intent
+    /** 成品只随显式发送事件交接，不进入持久化草稿或日志。 */
+    class SendGif(val ticket: GifTicket, val bytes: ByteArray) : Intent
     /** 图片只进入本地草稿，点击发送后才上传。 */
     data class InsertImages(val picks: List<MediaPick>) : Intent
     /** 取消整个气泡中的上传。 */
@@ -627,12 +629,12 @@ class ChatViewModel(
         ::canReadVoice, { consent -> withContext(io) { voiceModel.prepare(consent) } }, ::readVoice, ::perform)
     private val markers = ChatMarkersController(member, sync, io, { state.value.markers },
         { change -> reduce { copy(markers = markers.change()) } }, ::perform, ::emit)
-    private val stars = ChatStars(member, api, sync, io, { state.value.stars },
+    private val cache = File(context.cacheDir, "session-media/" + member.uid + "/" + member.pair.id)
+    private val stars = ChatStars(member, api, sync, io, cache, { state.value.stars },
         { change -> reduce { copy(stars = stars.change()) } }, ::perform, ::emit)
     private val expiredMedia = mutableSetOf<String>()
     private var scheduleSession: String? = null
     private var schedulePreviewJob: Job? = null
-    private val cache = File(context.cacheDir, "session-media/" + member.uid + "/" + member.pair.id)
     private val prefetching = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val thumbnailSlots = Semaphore(3)
     private var thumbnailIds: Set<String> = emptySet()
@@ -1186,6 +1188,28 @@ class ChatViewModel(
                 pendingScrollToKey = jobs.last().message.clientMsgId,
                 scrollToBottomTick = scrollToBottomTick + 1,
             )
+        }
+    }
+
+    /** 仅提交当前预览的 GIF。失败保留编辑页，不修改文字、引用、插图或其他待发任务。 */
+    private fun sendGif(intent: Intent.SendGif): Unit {
+        val session = scheduleSession ?: return
+        val current = state.value
+        if (current.stars.gif !== intent.ticket || intent.ticket.owner != member.key || current.stars.busy) return
+        reduce { copy(stars = stars.copy(busy = true, error = "")) }
+        perform {
+            try {
+                if (currentSession() != session || state.value.stars.gif !== intent.ticket) return@perform
+                val id = transfers.enqueueGif(member, session, intent.bytes, current.urgent && current.partnerFocus != null)
+                ensureActive()
+                if (state.value.stars.gif !== intent.ticket) return@perform
+                stars.clear()
+                reduce { copy(pendingScrollToKey = id, scrollToBottomTick = scrollToBottomTick + 1) }
+            } finally {
+                if (isActive && state.value.stars.gif === intent.ticket) {
+                    reduce { copy(stars = stars.copy(busy = false, error = "未能保存 GIF，请确认登录与可用空间后重试")) }
+                }
+            }
         }
     }
 
@@ -1783,6 +1807,7 @@ class ChatViewModel(
             }
             is Intent.InsertImages -> insertImages(intent.picks)
             is Intent.SendAttachments -> perform { sendAttachments(intent.picks) }
+            is Intent.SendGif -> sendGif(intent)
             is Intent.CancelUpload -> if (sync.member.value.key == member.key) transfers.cancel(intent.id)
             is Intent.RetryUpload -> if (sync.member.value.key == member.key) transfers.retry(intent.id)
             is Intent.OpenAttachment -> openAttachment(intent)

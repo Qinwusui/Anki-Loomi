@@ -80,4 +80,57 @@ class BoardTest {
         assertNull(local.merge(emptyList(),"me").next())
         assertEquals(create, local.merge(emptyList(),"me").publish("a").next())
     }
+
+    @Test fun recoveryOfMixedDraftsKeepsEntireHistoryPrivate() {
+        val drafts = book.enqueue(offline, "me").copy(supported = false)
+            .enqueue(BoardOp(BoardKind.Undo, "remove", "a", target = "draft"), "me")
+        val cleared = drafts.merge(listOf(ask, clear), "me")
+        val saved = cleared.recover("a", "旧稿", "me", "fork")
+        assertEquals(3, saved.drafts.size)
+        assertNull(saved.next())
+        assertTrue(saved.drafts.all { it.local })
+        assertEquals("fork", saved.publish("fork").next()?.id)
+        assertEquals("other", saved.view("fork").ink.single().actor)
+    }
+
+    @Test fun newEpochNeverPublishesOldLocalHistory() {
+        val stale = book.copy(supported = false).enqueue(offline, "me")
+            .merge(listOf(ask, clear), "me")
+        val active = stale.enqueue(line.copy(id = "new", epoch = 4), "me")
+        assertEquals("new", active.next()?.id)
+        assertTrue(active.publish("a").conflicts("a").single().local)
+    }
+
+    @Test fun malformedBoardNameCannotBlockOutbox() {
+        for (name in listOf("旧稿\uD83D", "\uDE03旧稿")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                BoardBook().enqueue(create.copy(name = name), "me")
+            }
+        }
+    }
+
+    @Test fun changingReviewedBatchRequiresNewConsentAndLocalCopiesStayPrivate() {
+        val first = BoardBook().enqueue(create,"me").enqueue(offline,"me").merge(emptyList(),"me")
+        val reviewed = first.pending("a")
+        val later = first.enqueue(BoardOp(BoardKind.Undo, "undo", "a", target = offline.id),"me")
+        assertThrows(IllegalArgumentException::class.java) { later.publish("a", reviewed) }
+        assertTrue(later.view("a").ink.isEmpty())
+        assertEquals(offline, later.preview("a", reviewed.last().row).ink.single().op)
+        val saved = later.copyLocal("a", reviewed.last().row, "本机副本", "me", "new")
+        assertNull(saved.next())
+        assertEquals(1, saved.view("new").ink.size)
+        assertTrue(saved.publish("a").pending("new").all { it.local })
+    }
+
+    @Test fun acknowledgedPrefixIsIncludedWhenLaterDraftsAreForked() {
+        val later = line.copy(id = "later")
+        val queued = book.enqueue(offline,"me").enqueue(later,"me")
+        val stale = queued.merge(listOf(BoardRow(3, "me", offline),
+            ask.copy(seq = 4, op = ask.op.copy(base = 3)),
+            clear.copy(seq = 5, op = clear.op.copy(base = 4))), "me")
+        assertEquals(listOf("l", "draft", "later"), stale.recovery("a").ink.map { it.op.id })
+        val fork = stale.recover("a", "副本", "me", "fork")
+        assertEquals(3, fork.view("fork").ink.size)
+        assertEquals(3L, fork.next()?.base)
+    }
 }

@@ -21,6 +21,7 @@ import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.*
 import kotlinx.serialization.json.*
+import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -81,6 +82,76 @@ class ChatCreationStoreTest {
     private suspend fun rejected(block: suspend () -> Unit) {
         try { block(); fail("应拒绝旧预览或越权操作") }
         catch (_: IllegalArgumentException) {}
+    }
+
+    /** 升级旧的下标键时保留历史顺序与仅本机授权，首次保存后改用操作编号。 */
+    @Test fun boardLegacyDraftMigrationKeepsLocalConsent(): Unit = database {
+        val create = BoardOp(BoardKind.Create, "z", "z", name = "本机草稿")
+        val line = BoardOp(BoardKind.Draw, "a", "z", width = 3, points = listOf(500))
+        val legacy = BoardBook().enqueue(create, "me").enqueue(line, "me")
+        dao.put(Snapshot(member.key, "board/prefs", """{"supported":false,"example":true,"blocked":[]}"""))
+        legacy.drafts.forEachIndexed { index, draft ->
+            dao.put(Snapshot(member.key, "board/draft/$index", codec.encodeToString(draft)))
+        }
+        val restored = dao.loadBoard(member.key)
+        assertEquals(legacy, restored)
+        val upgraded = restored.merge(emptyList(), "me")
+        dao.saveBoard(member.key, restored, upgraded)
+        assertNull(dao.loadBoard(member.key).next())
+        val approved = upgraded.publish("z")
+        dao.saveBoard(member.key, upgraded, approved)
+        assertEquals(approved, dao.loadBoard(member.key))
+        assertEquals(create, dao.loadBoard(member.key).next())
+    }
+
+    /** 使用文件数据库。每次回执后关闭连接，恢复顺序不能依赖时间、操作编号或进程内缓存。 */
+    @Test fun boardReopensAndResumesWithoutRewritingLaterDrafts(): Unit = runTest {
+        val main = StandardTestDispatcher(testScheduler)
+        val app: Application = RuntimeEnvironment.getApplication()
+        val name = "board-${messageKey()}.db"
+        val key = "me/pair"
+        fun open(): LoomiDatabase = Room.databaseBuilder(app, LoomiDatabase::class.java, name)
+            .allowMainThreadQueries().setQueryCoroutineContext(main).build()
+        val create = BoardOp(BoardKind.Create, "z", "z", name = "旧板")
+        val first = BoardOp(BoardKind.Draw, "m", "z", width = 3, points = listOf(200))
+        val last = first.copy(id = "a", points = listOf(500))
+        val book = BoardBook(supported = true).enqueue(create, "me").enqueue(first, "me").enqueue(last, "me")
+        try {
+            var db = open()
+            try {
+                db.archive().saveBoard(key, BoardBook(), book)
+                // 后两笔的正文不可因首笔收到回执而被删除重写。
+                for (action in listOf("DELETE", "UPDATE")) {
+                    db.openHelper.writableDatabase.execSQL("""
+                        CREATE TRIGGER stable_$action BEFORE $action ON Snapshot
+                        WHEN OLD.section GLOB 'board/draft/*' AND OLD.payload LIKE '%"id":"a"%'
+                        BEGIN SELECT RAISE(ABORT, 'unrelated draft rewritten'); END
+                    """.trimIndent())
+                }
+            } finally { db.close() }
+            for ((index, op) in listOf(create, first, last).withIndex()) {
+                db = open()
+                try {
+                    val prior = db.archive().loadBoard(key)
+                    assertEquals(op, prior.next())
+                    if (op == last) {
+                        val stale = prior.merge(listOf(
+                            BoardRow(3, "other", BoardOp(BoardKind.Ask, "q", "z", base = 2)),
+                            BoardRow(4, "me", BoardOp(BoardKind.Clear, "clear", "z", base = 3))
+                        ), "me")
+                        assertEquals(listOf(first,last), stale.recovery("z").ink.map { it.op })
+                        db.openHelper.writableDatabase.execSQL("DROP TRIGGER stable_DELETE")
+                    }
+                    db.archive().saveBoard(key, prior, prior.merge(listOf(BoardRow(index + 1L, "me", op)), "me"))
+                } finally { db.close() }
+            }
+            db = open()
+            try {
+                val complete = db.archive().loadBoard(key)
+                assertNull(complete.next())
+                assertEquals(listOf(first,last), complete.view("z").ink.map { it.op })
+            } finally { db.close() }
+        } finally { app.deleteDatabase(name) }
     }
 
     /** 大于一个 CursorWindow 的历史按行恢复，退出、换号、解绑不会回写旧分区。 */

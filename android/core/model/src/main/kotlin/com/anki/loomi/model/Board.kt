@@ -68,3 +68,18 @@ data class BoardView(val name: String, val ink: List<BoardRow>, val version: Lon
     }
     override fun toString(): String = "BoardView(***)"
 }
+
+/** 服务端按 Unicode 码点计数。孤立代理在 UTF-8 传输中会被替换，必须在排队前拒绝。 */
+fun String.validBoardName(): Boolean {
+    if (isBlank() || codePointCount(0, length) > 40) return false
+    var index = 0
+    while (index < length) {
+        val point = codePointAt(index)
+        if (point in 0xD800..0xDFFF) return false
+        index += Character.charCount(point)
+    }
+    return true
+}
+
+/** 保留前 30 个完整码点，尾部留给副本或旧稿标记。 */
+fun String.boardNamePrefix(): String = substring(0, offsetByCodePoints(0, minOf(30, codePointCount(0, length))))

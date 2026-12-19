@@ -49,10 +49,17 @@ internal fun BoardSheet(book: BoardBook, uid: String, online: Boolean, notice: S
     val board = boards.find { it.board == selected }?.board ?: boards.lastOrNull()?.board.orEmpty()
     LaunchedEffect(board) { if (selected.isEmpty()) selected = board }
     var picker by remember { mutableStateOf(false) }
-    var history by remember(board) { mutableStateOf<Long?>(null) }
-    val versions = remember(book.rows, board) { book.rows.filter { it.op.board == board } }
-    val view = remember(book, board, history) { book.view(board, history) }
-    val pending = remember(book, board) { book.drafts.filter { it.row.op.board == board } }
+    val pending = remember(book, board) { book.pending(board) }
+    val versions = remember(book.rows, pending, board) {
+        book.rows.filter { it.op.board == board } + pending.map { it.row }
+    }
+    // 本机事件尚无服务器序号。按操作编号选版，即使恰好收到回执也不会跳到其他笔画。
+    var selectedVersion by remember(board) { mutableStateOf<String?>(null) }
+    val versionIndex = versions.indexOfFirst { it.op.id == selectedVersion }
+    val history = versions.getOrNull(versionIndex)
+    val view = remember(book, board, history) {
+        if (history == null) book.view(board) else book.preview(board, history)
+    }
     val conflicts = remember(book, board) { book.conflicts(board) }
     val local = pending.any { it.local }
     val editable = history == null && board.isNotEmpty() && conflicts.none { it.row.op.epoch == view.epoch }
@@ -63,13 +70,17 @@ internal fun BoardSheet(book: BoardBook, uid: String, online: Boolean, notice: S
     var width by remember { mutableIntStateOf(8) }
     var color by remember { mutableIntStateOf(0) }
     var confirm by remember(board, view.version, history, pending, online) { mutableStateOf<BoardPrompt?>(null) }
-    fun command(op: BoardOp, anchor: Long? = null) = edit { it.enqueue(op, uid, anchor) }
+    fun command(op: BoardOp, anchor: Long? = null) {
+        // 权限只可收紧。落笔时看到仅本机，即使写盘前服务恢复也须保留此限制。
+        val privateAtInput = !book.supported || (op.board == board && local)
+        edit { it.enqueue(op, uid, anchor, localOnly = privateAtInput) }
+    }
     fun named(action: BoardPrompt) {
         picker = false
         title = when (action) {
             BoardPrompt.New -> "白板 ${boards.size + 1}"
-            BoardPrompt.Copy -> view.name.take(30) + " · 副本"
-            BoardPrompt.Recover -> view.name.take(30) + " · 旧稿"
+            BoardPrompt.Copy -> view.name.boardNamePrefix() + " · 副本"
+            BoardPrompt.Recover -> view.name.boardNamePrefix() + " · 旧稿"
             BoardPrompt.Publish, BoardPrompt.Ask, BoardPrompt.Clear, BoardPrompt.Reject -> return
         }
         prompt = action
@@ -89,7 +100,7 @@ internal fun BoardSheet(book: BoardBook, uid: String, online: Boolean, notice: S
                 if (board.isNotEmpty()) Action(view.name, "board.choose") { picker = !picker }
                 Action("新建", "board.new") { named(BoardPrompt.New) }
                 if (versions.isNotEmpty()) Action(if (history == null) "历史" else "回到当前", "board.history") {
-                    history = if (history == null) versions.last().seq else null
+                    selectedVersion = if (history == null) versions.last().op.id else null
                 }
             }
             if (picker) Actions {
@@ -103,12 +114,16 @@ internal fun BoardSheet(book: BoardBook, uid: String, online: Boolean, notice: S
                     if (it.codePointCount(0, it.length) <= 40) title = it
                 }
                 Actions {
-                    Action(if (prompt == BoardPrompt.New) "创建" else "另存为新画板", "board.create", title.isNotBlank()) {
+                    Action(if (prompt == BoardPrompt.New) "创建" else "另存为新画板", "board.create", title.trim().validBoardName()) {
                         val name = title.trim()
                         val action = prompt
                         if (action == BoardPrompt.Recover) {
                             val target = messageKey()
                             edit { it.recover(board, name, uid, target) }
+                            selected = target
+                        } else if (action == BoardPrompt.Copy && history?.seq == 0L) {
+                            val target = messageKey()
+                            edit { it.copyLocal(board, history, name, uid, target) }
                             selected = target
                         } else {
                             val id = messageKey()
@@ -117,7 +132,7 @@ internal fun BoardSheet(book: BoardBook, uid: String, online: Boolean, notice: S
                                 base = if (source.isBlank()) 0 else view.version))
                             selected = id
                         }
-                        history = null
+                        selectedVersion = null
                         prompt = null
                     }
                     Action("取消", "board.cancelName") { prompt = null }
@@ -154,12 +169,12 @@ internal fun BoardSheet(book: BoardBook, uid: String, online: Boolean, notice: S
                 }
             }
             if (history != null) {
-                val index = versions.indexOfFirst { it.seq == history }
-                val row = versions[index]
-                Muted("版本 ${row.seq} · ${if (row.actor == uid) "我" else "对方"} · ${row.op.label()}")
+                val localIndex = versionIndex + 1 - (versions.size - pending.size)
+                val version = if (history.seq > 0L) "版本 ${history.seq}" else "本机记录 $localIndex / ${pending.size}"
+                Muted("$version · ${if (history.actor == uid) "我" else "对方"} · ${history.op.label()}")
                 Actions {
-                    Action("上一版", "board.previous", index > 0) { history = versions[index - 1].seq }
-                    Action("下一版", "board.next", index < versions.lastIndex) { history = versions[index + 1].seq }
+                    Action("上一版", "board.previous", versionIndex > 0) { selectedVersion = versions[versionIndex - 1].op.id }
+                    Action("下一版", "board.next", versionIndex < versions.lastIndex) { selectedVersion = versions[versionIndex + 1].op.id }
                     Action("另存", "board.copy") { named(BoardPrompt.Copy) }
                 }
             }
@@ -198,7 +213,12 @@ internal fun BoardSheet(book: BoardBook, uid: String, online: Boolean, notice: S
             val action = confirm
             if (action != null) {
                 if (action == BoardPrompt.Publish) {
-                    Muted("同步范围 · ${view.name} · ${pending.size} 条本机记录 · 仅你们两人可见")
+                    val localRows = pending.filter { it.local }
+                    Muted("仅同步「${view.name}」的 ${localRows.size} 条本机记录。对方可逐版查看绘制、擦除和撤销历史，包含已删除的笔画。")
+                    Action("逐版预览", "board.review") {
+                        selectedVersion = localRows.last().row.op.id
+                        confirm = null
+                    }
                 }
                 Muted(when (action) {
                     BoardPrompt.Publish -> "将这块本机画板的名称及全部笔画历史同步给对方？"
@@ -206,13 +226,13 @@ internal fun BoardSheet(book: BoardBook, uid: String, online: Boolean, notice: S
                     BoardPrompt.Reject -> "取消清空申请，保留当前画面？"
                     BoardPrompt.New, BoardPrompt.Copy, BoardPrompt.Recover -> return@Column
                 })
-                Actions {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Action("确认", "board.confirm") {
                         val kind = when (action) {
                             BoardPrompt.Ask -> BoardKind.Ask
                             BoardPrompt.Clear -> BoardKind.Clear
                             BoardPrompt.Reject -> BoardKind.Reject
-                            BoardPrompt.Publish -> { edit { it.publish(board) }; null }
+                            BoardPrompt.Publish -> { edit { it.publish(board, pending) }; null }
                             BoardPrompt.New, BoardPrompt.Copy, BoardPrompt.Recover -> null
                         }
                         if (kind != null) vote(BoardOp(kind, messageKey(), board, view.epoch, view.version))

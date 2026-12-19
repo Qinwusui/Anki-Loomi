@@ -77,4 +77,19 @@ class BoardRelayTest {
         try { sync.exchange(clear.op); fail() } catch (_: IllegalArgumentException) { }
         assertEquals(initial, data)
     }
+
+    @Test fun retainedOlderEpochDoesNotBlockCurrentVote() = runTest {
+        var data = initial.enqueue(op, "a").merge(listOf(ask, clear), "a")
+        val vote = BoardOp(BoardKind.Ask, "newVote", "id", epoch = 3, base = 3)
+        val relay = BoardRelay(who, { cmd ->
+            assertEquals(vote, cmd.op)
+            BoardPage("pair", listOf(BoardRow(4,"a",vote)), false)
+        }, { data }, { change -> data = change(data) })
+        relay.exchange(vote)
+        assertEquals(vote, data.view("id").proposal?.op)
+        assertEquals(op, data.conflicts("id").single().row.op)
+        data = data.enqueue(op.copy(id = "new", epoch = 3), "a")
+        try { relay.exchange(vote.copy(kind = BoardKind.Reject, base = 4)); fail() }
+        catch (_: IllegalArgumentException) { }
+    }
 }

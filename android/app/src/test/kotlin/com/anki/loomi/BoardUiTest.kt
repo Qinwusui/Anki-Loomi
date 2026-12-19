@@ -108,4 +108,71 @@ class BoardUiTest {
         assertNotEquals(-1, center(2))
         assertEquals(-1, center(3))
     }
+
+    @Test fun localMigrationShowsErasedContentAndOnlyPublishesSelectedBoard() {
+        val first = create.op.copy(id = "first", board = "first")
+        var data by mutableStateOf(BoardBook().enqueue(first,"me").enqueue(create.op, "me")
+            .enqueue(line.op,"me").enqueue(BoardOp(BoardKind.Erase, "erase", "id", target = "line"), "me")
+            .merge(emptyList(), "me"))
+        var image = emptyList<BoardRow>()
+        ui.setContent {
+            FluentGlassTheme { BoardSheet(data, "me", true, "", {}, { data = it(data) }, {}, { image = it }) }
+        }
+        node("publish").performScrollTo().performClick()
+        node("review").performScrollTo().performClick()
+        node("previous").performScrollTo().performClick()
+        node("export").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals("line", image.single().op.id)
+            assertNull(data.next())
+        }
+        node("history").performScrollTo().performClick()
+        node("publish").performScrollTo().performClick()
+        node("confirm").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(create.op, data.next())
+            assertTrue(data.drafts.first().local)
+        }
+    }
+
+    @Test fun staleDrawingsDoNotHideCurrentClearActions() {
+        val ask = BoardRow(2, "peer", BoardOp(BoardKind.Ask,"ask","id", base = 1))
+        val clear = BoardRow(3, "me", BoardOp(BoardKind.Clear,"clear","id", base = 2))
+        val data = BoardBook(listOf(create)).enqueue(line.op, "me").merge(listOf(ask, clear), "me")
+        ui.setContent {
+            FluentGlassTheme { BoardSheet(data,"me",true,"", {}, {}, {}, {}) }
+        }
+        node("ask").assertIsEnabled()
+        node("recover").assertExists()
+    }
+
+    @Test fun copyNamePreservesCompleteEmoji() {
+        val prefix = "月".repeat(29) + "🌙"
+        var data by mutableStateOf(BoardBook(listOf(create.copy(op = create.op.copy(name = prefix + "家")))))
+        ui.setContent {
+            FluentGlassTheme { BoardSheet(data,"me",true,"", {}, { data = it(data) }, {}, {}) }
+        }
+        node("history").performScrollTo().performClick()
+        node("copy").performScrollTo().performClick()
+        node("create").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals("$prefix · 副本", data.next()?.name) }
+    }
+
+    /** 落笔时标为仅本机，异步保存前即使升级服务并收到清空，也不能默认分享。 */
+    @Test fun localStrokeKeepsItsVisibilityWhenReconnectWinsTheDiskLock() {
+        val offline = BoardBook(listOf(create), supported = false, example = false)
+        var queued: ((BoardBook) -> BoardBook)? = null
+        ui.setContent {
+            FluentGlassTheme { BoardSheet(offline, "me", false, "", {}, { queued = it }, {}, {}) }
+        }
+        node("pad").performTouchInput { swipeRight() }
+        ui.runOnIdle {
+            val ask = BoardRow(2, "peer", BoardOp(BoardKind.Ask, "ask", "id", base = 1))
+            val clear = BoardRow(3, "me", BoardOp(BoardKind.Clear, "clear", "id", base = 2))
+            val online = offline.merge(listOf(ask, clear), "me")
+            val next = requireNotNull(queued).invoke(online).recover("id", "旧稿", "me", "fork")
+            assertNull(next.next())
+            assertTrue(next.pending("fork").all { it.local })
+        }
+    }
 }

@@ -10,9 +10,31 @@ data class BoardBook(
     val supported: Boolean = rows.isNotEmpty(),
     val example: Boolean = true,
     val blocked: Set<String> = emptySet(),
+    /** 已送达的离线前缀按画板和清空代次共享，避免每次回执重写后续笔画。 */
+    val prefixes: Map<String, Long> = emptyMap(),
 ) {
     val cursor: Long get() = rows.lastOrNull()?.seq ?: 0
     val boards: List<BoardOp> get() = (rows + drafts.map { it.row }).map { it.op }.filter { it.kind == BoardKind.Create }
+
+    /** 已清空的旧稿单独保留，不参加当前代次的确认、迁移或投票。 */
+    fun pending(board: String): List<BoardDraft> {
+        val epoch = rows.lastOrNull { it.op.board == board && it.op.kind == BoardKind.Clear }?.seq ?: 0
+        return drafts.filter { it.row.op.board == board && it.row.op.epoch == epoch }
+    }
+
+    /** 按稳定操作编号预览未同步的中间状态，包括随后被擦除或撤销的线条。 */
+    fun preview(board: String, row: BoardRow): BoardView {
+        require(row.op.board == board)
+        if (row.seq > 0) return view(board, row.seq)
+        return copy(drafts = through(board, row)).view(board)
+    }
+
+    private fun through(board: String, row: BoardRow): List<BoardDraft> {
+        val edits = pending(board)
+        val index = edits.indexOfFirst { it.row == row }
+        require(index >= 0)
+        return edits.take(index + 1)
+    }
 
     /** 历史页不叠加本机待发。另存链按严格递减的已提交版本迭代展开，避免深递归。 */
     fun view(board: String, at: Long? = null): BoardView {
@@ -50,21 +72,24 @@ data class BoardBook(
             require(op.id.isNotBlank() && op.board.isNotBlank() && op.epoch in 0 until row.seq)
             if (op.kind == BoardKind.Draw) require(op.color in 0..5 && op.width in 1..32 &&
                 op.points.size in 1..2048 && op.points.all { it in 0..1002000 })
-            if (op.kind == BoardKind.Create) require(op.name.isNotBlank() && op.id == op.board &&
+            if (op.kind == BoardKind.Create) require(op.name.validBoardName() && op.id == op.board &&
                 (op.source.isEmpty() || op.base in 1 until row.seq))
             if (row.actor == uid && drafts.any { it.row.op == op }) confirmed.add(op.id)
         }
-        val rest = drafts.filterNot { it.row.op.id in confirmed }.map { draft ->
-            // 前缀已送达时，恢复副本须包含此前缀。不能把清空后的版本设为来源。
-            val anchor = page.lastOrNull { it.op.board == draft.row.op.board && it.op.id in confirmed &&
-                it.op.epoch == draft.row.op.epoch }?.seq ?: draft.anchor
-            draft.copy(anchor = anchor)
-        }
-        return copy(rows = rows + page, drafts = rest, supported = true, blocked = blocked - confirmed)
+        val rest = drafts.filterNot { it.row.op.id in confirmed }
+        val anchors = prefixes.toMutableMap()
+        for (row in page) if (row.op.id in confirmed) anchors[row.op.scopeKey] = row.seq
+        anchors.keys.retainAll(rest.mapTo(mutableSetOf()) { it.row.op.scopeKey })
+        return copy(rows = rows + page, drafts = rest, supported = true, blocked = blocked - confirmed, prefixes = anchors)
     }
 
+    private val BoardOp.scopeKey: String get() = "$board/$epoch"
+
+    /** 恢复旧稿时包含已送达的前缀，不能使用清空后的版本。 */
+    private fun BoardDraft.origin(): Long = maxOf(anchor, prefixes[row.op.scopeKey] ?: 0L)
+
     /** 只允许排队可重放的编辑。投票必须在线进行，且不能替换用户点击时所见的版本。 */
-    fun enqueue(op: BoardOp, uid: String, anchor: Long? = null): BoardBook {
+    fun enqueue(op: BoardOp, uid: String, anchor: Long? = null, localOnly: Boolean = false): BoardBook {
         val live = view(op.board)
         // 按下时所见的版本已被清空，仍保存这笔并交由旧稿恢复，绝不切到新一代画面。
         val current = if (anchor != null && live.epoch != op.epoch) {
@@ -75,7 +100,7 @@ data class BoardBook(
         require(rows.none { it.op.id == op.id } && drafts.none { it.row.op.id == op.id })
         if (op.kind != BoardKind.Create) require(current.name.isNotBlank())
         when (op.kind) {
-            BoardKind.Create -> require(op.id == op.board && op.name.isNotBlank() && op.name.codePointCount(0, op.name.length) <= 40 &&
+            BoardKind.Create -> require(op.id == op.board && op.name.validBoardName() &&
                 (op.source.isBlank() || rows.any { it.op.board == op.source && it.seq == op.base }))
             BoardKind.Draw -> require(op.color in 0..5 && op.width in 1..32 &&
                 op.points.size in 1..2048 && op.points.all { it in 0..1002000 })
@@ -83,14 +108,15 @@ data class BoardBook(
                 (op.kind == BoardKind.Erase || it.actor == uid) })
             BoardKind.Ask, BoardKind.Clear, BoardKind.Reject -> throw IllegalArgumentException()
         }
-        val local = !supported || drafts.any { it.row.op.board == op.board && it.local }
+        val local = localOnly || !supported || drafts.any { it.row.op.scopeKey == op.scopeKey && it.local }
         return copy(drafts = drafts + BoardDraft(BoardRow(0, uid, op), current.version, local))
     }
 
     /** 服务恢复不会自动发布旧服或首次离线创建的本机作品。 */
-    fun publish(board: String): BoardBook {
-        require(supported)
-        return copy(drafts = drafts.map { if (it.row.op.board == board) it.copy(local = false) else it })
+    fun publish(board: String, reviewed: List<BoardDraft> = pending(board)): BoardBook {
+        require(supported && reviewed == pending(board))
+        val ids = reviewed.mapTo(mutableSetOf()) { it.row.op.id }
+        return copy(drafts = drafts.map { if (it.row.op.id in ids) it.copy(local = false) else it })
     }
 
     /** 旧画面或明确被拒的指令隔离在本机，其他画板仍能补传。 */
@@ -107,25 +133,41 @@ data class BoardBook(
     /** 以最早未确认的一笔为界恢复当时的构图。 */
     fun recovery(board: String): BoardView {
         val old = conflicts(board)
-        val anchor = old.first().anchor
+        val anchor = old.first().origin()
         val same = old.filter { it.row.op.epoch == old.first().row.op.epoch }
         return copy(rows = rows.takeWhile { it.seq <= anchor }, drafts = same).view(board)
+    }
+
+    /** 本机历史另存仅重放所选操作之前的内容，不携带之后的笔画。 */
+    fun copyLocal(board: String, row: BoardRow, name: String, uid: String, id: String): BoardBook {
+        val batch = through(board, row)
+        val first = batch.first().row.op
+        val create = if (first.kind == BoardKind.Create) first.copy(id = id, board = id, name = name)
+            else BoardOp(BoardKind.Create, id, id, name = name, source = board, base = view(board).version)
+        return fork(create, batch, uid, localOnly = true)
     }
 
     /** 主动另存时新建编号，旧笔画与擦除在副本上按原顺序重放，绝不回写旧板。 */
     fun recover(board: String, name: String, uid: String, id: String = messageKey()): BoardBook {
         val old = conflicts(board)
         val batch = old.filter { it.row.op.epoch == old.first().row.op.epoch }
-        val anchor = batch.first().anchor
+        val anchor = batch.first().origin()
         require(anchor > 0)
         val create = BoardOp(BoardKind.Create, id, id, name = name, source = board, base = anchor)
+        val remaining = copy(drafts = drafts - batch.toSet(), blocked = blocked - batch.map { it.row.op.id }.toSet(),
+            prefixes = prefixes - batch.first().row.op.scopeKey)
+        return remaining.fork(create, batch, uid, localOnly = batch.any { it.local })
+    }
+
+    /** 只要含一条仅本机记录，创建操作、可见笔画及擦除历史均需整板确认后才能发布。 */
+    private fun fork(create: BoardOp, batch: List<BoardDraft>, uid: String, localOnly: Boolean): BoardBook {
         val ids = mutableMapOf<String, String>()
-        var result = copy(drafts = drafts - batch.toSet(), blocked = blocked - batch.map { it.row.op.id }.toSet())
-            .enqueue(create, uid)
+        var result = enqueue(create, uid, localOnly = localOnly)
         for (draft in batch) {
             val op = draft.row.op
-            val next = op.copy(id = messageKey(), board = id, epoch = 0, target = ids[op.target] ?: op.target)
-            if (next.target.isNotEmpty() && result.view(id).ink.none { it.op.id == next.target }) continue
+            if (op.kind == BoardKind.Create) continue
+            val next = op.copy(id = messageKey(), board = create.id, epoch = 0, target = ids[op.target] ?: op.target)
+            if (next.target.isNotEmpty() && result.view(create.id).ink.none { it.op.id == next.target }) continue
             ids[op.id] = next.id
             result = result.enqueue(next, uid)
         }

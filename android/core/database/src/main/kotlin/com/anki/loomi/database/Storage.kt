@@ -298,6 +298,11 @@ interface ArchiveDao {
     @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section GLOB 'board/draft/*' ORDER BY section")
     suspend fun boardDrafts(key: String): List<String>
 
+    /** 只删除已确认或已另存的一笔，其他待发笔画保留原记录。 */
+    @Query("DELETE FROM Snapshot WHERE owner=:key AND section='board/draft/' || :id")
+    suspend fun deleteBoardDraft(key: String, id: String): Unit
+
+    /** 仅首次升级旧版按下标存储的草稿时使用。 */
     @Query("DELETE FROM Snapshot WHERE owner=:key AND section GLOB 'board/draft/*'")
     suspend fun clearBoardDrafts(key: String): Unit
 

@@ -6,9 +6,16 @@ import com.anki.loomi.model.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 
-/** 与笔画同一事务更新。只保存端点能力和本机选择，不存身份凭证。 */
+/** 共享的前缀游标和下一顺序号与笔画在同一事务更新。null 标识按下标保存的旧格式。 */
 @Serializable
-private data class BoardPrefs(val supported: Boolean, val example: Boolean, val blocked: Set<String>)
+private data class BoardPrefs(
+    val supported: Boolean, val example: Boolean, val blocked: Set<String>,
+    val prefixes: Map<String, Long> = emptyMap(), val nextOrder: Long? = null,
+)
+
+/** 编号只用于去重，按本机入队顺序补传，不依赖系统时钟或 SQLite rowid。 */
+@Serializable
+private data class BoardSlot(val order: Long, val draft: BoardDraft)
 
 /** 登录核实后读取。序号断裂时不跳过缺失的清空记录。 */
 suspend fun ArchiveDao.loadBoard(key: String): BoardBook {
@@ -16,21 +23,34 @@ suspend fun ArchiveDao.loadBoard(key: String): BoardBook {
     val rows = boardRows(key).mapIndexed { i, raw ->
         codec.decodeFromString<BoardRow>(raw).also { require(it.seq == i + 1L) }
     }
-    val drafts = boardDrafts(key).map { codec.decodeFromString<BoardDraft>(it) }
-    return BoardBook(rows, drafts, prefs.supported, prefs.example, prefs.blocked)
+    val drafts = if (prefs.nextOrder == null) boardDrafts(key).map { codec.decodeFromString<BoardDraft>(it) }
+        else boardDrafts(key).map { codec.decodeFromString<BoardSlot>(it) }.sortedBy { it.order }.map { it.draft }
+    return BoardBook(rows, drafts, prefs.supported, prefs.example, prefs.blocked, prefs.prefixes)
 }
 
-/** 调用方持有配对锁和 Room 事务。历史只增量追加，普通离线绘图仅追加新草稿。 */
+/** 调用方持有配对锁和 Room 事务。历史只追加，确认一笔只删除该操作，不移动队尾。 */
 suspend fun ArchiveDao.saveBoard(key: String, old: BoardBook, next: BoardBook): Unit {
-    fun section(kind: String, seq: Long): String = "board/$kind/" + seq.toString().padStart(20, '0')
-    for (row in next.rows.subList(old.rows.size, next.rows.size))
-        put(Snapshot(key, section("row", row.seq), codec.encodeToString(row)))
-    if (next.drafts != old.drafts) {
-        val append = next.drafts.size >= old.drafts.size && next.drafts.subList(0, old.drafts.size) == old.drafts
-        if (!append) clearBoardDrafts(key)
-        val from = if (append) old.drafts.size else 0
-        for (i in from until next.drafts.size)
-            put(Snapshot(key, section("draft", i.toLong()), codec.encodeToString(next.drafts[i])))
+    for (row in next.rows.subList(old.rows.size, next.rows.size)) {
+        val section = "board/row/" + row.seq.toString().padStart(20, '0')
+        put(Snapshot(key, section, codec.encodeToString(row)))
     }
-    put(Snapshot(key, "board/prefs", codec.encodeToString(BoardPrefs(next.supported, next.example, next.blocked))))
+    val prior = read(key, "board/prefs")?.let { codec.decodeFromString<BoardPrefs>(it) }
+    var order = prior?.nextOrder ?: 0L
+    val legacy = prior != null && prior.nextOrder == null
+    if (legacy) clearBoardDrafts(key)
+    if (legacy || next.drafts != old.drafts) {
+        val before = if (legacy) mutableMapOf() else old.drafts.associateByTo(mutableMapOf()) { it.row.op.id }
+        for (draft in next.drafts) {
+            val id = draft.row.op.id
+            val previous = before.remove(id)
+            if (draft == previous) continue
+            val section = "board/draft/$id"
+            val position = if (previous == null) order++
+                else codec.decodeFromString<BoardSlot>(requireNotNull(read(key, section))).order
+            put(Snapshot(key, section, codec.encodeToString(BoardSlot(position, draft))))
+        }
+        for (id in before.keys) deleteBoardDraft(key, id)
+    }
+    val prefs = BoardPrefs(next.supported, next.example, next.blocked, next.prefixes, order)
+    if (prefs != prior) put(Snapshot(key, "board/prefs", codec.encodeToString(prefs)))
 }

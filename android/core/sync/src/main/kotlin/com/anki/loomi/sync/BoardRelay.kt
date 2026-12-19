@@ -20,7 +20,7 @@ internal class BoardRelay(
             val view = book.view(vote.board)
             require(vote.kind in setOf(BoardKind.Ask, BoardKind.Clear, BoardKind.Reject))
             require(view.version == vote.base && vote.epoch == view.epoch &&
-                book.drafts.none { it.row.op.board == vote.board })
+                book.pending(vote.board).isEmpty())
         }
         fetch(vote)
         if (vote != null) return@withLock

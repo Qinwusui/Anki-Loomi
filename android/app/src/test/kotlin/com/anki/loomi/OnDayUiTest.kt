@@ -25,6 +25,20 @@ import org.robolectric.annotation.GraphicsMode
 class OnDayUiTest {
     @get:Rule val ui = createComposeRule()
 
+    @Test fun lostReceiptOffersQueryOrExplicitCancellationWithoutAnotherGenerate(): Unit {
+        val actions = mutableListOf<DayIntent>()
+        ui.setContent {
+            FluentGlassTheme {
+                DaySheet(DayView(LocalDate.of(2024, 2, 29), pending = "original"), false, {}, { actions.add(it) }) {}
+            }
+        }
+        ui.onNodeWithTag("day.generate").assertDoesNotExist()
+        ui.onNodeWithTag("day.refresh").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(listOf(DayIntent.Refresh), actions) }
+        ui.onNodeWithTag("day.cancel").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(listOf(DayIntent.Refresh, DayIntent.Cancel), actions) }
+    }
+
     @Test fun plazaToReviewAndCancel(): Unit {
         val member = Membership("me", Couple("p", status = "active", partnerId = "you"))
         val open = mutableStateOf("")

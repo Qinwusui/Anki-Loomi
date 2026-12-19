@@ -37,7 +37,7 @@ internal suspend fun localDay(dao: TimelineDao, member: Membership, day: LocalDa
             if (row.seq <= 0 || row.seq != stored.seq || row.coupleId != member.pair.id ||
                 row.senderId.isBlank() || row.senderId != member.uid && row.senderId != member.pair.partnerId ||
                 row.msgType != "text" && row.msgType != "markdown" || row.recalledAt != null ||
-                row.cycleCard != 0 || row.botCard != null || row.mediaId != null || row.attachmentsJson != null ||
+                row.dayExcluded != 0 || row.cycleCard != 0 || row.botCard != null || row.mediaId != null || row.attachmentsJson != null ||
                 row.quoteMsgId != null || row.quotePostId != null || row.quoteTxId != null || row.quoteQuestionId != null ||
                 row.contentMd.isBlank() || row.contentMd == "[[loomi:nudge]]") continue
             val source = LifeSource(row.id, "message", at = row.createdAt)
@@ -88,5 +88,6 @@ internal sealed interface DayIntent {
     data object Preview : DayIntent
     data object Edit : DayIntent
     data object Confirm : DayIntent
+    data object Cancel : DayIntent
     data object Refresh : DayIntent
 }

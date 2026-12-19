@@ -3,6 +3,16 @@ package com.anki.loomi
 import android.app.Application
 import androidx.room.Room
 import com.anki.loomi.database.LoomiDatabase
+import com.anki.loomi.database.Storage
+import com.anki.loomi.network.Api
+import com.anki.loomi.sync.Sync
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import org.mockito.Mockito.mock
+import org.mockito.Mockito.`when`
 import com.anki.loomi.model.*
 import java.io.IOException
 import java.time.Instant
@@ -29,6 +39,74 @@ private val book = LifeState(enabled = true, autoChat = true, features = listOf(
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class OnDayRoomTest {
+    @Test fun rejectedAccessSurvivesImmediateCloseAndRebuildUntilVerified(): Unit = runTest {
+        val app: Application = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(app, LoomiDatabase::class.java).build()
+        val api = mock(Api::class.java)
+        val storage = mock(Storage::class.java)
+        val login = MutableStateFlow(Session(User("me", gender = "female"), "s1", "", "", 0))
+        `when`(storage.open()).thenReturn(db)
+        `when`(api.sessions).thenReturn(login)
+        `when`(api.couple()).thenReturn(member.pair)
+        val io = StandardTestDispatcher(testScheduler)
+        val writing = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        suspend fun page(deny: Boolean = false): DayController {
+            val sync = Sync(api, storage, app, io)
+            sync.refresh()
+            val sid = login.value.sessionId
+            return DayController(this, member, leap, { listOf(chat) }, { error("photo") }, { update ->
+                if (update == true) {
+                    writing.complete(Unit)
+                    resume.await()
+                }
+                sync.dayDenied(member, sid, update)
+            }) {
+                if (deny) throw RequestFailure(403, "denied")
+                book
+            }
+        }
+        suspend fun DayController.load(online: Boolean): DayView {
+            connect(online)
+            return state.first { !it.busy }
+        }
+        try {
+            val first = page(true)
+            first.connect(true)
+            writing.await()
+            first.stop()
+            resume.complete(Unit)
+            val reopened = page()
+            assertTrue(reopened.load(false).groups.isEmpty())
+            login.value = login.value.copy(sessionId = "s2")
+            assertEquals(listOf(chat),page().load(false).groups[2020])
+            login.value = login.value.copy(sessionId = "s1")
+            assertTrue(page().load(false).groups.isEmpty())
+            assertTrue(page().load(true).available)
+            assertEquals(listOf(chat),page().load(false).groups[2020])
+            page(true).load(true)
+            db.timeline().clearOldChat(member.uid, "me/next")
+            assertEquals(listOf(chat),page().load(false).groups[2020])
+        } finally { db.close() }
+    }
+
+    @Test fun excludedWireRowsAndLocallyDetachedRepliesDoNotReappear(): Unit = runTest {
+        val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), LoomiDatabase::class.java)
+            .setQueryCoroutineContext(StandardTestDispatcher(testScheduler)).build()
+        try {
+            val dao = db.timeline()
+            val row = Message("reply","pair","you","client",1,"text","reply",createdAt = start)
+            val legacy = row.copy(id = "legacy", seq = 4)
+            val marked = codec.decodeFromString<Message>("""{"id":"restricted","couple_id":"pair","sender_id":"you","seq":2,"msg_type":"text","content_md":"private","created_at":$start,"day_excluded":1}""")
+            dao.receive(member.key, listOf(row.copy(quoteMsgId = "q"), marked))
+            dao.markRecalled(member.key, "q", start)
+            dao.receive(member.key, listOf(row.copy(seq = 3, id = "late", quoteMsgId = "q"), legacy))
+            assertEquals(listOf("legacy"), localDay(dao, member, leap).map { it.id })
+            dao.receive(member.key, listOf(row, row.copy(id = "restricted", seq = 2)))
+            assertEquals(listOf("legacy"), localDay(dao, member, leap).map { it.id })
+        } finally { db.close() }
+    }
+
     @Test fun offlineOlderRowsAndRecall(): Unit = runTest {
         val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), LoomiDatabase::class.java)
             .setQueryCoroutineContext(StandardTestDispatcher(testScheduler)).build()
@@ -51,9 +129,17 @@ class OnDayRoomTest {
 /** 真正的筛选与确认状态机，外部请求只接本地替身。 */
 @OptIn(ExperimentalCoroutinesApi::class)
 class OnDayTest {
+    private fun access(): suspend (Boolean?) -> Boolean {
+        var denied = false
+        return { value ->
+            if (value != null) denied = value
+            denied
+        }
+    }
+
     @Test fun filtersCannotRetainHiddenItemsOrReuseCancelledTokens(): Unit = runTest {
         val sent = mutableListOf<LifeRequest>()
-        val controller = DayController(this, member, leap, { emptyList() }, { "masked" }) { q ->
+        val controller = DayController(this, member, leap, { emptyList() }, { "masked" }, access()) { q ->
             sent.add(q)
             book.copy(requestId = "r", preview = "checked", token = "token")
         }
@@ -88,7 +174,7 @@ class OnDayTest {
 
     @Test fun lostResponseQueriesOnlyOriginalReceiptAndInvalidationClearsSelection(): Unit = runTest {
         val actions = mutableListOf<String>()
-        val controller = DayController(this, member, leap, { emptyList() }, { error("no photo") }) { q ->
+        val controller = DayController(this, member, leap, { emptyList() }, { error("no photo") }, access()) { q ->
             actions += q.action
             when (q.action) {
                 "preview" -> book.copy(requestId = "r", preview = "checked", token = "t")
@@ -120,7 +206,7 @@ class OnDayTest {
 
     @Test fun offlineAndOldServerFallbackButNoFallbackForDeniedAccess(): Unit = runTest {
         var failure = 400
-        val controller = DayController(this, member, leap, { listOf(chat) }, { error("photo") }) {
+        val controller = DayController(this, member, leap, { listOf(chat) }, { error("photo") }, access()) {
             throw RequestFailure(failure, "refused")
         }
         controller.connect(false)
@@ -139,7 +225,7 @@ class OnDayTest {
     }
 
     @Test fun rejectedConfirmationAllowsFreshSelectionAndChangingDate(): Unit = runTest {
-        val controller = DayController(this, member, leap, { emptyList() }, { error("no image") }) { q ->
+        val controller = DayController(this, member, leap, { emptyList() }, { error("no image") }, access()) { q ->
             when (q.action) {
                 "preview" -> book.copy(requestId = "r", preview = "checked", token = "t")
                 "confirm" -> codec.decodeFromString<LifeState>("""{"on_day":{"pair":"pair","date":"2024-02-29"},"rejected":true,"message":"changed"}""")
@@ -165,7 +251,7 @@ class OnDayTest {
         val sent = mutableListOf<String>()
         val controller = DayController(this, member, leap, { emptyList() }, {
             throw RequestFailure(400,"unsafe")
-        }) { q -> sent.add(q.action); book }
+        }, access()) { q -> sent.add(q.action); book }
         controller.connect(true)
         runCurrent()
         controller.send(DayIntent.Toggle(photo.id))
@@ -175,5 +261,53 @@ class OnDayTest {
         assertEquals(listOf(photo.id), controller.state.value.chosen)
         assertNull(controller.state.value.preview)
         assertEquals(listOf("on_day"),sent)
+    }
+
+    @Test fun unknownReceiptWaitsForExplicitFenceAndIgnoresLateConfirm(): Unit = runTest {
+        val actions = mutableListOf<String>()
+        val late = CompletableDeferred<Unit>()
+        var acknowledged = false
+        val controller = DayController(this, member, leap, { emptyList() }, { error("photo") }, access()) { q ->
+            actions += q.action
+            when (q.action) {
+                "preview" -> book.copy(requestId = "r", preview = "checked", token = "t")
+                "confirm" -> withContext(NonCancellable) {
+                    late.await()
+                    book.copy(tasks = listOf(AiTask("r","memoir",parts = listOf(AiPart(AiScope.Life,AiStatus.Done)))))
+                }
+                "cancel" -> {
+                    assertEquals("r", q.requestId)
+                    book.copy(rejected = true, requestId = if (acknowledged) "r" else "other")
+                }
+                else -> book.copy(onDay = q.onDay)
+            }
+        }
+        controller.connect(true)
+        runCurrent()
+        controller.send(DayIntent.Toggle(chat.id))
+        controller.send(DayIntent.Preview)
+        runCurrent()
+        controller.send(DayIntent.Confirm)
+        runCurrent()
+        controller.invalidate()
+        runCurrent()
+        controller.send(DayIntent.Refresh)
+        runCurrent()
+        assertEquals(listOf("on_day","preview","confirm","status","status"), actions)
+        controller.send(DayIntent.Cancel)
+        runCurrent()
+        assertEquals("r", controller.state.value.pending)
+        acknowledged = true
+        controller.send(DayIntent.Cancel)
+        runCurrent()
+        assertTrue(controller.state.value.available)
+        assertEquals("", controller.state.value.pending)
+        late.complete(Unit)
+        runCurrent()
+        assertFalse(controller.state.value.notice.contains("已自动发送"))
+        controller.send(DayIntent.Date(leap.minusDays(1)))
+        runCurrent()
+        assertEquals(leap.minusDays(1),controller.state.value.day)
+        assertEquals(1,actions.count { it == "confirm" })
     }
 }

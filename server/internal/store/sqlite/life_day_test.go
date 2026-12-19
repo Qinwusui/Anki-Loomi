@@ -190,3 +190,85 @@ func TestOnDayLoginAndRetry(t *testing.T) {
 		}
 	}
 }
+
+// TestOnDayHistoryFlags exposes only an exclusion bit, never a bot key or original reference.
+func TestOnDayHistoryFlags(t *testing.T) {
+	d, _ := dayBook(t)
+	ctx := t.Context()
+	must(t, d.Within(ctx, "a", false, func(g store.Group) error {
+		rows, e := g.Chat.History(ctx, 0)
+		if e != nil {
+			return e
+		}
+		for _, row := range rows {
+			id := row["id"]
+			if _, leaked := row["bot_key"]; leaked {
+				t.Fatal("internal key leaked")
+			}
+			if id == "reply" || id == "generated" {
+				if row["day_excluded"] != int64(1) {
+					t.Errorf("missing exclusion for %s", id)
+				}
+			}
+			if id == "first" && row["day_excluded"] == int64(1) {
+				t.Fatal("excluded ordinary chat")
+			}
+		}
+		return nil
+	}))
+}
+
+// TestOnDayCancelBeforeConfirm verifies repeated status is read-only, cancellation
+// fences late confirms and never rewrites a completed result.
+func TestOnDayCancelBeforeConfirm(t *testing.T) {
+	for _, done := range []bool{false, true} {
+		d, q := dayBook(t)
+		m := &lifeProvider{}
+		run := sessions(t, d, m)
+		read := q
+		q.IDs = []string{"first"}
+		q.Action = "preview"
+		preview := run("a", q)
+		q.Action = "confirm"
+		q.Token = preview.Token
+		read.RequestID = preview.RequestID
+		read.Action = "status"
+		for range 2 {
+			if s := run("a", read); s.Rejected || len(s.Tasks) != 0 {
+				t.Fatal("empty status implied rejection")
+			}
+		}
+		if done {
+			run("a", q)
+		}
+		read.Action = "cancel"
+		for range 2 {
+			s := run("a", read)
+			if done {
+				if s.Rejected || len(s.Tasks) != 1 || s.Tasks[0].ID != preview.RequestID || s.Tasks[0].Parts[0].Status != "done" {
+					t.Fatal("overwrote completion")
+				}
+			} else if !s.Rejected || s.RequestID != preview.RequestID {
+				t.Fatal("missing cancellation barrier")
+			}
+		}
+		if !done {
+			if s := run("a", q); !s.Rejected || m.calls != 0 {
+				t.Fatal("late confirmation started")
+			}
+		}
+	}
+}
+
+// TestOnDayWrongModeCancel cannot issue a misleading acknowledgement in a
+// different billing scope. No request has been submitted at this point.
+func TestOnDayWrongModeCancel(t *testing.T) {
+	d, q := dayBook(t)
+	q.Action = "cancel"
+	q.RequestID = strings.Repeat("a", 64)
+	q.OnDay.Testing = true
+	_, e := d.Life(t.Context(), "a", "paid", q, nil, nil)
+	if !errors.Is(e, store.Conflict) {
+		t.Fatalf("wrong mode cancellation: %v", e)
+	}
+}

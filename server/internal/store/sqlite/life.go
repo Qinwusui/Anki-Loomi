@@ -142,8 +142,14 @@ func (d *DB) Life(ctx context.Context, uid, key string, q life.Request, model li
 		in, err = d.snapshot(ctx, t, &s, q)
 		if err == nil && q.Action != "confirm" && (q.OnDay == nil || q.Action == "status" || q.Action == "cancel") {
 			s.state.Tasks, err = d.taskAction(ctx, t, s.owner(), q.Action, q.RequestID)
-			if q.Action == "cancel" && len(s.state.Tasks) == 0 {
+			if err == nil && q.Action == "cancel" && len(s.state.Tasks) == 0 {
 				s.state.Message = "已记录取消请求"
+				if q.OnDay != nil {
+					// taskAction has installed the scoped pre-confirmation barrier
+					// in this transaction. Never infer this from an empty status.
+					s.state.Rejected = true
+					s.state.RequestID = q.RequestID
+				}
 			}
 		}
 		return err

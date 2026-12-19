@@ -74,8 +74,10 @@ type PhotoLoader func(context.Context, string) (string, error)
 
 // OnDay restricts a memoir to prior years of one Beijing calendar date and couple.
 type OnDay struct {
-	Date string `json:"date"`
-	Pair string `json:"pair"`
+	// Cancellation must use the mode of the original signed preview.
+	Testing bool   `json:"testing,omitempty"`
+	Date    string `json:"date"`
+	Pair    string `json:"pair"`
 }
 
 // Request supplies a draft operation or a one-use generation consent.
@@ -135,7 +137,7 @@ type FeatureState struct {
 
 // State never contains the other member's private drafts or future questions.
 type State struct {
-	// Rejected is sent only for a confirmation whose transaction was rolled back.
+	// Rejected fences a rolled-back confirmation or a request cancelled before admission.
 	Rejected  bool           `json:"rejected,omitempty"`
 	OnDay     *OnDay         `json:"on_day,omitempty"`
 	RequestID string         `json:"request_id,omitempty"`

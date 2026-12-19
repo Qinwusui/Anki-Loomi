@@ -1200,6 +1200,18 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         }
     }
 
+    /** 拒绝状态只在同一次登录、账号与配对下生效。null 仅读取，成功联网复核后传 false。 */
+    suspend fun dayDenied(member: Membership, session: String, update: Boolean?): Boolean =
+        markerGuard(member, session) { dao ->
+            val section = "chat-day-denied/$session"
+            when (update) {
+                true -> dao.index(Snapshot(member.key, section, "1"))
+                false -> dao.dropIndex(member.key, section)
+                null -> return@markerGuard dao.metadata(member.key, section) != null
+            }
+            update
+        }
+
     /** The session gate and the same Room transaction as markRecalled prevent stale saves. */
     suspend fun memories(member: Membership, session: String,
         change: ((MemoryBook) -> MemoryBook)?): MemoryBook = withContext(io) {

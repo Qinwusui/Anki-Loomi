@@ -125,7 +125,7 @@ interface TimelineDao {
     suspend fun clearCursors(uid: String, keep: String): Unit
     @Query("""DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep
         AND (section GLOB 'chat-star/*' OR section GLOB 'chat-recall/*' OR section GLOB 'receipt.*'
-        OR section GLOB 'chat-create/*' OR section GLOB 'chat-gif/*' OR section GLOB 'chat-purge/*' OR section IN ('chat.media.jobs', 'chat.read.progress', 'chat.markers', 'chat.marker-notice'))""")
+        OR section GLOB 'chat-create/*' OR section GLOB 'chat-gif/*' OR section GLOB 'chat-purge/*' OR section GLOB 'chat-day-denied/*' OR section IN ('chat.media.jobs', 'chat.read.progress', 'chat.markers', 'chat.marker-notice'))""")
     suspend fun clearChatMetadata(uid: String, keep: String): Unit
 
     /** 已在线确认的归档才允许原文、索引、撤回标记与待发送记录一并销毁。 */
@@ -207,7 +207,7 @@ interface TimelineDao {
         AND json_extract(payload,'$.message')=:id""")
     suspend fun removeStars(owner: String, id: String): Unit
 
-    @Query("""UPDATE StoredMessage SET payload=json_remove(payload,'$.quote_msg_id')
+    @Query("""UPDATE StoredMessage SET payload=json_set(json_remove(payload,'$.quote_msg_id'),'$.day_excluded',1)
         WHERE owner=:owner AND json_extract(payload,'$.quote_msg_id')=:id""")
     suspend fun unlinkReplies(owner: String, id: String): Unit
 
@@ -254,21 +254,26 @@ interface TimelineDao {
         put(StoredMessage(owner, seq, codec.encodeToString(msg.tombstone(msg.recalledAt ?: recalledAt))))
     }
 
+    /** 包括连续游标之后的乱序回执，防止旧载荷覆盖已知排除位。 */
+    @Query("SELECT max(seq) FROM StoredMessage WHERE owner=:owner")
+    suspend fun highestStored(owner: String): Long?
+
     /** HTTP 发送回执可能先于旧消息到达，游标只能沿连续前缀推进。 */
     @Atomic
     suspend fun receive(owner: String, messages: List<Message>) {
         var seq = last(owner) ?: 0
+        var storedThrough = highestStored(owner) ?: 0
         for (incoming in messages) {
             incoming.recalledAt?.let { markRecalled(owner, incoming.id, it) }
             val removed = metadata(owner, "chat-recall/${incoming.id}")?.toLong()
             val message = when {
                 removed != null -> incoming.tombstone(removed)
                 incoming.quoteMsgId != null && metadata(owner, "chat-recall/${incoming.quoteMsgId}") != null ->
-                    incoming.copy(quoteMsgId = null)
+                    incoming.copy(quoteMsgId = null, dayExcluded = 1)
                 else -> incoming
             }
             // 在线卡片的 HTTP 回执可能晚于推送、已读或撤回，不能让旧回执复活消息。
-            val previous = if (message.botCard != null || message.seq <= seq || message.cycleCard == 1 || !message.attachmentsJson.isNullOrEmpty()) storedPayload(owner, message.seq)?.let {
+            val previous = if (message.botCard != null || message.seq <= storedThrough || message.cycleCard == 1 || !message.attachmentsJson.isNullOrEmpty()) storedPayload(owner, message.seq)?.let {
                 codec.decodeFromString<Message>(it)
             } else null
             if (previous?.recalledAt == null) {
@@ -279,7 +284,10 @@ interface TimelineDao {
                 }
                 val value = if (previous?.readAt != null && message.readAt == null)
                     message.copy(readAt = previous.readAt) else message
-                put(StoredMessage(owner, message.seq, codec.encodeToString(value)))
+                // 断线重放或旧版本响应不得让已知受限消息重新出现在离线回看。
+                val kept = if (previous != null && previous.dayExcluded != 0) value.copy(dayExcluded = 1) else value
+                put(StoredMessage(owner, message.seq, codec.encodeToString(kept)))
+                storedThrough = maxOf(storedThrough, message.seq)
             }
             remove(message.clientMsgId)
             if (message.seq == seq + 1) seq++

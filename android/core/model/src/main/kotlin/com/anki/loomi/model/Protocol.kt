@@ -217,6 +217,8 @@ data class Message(
     @SerialName("read_at") val readAt: Long? = null,
     @SerialName("created_at") val createdAt: Long = 0L,
     @SerialName("bot_card") val botCard: String? = null,
+    /** 仅同步回看排除位，不传机器人内部键或已经解除的引用。旧载荷仍检查已有字段。 */
+    @SerialName("day_excluded") @Serializable(with = FlexIntSerializer::class) val dayExcluded: Int = 0,
 )
 
 /** 每日一问答案快照，作者 ID 用于按当前查看者区分「我」与「TA」。 */

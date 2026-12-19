@@ -1,6 +1,7 @@
 package com.anki.loomi
 
 import com.anki.loomi.model.*
+import com.anki.loomi.sync.safely
 import java.time.LocalDate
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,6 +15,7 @@ internal class DayController(
     private val today: LocalDate,
     private val local: suspend (LocalDate) -> List<LifeSource>,
     private val mask: suspend (String) -> String,
+    private val access: suspend (Boolean?) -> Boolean,
     private val call: suspend (LifeRequest) -> LifeState,
 ) {
     private val view = MutableStateFlow(DayView(today))
@@ -21,6 +23,7 @@ internal class DayController(
     private var rows = emptyList<LifeSource>()
     private var online: Boolean? = null
     private var denied = false
+    private var pendingTesting = false
     private var job: Job? = null
 
     /** 断线、重连或撤回立即清理摘要与待发素材。只保留查询回执所需的编号。 */
@@ -60,6 +63,13 @@ internal class DayController(
         val panel = s.preview
         when (intent) {
             DayIntent.Refresh -> invalidate()
+            DayIntent.Cancel -> if (s.pending.isNotEmpty()) {
+                if (online != true) view.value = s.copy(notice = "请联网后再取消或查询原请求")
+                else perform {
+                    fetch(LifeRequest("cancel", "memoir", requestId = s.pending,
+                        onDay = LifeDay(s.day.toString(), member.pair.id, pendingTesting)))
+                }
+            }
             DayIntent.Edit -> view.value = s.copy(preview = null, photo = "")
             is DayIntent.Date -> if (intent.date.year in 1..today.year && s.pending.isEmpty()) {
                 view.value = s.copy(day = intent.date)
@@ -91,6 +101,7 @@ internal class DayController(
                 view.value = s.copy(preview = panel.copy(decoded = decoded))
             }
             DayIntent.Confirm -> if (panel?.canConfirm == true && s.available) {
+                pendingTesting = panel.remote.testing
                 view.value = s.copy(preview = null, pending = panel.remote.requestId, available = false, chosen = emptyList())
                 perform { fetch(panel.form.copy(action = "confirm", token = panel.remote.token)) }
             }
@@ -106,13 +117,16 @@ internal class DayController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                ensureActive()
                 val s = view.value
                 if (e is RequestFailure && e.status in listOf(401, 403)) {
                     rows = emptyList()
                     denied = true
-                    view.value = DayView(s.day, s.filter, notice = "访问权限已变化，请刷新")
+                    if (isActive) view.value = DayView(s.day, s.filter, busy = true, pending = s.pending,
+                        notice = "访问权限已变化，请刷新")
+                    // 仅令本机拒绝标记的落库不受关页取消影响，身份锁仍会拒绝跨登录写入。
+                    withContext(NonCancellable) { safely { access(true) } }
                 } else {
+                    ensureActive()
                     val reason = when {
                         s.pending.isNotEmpty() -> "结果待核对，请刷新查询，勿重复生成"
                         e is RequestFailure -> e.reason
@@ -129,7 +143,7 @@ internal class DayController(
 
     private suspend fun fallback(reason: String): Unit {
         val s = view.value
-        if (denied) {
+        if (denied || access(null)) {
             view.value = s.copy(notice = "请联网重新核对访问权限")
             return
         }
@@ -146,21 +160,28 @@ internal class DayController(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            currentCoroutineContext().ensureActive()
             if (q.action != "on_day" || e is RequestFailure && e.status in listOf(401, 403)) throw e
+            currentCoroutineContext().ensureActive()
             return fallback(if (e is RequestFailure && e.status in listOf(400, 404, 405)) "服务端需升级" else "连接失败，请刷新")
         }
         currentCoroutineContext().ensureActive()
         if (result.onDay == null && q.action == "on_day") return fallback("服务端需升级")
         if (result.onDay != q.onDay) throw RequestFailure(403, "访问范围已变化")
-        denied = false
+        if (q.action == "on_day" || q.action == "status") {
+            access(false)
+            currentCoroutineContext().ensureActive()
+            denied = false
+        }
         val s = view.value
         val ready = result.enabled && result.autoChat && result.features.any { it.feature == "memoir" && it.enabled }
         val receipt = result.tasks.firstOrNull { it.requestId == s.pending && it.feature == "memoir" }
         // 明确回滚的确认没有任务；其余缺失回执必须查询原编号，不能重发。
-        val rejected = q.action == "confirm" && result.rejected
+        val fenced = q.action == "cancel" && result.rejected && result.requestId == s.pending &&
+            result.testing == pendingTesting
+        val rejected = q.action == "confirm" && result.rejected || fenced
         val pending = s.pending.takeUnless { rejected || receipt != null && !receipt.pending }.orEmpty()
         val message = when {
+            fenced -> "未完成的请求已取消，可以重新选择素材"
             result.message.isNotBlank() -> result.message
             receipt?.succeeded == true && result.testing -> "隔离测试已完成，未发到聊天"
             receipt?.succeeded == true -> "回忆录已自动发送至双人聊天"

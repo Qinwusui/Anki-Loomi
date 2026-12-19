@@ -50,6 +50,9 @@ func (s *lifeSession) scopeDay(ctx context.Context, t *sql.Tx, q life.Request) e
 	case "preview", "confirm":
 		// An empty selection is rejected during preparation, just like a missing ID.
 	case "on_day", "status", "cancel":
+		if q.Action == "cancel" && day.Testing != s.state.Testing {
+			return store.Conflict
+		}
 		if len(q.IDs) != 0 || len(q.AlbumImages) != 0 {
 			return store.Bad
 		}

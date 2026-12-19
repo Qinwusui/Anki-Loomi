@@ -75,7 +75,7 @@ internal fun DayRoute(member: Membership, session: String, close: () -> Unit): U
                 checkLogin()
                 masked
             }
-        }) { request ->
+        }, { update -> sync.dayDenied(member, session, update) }) { request ->
             checkLogin()
             val result = api.lifeAI(session, request)
             checkLogin()
@@ -190,6 +190,7 @@ private fun DayFilters(s: DayView, send: (DayIntent) -> Unit): Unit {
                 parsed?.let { send(DayIntent.Date(it)) }
             }
             Action(if (s.pending.isEmpty()) "刷新" else "查询生成结果", "day.refresh", !s.busy) { send(DayIntent.Refresh) }
+            if (s.pending.isNotEmpty()) Action("取消未完成请求", "day.cancel", !s.busy) { send(DayIntent.Cancel) }
         }
         if (parsed == null) Muted("请输入有效日期，年份不能晚于今年")
         Heading("${s.day} 的往年记录")

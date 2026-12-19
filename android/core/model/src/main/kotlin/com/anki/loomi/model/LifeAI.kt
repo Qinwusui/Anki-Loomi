@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
 
 /** 那年今日使用北京时间的公历日期；旧版助手不携带此字段。 */
 @Immutable @Serializable
-data class LifeDay(val date: String, val pair: String)
+data class LifeDay(val date: String, val pair: String, val testing: Boolean = false)
 
 /** 一次明确的操作。预览和确认共用来源与输入，只有确认携带一次性 [token]。 */
 @Immutable @Serializable
@@ -50,7 +50,7 @@ data class LifeState(
     val drafts: List<LifeDraft> = emptyList(),
     val sources: List<LifeSource> = emptyList(),
     @SerialName("on_day") val onDay: LifeDay? = null,
-    /** 服务端明确回滚了本次确认才为 true。网络故障不能据此重新提交。 */
+    /** 确认已回滚或服务端已阻止迟到确认时为 true。网络故障不能据此重新提交。 */
     val rejected: Boolean = false,
 )
 

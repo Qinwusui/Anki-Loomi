@@ -42,12 +42,19 @@ private fun withoutWebAddresses(text: String): String = buildString {
         cursor = link.range.last + 1
         if (text[start] == '<') continue
 
+        val quoted = text.getOrNull(start - 1) == '\''
+        var closingQuote = -1
         var round = 0
         var square = 0
         while (cursor < text.length) {
             val c = text[cursor]
-            if (c.isWhitespace() || c in """<>"'`|{}，。！？；：（）、【】“”‘’「」『』《》""") break
+            if (c.isWhitespace() || c in """<>"`|{}，。！？；：（）、【】“”‘’「」『』《》""") break
             when (c) {
+                // 撇号可出现在 O'Reilly 一类路径里。外层有单引号时才找闭引号，遇到中文正文即停止。
+                '\'' -> if (quoted) {
+                    closingQuote = cursor
+                    if (cursor + 1 == text.length || text[cursor + 1] !in '!'..'~') break
+                }
                 '(' -> round++
                 ')' -> if (round-- == 0) break
                 '[' -> square++
@@ -55,6 +62,7 @@ private fun withoutWebAddresses(text: String): String = buildString {
             }
             cursor++
         }
+        if (closingQuote >= 0) cursor = closingQuote
         while (text[cursor - 1] in ".,!?;:*~") cursor--
     }
     append(text, cursor, text.length)

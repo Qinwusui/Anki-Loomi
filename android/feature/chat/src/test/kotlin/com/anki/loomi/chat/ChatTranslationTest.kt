@@ -107,7 +107,10 @@ class ChatTranslationTest {
             "看‘https://example.org/’再说" to "看‘’再说",
             "点「https://example.org/」查看" to "点「」查看",
             "点[https://example.org/]继续" to "点[]继续",
+            "https://example.org/O'Reilly" to null,
+            "点'https://example.org/O'Reilly'领取优惠" to "点''领取优惠",
             "点'https://example.org/'继续" to "点''继续",
+            "点'https://example.org/'和'https://example.net/'继续" to "点''和''继续",
             "点(https://example.org/a(b(c))/path)再点(https://example.net)结束" to "点()再点()结束",
         )
         for ((input, expected) in cases) {

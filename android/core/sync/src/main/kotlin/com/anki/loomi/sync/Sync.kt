@@ -182,7 +182,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                 receiveLock.withLock { markers.retainNotice(timeline(), session?.user?.id, verified) }
             }
             current.value = next
-            saveWidgetMeta(next)
+
             safely { retryPurges() }
             val keep = next.financeRetention(confirmedAbsent = absent)
             if (keep != null && lastArchiveScope != (next.uid to keep)) safely {
@@ -199,6 +199,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
 
     /** 在应用进程作用域中启动。轮询弥补配对状态没有 WS 事件的问题。 */
     suspend fun run(): Unit = coroutineScope {
+        safely { clearLegacyWidget() }
         launch { readings() }
         launch { safely { retryPurges() } }
         launch { safely { scheduled.clearStaging() } }
@@ -237,7 +238,6 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                     lastFenceLabel.value = ""
                     context.getSystemService(NotificationManager::class.java).cancel(9102)
                 }
-                saveWidgetMeta(identity)
                 if (!identity.paired) {
                     // 未配对设备也必须接收 session.kick，不能等到下一次轮询。
                     if (identity.uid.isBlank()) return@collectLatest
@@ -275,6 +275,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                                     }
                                 }
                                 "chat.focus" -> activeFocus.value = codec.decodeFromJsonElement(event.data)
+                                "desk.changed" -> deskChanged()
                                 "couple.meta" -> safely { refresh() }
                                 "presence.status", "presence.location" -> if (identity.writable && event.user_id == identity.pair.partnerId) {
                                     val p = codec.decodeFromJsonElement<Presence>(event.data)
@@ -1047,27 +1048,37 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         }
     suspend fun setFocus(value: EntryInput?) { activeFocus.value = api.focus(value) }
 
-    private fun saveWidgetMeta(identity: Membership) {
-        val widget = context.getSharedPreferences("loomi_widget", Context.MODE_PRIVATE)
-        widget.edit {
-            if (!identity.writable || widget.getString("owner", null) != identity.key) clear()
-            putString("owner", identity.key)
-            putString("love_start_date", identity.pair.loveStartDate)
-            putString("next_meeting_date", identity.pair.nextMeetingDate)
-            putString("next_meeting_note", identity.pair.nextMeetingNote)
-            putString("partner_name", identity.partnerName)
+    /** 清理旧版本曾写入普通偏好的见面备注和成员资料。 */
+    private fun clearLegacyWidget(): Unit {
+        context.getSharedPreferences("loomi_widget", Context.MODE_PRIVATE).edit { clear() }
+    }
+
+    /** 配对切换和草稿写入共用同一把锁，网络请求始终在锁外执行。 */
+    suspend fun deskLocal(member: Membership, session: String,
+        change: ((DeskLocal) -> DeskLocal)? = null): DeskLocal = withContext(io) {
+        gate.withLock {
+            checkFavoriteOwner(member.key, session)
+            val dao = archive()
+            val raw = dao.read(member.key, "desk")
+            val old = raw?.let { codec.decodeFromString<DeskLocal>(it) } ?: DeskLocal()
+            val next = change?.invoke(old) ?: old
+            checkFavoriteOwner(member.key, session)
+            if (next != old) dao.put(Snapshot(member.key, "desk", codec.encodeToString(next)))
+            if (next.settings != old.settings) deskChanged()
+            next
         }
     }
+
+    /** 失效事件不携带正文，撤回时先丢弃旧画面再重取。 */
+    private val deskVersion = MutableStateFlow(0L)
+    val deskChanges: StateFlow<Long> = deskVersion.asStateFlow()
+    fun deskChanged(): Unit = deskVersion.update { it + 1 }
 
     private fun handlePartnerPresence(identity: Membership, p: Presence) {
         latestCity.value = if (p.locationMode == "off") null else Presence(
             coupleId = identity.pair.id, city = p.city, weatherSummary = p.weatherSummary,
-            tempC = p.tempC, sampledAt = p.sampledAt, locationMode = "city",
+            batteryPct = p.batteryPct, tempC = p.tempC, sampledAt = p.sampledAt, locationMode = "city",
         )
-        context.getSharedPreferences("loomi_widget", Context.MODE_PRIVATE).edit {
-            putInt("partner_battery", p.batteryPct)
-            putBoolean("partner_dnd", p.dndEnabled == 1)
-        }
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val manager = context.getSystemService(NotificationManager::class.java)

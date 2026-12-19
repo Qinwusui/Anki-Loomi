@@ -11,6 +11,7 @@ import (
 
 func (a *API) shared(v *gin.RouterGroup) {
 	v.GET("/couple", route(a.couple))
+	v.POST("/ldr/notes", route(a.desk))
 	v.PUT("/couple/meta", route(a.coupleMeta))
 	v.PUT("/plaza/space", route(a.plazaSpace))
 	for _, path := range []string{"invite", "join", "unbind", "unbind/cancel"} {
@@ -251,20 +252,7 @@ func (a *API) data(c *gin.Context) (any, error) {
 	case "presence/me":
 		op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.OwnPresence(ctx) }
 	case "ldr/nudge":
-		var nudgeRow store.Row
-		var nudgePair store.Pair
-		e := a.Pairs.Within(ctx, uid, true, func(g store.Group) error {
-			nudgePair = g.Pair
-			var err error
-			nudgeRow, err = g.Chat.NudgeMessage(ctx)
-			return err
-		})
-		if e != nil {
-			return nil, e
-		}
-		a.Hub.Publish(nudgePair, uid, "chat.message", nudgeRow)
-		a.Hub.Publish(nudgePair, uid, "ldr.nudge", gin.H{"ok": true})
-		return gin.H{"ok": true, "id": nudgeRow["id"], "seq": nudgeRow["seq"]}, nil
+		return a.sendNudge(ctx, uid, "")
 	case "plaza/posts":
 		x, e := body[store.Post](c, write)
 		if e != nil {
@@ -536,4 +524,25 @@ func (a *API) data(c *gin.Context) (any, error) {
 		return store.ClientPresence(result.(store.Row), locationV2(c)), nil
 	}
 	return result, nil
+}
+
+// sendNudge preserves the original chat message and events for both entry points.
+func (a *API) sendNudge(ctx context.Context, uid, expected string) (any, error) {
+	var nudgeRow store.Row
+	var nudgePair store.Pair
+	e := a.Pairs.Within(ctx, uid, true, func(g store.Group) error {
+		if expected != "" && g.Pair.ID != expected {
+			return store.Forbidden
+		}
+		nudgePair = g.Pair
+		var err error
+		nudgeRow, err = g.Chat.NudgeMessage(ctx)
+		return err
+	})
+	if e != nil {
+		return nil, e
+	}
+	a.Hub.Publish(nudgePair, uid, "chat.message", nudgeRow)
+	a.Hub.Publish(nudgePair, uid, "ldr.nudge", gin.H{"ok": true})
+	return gin.H{"ok": true, "id": nudgeRow["id"], "seq": nudgeRow["seq"]}, nil
 }

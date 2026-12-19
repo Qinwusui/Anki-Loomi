@@ -381,7 +381,7 @@ interface ArchiveDao {
     suspend fun deleteFavoritePhoto(key: String, id: String): Unit
 
     /** 删除当前用户已解除配对的生活档案及分行保存的收藏图片。 */
-    @Query("DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep AND (section GLOB 'scheduled/*' OR section GLOB 'scheduled-part/*' OR section GLOB 'favorite-photo/*' OR section IN ('favorites','life-home','anniversaries','calendar','device-calendar','todos','chores','habits','travel'))")
+    @Query("DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep AND (section GLOB 'scheduled/*' OR section GLOB 'scheduled-part/*' OR section GLOB 'favorite-photo/*' OR section IN ('desk','favorites','life-home','anniversaries','calendar','device-calendar','todos','chores','habits','travel'))")
     suspend fun clearOldLife(uid: String, keep: String): Unit
 
     /** posts 的最近一次同步结果。 */

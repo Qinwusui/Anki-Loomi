@@ -37,6 +37,7 @@ class LoomiDelegate(
     private val sync: Sync by inject()
     private val reporter: Reporter by inject()
     private val alerts: CycleAlerts by inject()
+    private val deskWidgets: DeskWidgets by inject()
     private val chatAlerts: ChatAlerts by inject()
     private val transfers: MediaTransfers by inject()
     private val api: Api by inject()
@@ -57,6 +58,7 @@ class LoomiDelegate(
                 single<CoroutineDispatcher> { Dispatchers.IO }
                 single<CoroutineScope> { scope }
                 single { ChatAlerts(application) }
+                single { createDeskWidgets(application, get(), get()) }
                 // 每个登录和配对组合使用独立的助手状态。
                 viewModel {
                     val transport = get<Api>()
@@ -85,6 +87,7 @@ class LoomiDelegate(
         }
         scope.launch(Dispatchers.IO) { sync.run() }
         scope.launch(Dispatchers.IO) { transfers.run() }
+        scope.launch(Dispatchers.IO) { deskWidgets.run() }
         scope.launch { reporter.run() }
         scope.launch(Dispatchers.IO) { alerts.run() }
         scope.launch(Dispatchers.IO) {
@@ -112,7 +115,7 @@ class LoomiDelegate(
         }
         scope.launch(Dispatchers.IO) {
             combine(sync.member, sync.widgetCity) { member, city ->
-                member to Triple(city?.city, city?.weatherSummary, city?.tempC)
+                member to city
             }.distinctUntilChanged().collectLatest {
                 safely { IslandWidget(false).updateAll(application); IslandWidget(true).updateAll(application) }
             }

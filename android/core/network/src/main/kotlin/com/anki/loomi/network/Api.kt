@@ -344,6 +344,22 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         catch (e: RequestFailure) { if (e.status == 404) null else throw e }
     suspend fun partner(): Presence? = try { call<Presence>("presence/partner") }
         catch (e: RequestFailure) { if (e.status == 404) null else throw e }
+    /** 独立端点防止旧服务静默忽略配对校验。只有明确回执才能清空编辑器。 */
+    suspend fun desk(session: String, request: DeskRequest): DeskPage = withContext(io) {
+        require(session.isNotEmpty() && request.couple.isNotEmpty())
+        val body = codec.encodeToString(request)
+        if (request.action == DeskOp.Nudge) {
+            val receipt = call<Accepted>("ldr/notes", body, expectedSessionId = session)
+            require(receipt.ok && receipt.id.isNotBlank() && receipt.seq > 0)
+            DeskPage(request.couple, emptyList(), false)
+        } else {
+            val page = call<DeskPage>("ldr/notes", body, expectedSessionId = session)
+            require(page.couple == request.couple && page.rows.size <= 20)
+            require(page.rows.all { DeskDraft(text = it.text, ink = it.ink).valid && it.seq > 0 })
+            page
+        }
+    }
+
     suspend fun nudge(): Accepted = call("ldr/nudge", "{}")
     suspend fun focus(value: EntryInput?): List<Entry> =
         if (value == null) call("focus/stop", "{}") else call("focus/start", codec.encodeToString(value))

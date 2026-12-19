@@ -1,0 +1,62 @@
+package httpapi
+
+import (
+	"testing"
+
+	"github.com/google/uuid"
+)
+
+// TestDeskNotes verifies history, shared removal, sender-only withdrawal and separate chat delivery.
+func TestDeskNotes(t *testing.T) {
+	s := setup(t)
+	a, b, c := token(s.login("a")), token(s.login("b")), token(s.login("c"))
+	s.pair(a, b)
+	pair := s.request("GET", "/couple", a, nil, 200)["id"].(string)
+	const path = "/ldr/notes"
+	post := func(user, op string, fields obj, status int) obj {
+		if fields == nil {
+			fields = obj{}
+		}
+		fields["action"] = op
+		if fields["couple"] == nil {
+			fields["couple"] = pair
+		}
+		return s.request("POST", path, user, fields, status)
+	}
+	post(c, "list", nil, 403)
+	post(a, "nudge", obj{"couple": uuid.NewString()}, 403)
+	post(a, "send", obj{"id": uuid.NewString(), "text": "   "}, 400)
+	post(a, "send", obj{"id": uuid.NewString(), "ink": [][]int{{-1}}}, 400)
+	post(a, "send", obj{"id": uuid.NewString(), "ink": [][]int{{1}}, "text": "two"}, 400)
+	id := uuid.NewString()
+	q := obj{"id": id, "text": "secret"}
+	post(a, "send", q, 200)
+	post(a, "send", q, 200)
+	post(b, "send", q, 409)
+	post(a, "send", obj{"id": uuid.NewString(), "ink": [][]int{{0, 1002000}}}, 200)
+	rows := func(op string) []any { return post(b, op, nil, 200)["rows"].([]any) }
+	history := rows("list")
+	if len(history) != 2 || history[1].(map[string]any)["text"] != "secret" || history[0].(map[string]any)["ink"] == nil {
+		t.Fatal("history")
+	}
+	if len(s.request("GET", "/chat/messages", a, nil, 200)["rows"].([]any)) != 0 {
+		t.Fatal("notes became chat")
+	}
+	post(b, "remove", obj{"id": id}, 200)
+	if rows("list")[1].(map[string]any)["active"] != false {
+		t.Fatal("removed note lost")
+	}
+	post(b, "withdraw", obj{"id": id}, 403)
+	post(a, "withdraw", obj{"id": id}, 200)
+	post(a, "send", q, 409)
+	if len(rows("list")) != 1 {
+		t.Fatal("withdrawn note replayed")
+	}
+	post(a, "nudge", nil, 200)
+	if len(s.request("GET", "/chat/messages", b, nil, 200)["rows"].([]any)) != 1 {
+		t.Fatal("nudge missing")
+	}
+	s.request("POST", "/couple/unbind", b, nil, 200)
+	post(a, "list", nil, 403)
+	post(b, "remove", obj{"id": id}, 409)
+}

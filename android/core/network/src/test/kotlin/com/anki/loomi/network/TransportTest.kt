@@ -12,6 +12,32 @@ import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** Desk requests must never fall back to an unscoped nudge on a legacy server. */
+    @Test fun deskSessionAndPair(): Unit = runTest {
+        var count = 0
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/ldr/notes", request.url.encodedPath)
+            val q = codec.decodeFromString<DeskRequest>(request.body.toByteArray().decodeToString())
+            assertEquals("pair", q.couple)
+            when (++count) {
+                1 -> respond("", HttpStatusCode.NotFound)
+                2 -> respondOk("""{"couple":"other","rows":[],"more":false}""")
+                3 -> respondOk("""{"couple":"pair","rows":[{"id":"i","seq":5,"sender":"b","created":5,"active":true,"ink":[[123]]}],"more":false}""")
+                else -> respondOk("""{"ok":true,"id":"m","seq":8}""")
+            }
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            val q = DeskRequest("pair", DeskOp.List)
+            try { api.desk("wrong", q); fail() } catch (e: RequestFailure) { assertEquals(401, e.status) }
+            try { api.desk("s", q.copy(action = DeskOp.Nudge)); fail() } catch (e: RequestFailure) { assertEquals(404, e.status) }
+            try { api.desk("s", q); fail() } catch (_: IllegalArgumentException) { }
+            assertEquals(listOf(listOf(123)), api.desk("s", q).rows.single().ink)
+            api.desk("s", q.copy(action = DeskOp.Nudge))
+            assertEquals(4, count)
+        }
+    }
+
     /** 代理错误、旧端通用 404、空响应和重复使用旧证明都不能销毁数据。 */
     @Test fun onlyFreshAuthenticatedAbsenceCanClear(): Unit = runTest {
         var count = 0

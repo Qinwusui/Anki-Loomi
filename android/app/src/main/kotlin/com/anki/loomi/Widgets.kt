@@ -1,5 +1,7 @@
 package com.anki.loomi
 
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import android.content.Context
 import android.content.Intent
 import androidx.glance.appwidget.action.actionStartActivity
@@ -24,28 +26,28 @@ import java.time.temporal.ChronoUnit
 class IslandWidget(private val wide: Boolean) : GlanceAppWidget(), KoinComponent {
     private val sync: Sync by inject()
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val sp = context.getSharedPreferences("loomi_widget", Context.MODE_PRIVATE)
-        val member = sync.member.value
-        val pair = member.pair
-        // 进程冷启动时配对可能尚未恢复，旧组件点击也必须绑定原配对。
-        val owner = if (member.paired) member.key else sp.getString("owner", "").orEmpty()
-        val loveStart = pair.loveStartDate.ifBlank { sp.getString("love_start_date", "").orEmpty() }
-        val nextMeet = pair.nextMeetingDate.ifBlank { sp.getString("next_meeting_date", "").orEmpty() }
-        val meetNote = pair.nextMeetingNote.ifBlank { sp.getString("next_meeting_note", "").orEmpty() }
-        val partnerName = pair.partnerNickname.ifBlank { sp.getString("partner_name", "伴侣").orEmpty() }
-        val status = sync.widgetCity.value?.takeIf { member.writable && it.coupleId == pair.id }
-        val partnerCity = status?.city.orEmpty()
-        val partnerWeather = status?.weatherSummary.orEmpty()
-        val partnerTemp = status?.tempC ?: 0.0
-        val partnerBattery = sp.getInt("partner_battery", 0)
-
-        val days = try { ChronoUnit.DAYS.between(LocalDate.parse(loveStart), LocalDate.now()) + 1 }
-            catch (_: java.time.DateTimeException) { null }
-        val meetDays = try {
-            nextMeet.takeIf { it.isNotBlank() }?.let { ChronoUnit.DAYS.between(LocalDate.now(), LocalDate.parse(it)) }
-        } catch (_: java.time.DateTimeException) { null }
-
         provideContent {
+            // 冷启动与退出期间只展示占位。旧偏好不参与身份、日期、备注或电量恢复。
+            val current by sync.member.collectAsState()
+            val city by sync.widgetCity.collectAsState()
+            val member = current.takeIf { it.writable }
+            val pair = member?.pair
+            val owner = member?.key.orEmpty()
+            val loveStart = pair?.loveStartDate.orEmpty()
+            val nextMeet = pair?.nextMeetingDate.orEmpty()
+            val partnerName = member?.partnerName ?: "伴侣"
+            val status = city?.takeIf { it.coupleId == pair?.id }
+            val partnerCity = status?.city.orEmpty()
+            val partnerWeather = status?.weatherSummary.orEmpty()
+            val partnerTemp = status?.tempC ?: 0.0
+            val partnerBattery = status?.batteryPct ?: 0
+
+            val days = try { ChronoUnit.DAYS.between(LocalDate.parse(loveStart), LocalDate.now()) + 1 }
+                catch (_: java.time.DateTimeException) { null }
+            val meetDays = try {
+                nextMeet.takeIf { it.isNotBlank() }?.let { ChronoUnit.DAYS.between(LocalDate.now(), LocalDate.parse(it)) }
+            } catch (_: java.time.DateTimeException) { null }
+
             Row(
                 GlanceModifier.fillMaxSize().background(Color(0xFFFFF0F6)).cornerRadius(20.dp).padding(16.dp)
                     .clickable(actionStartActivity<MainActivity>()),
@@ -66,7 +68,7 @@ class IslandWidget(private val wide: Boolean) : GlanceAppWidget(), KoinComponent
                     )
                     Spacer(GlanceModifier.height(4.dp))
                     val sub = when {
-                        meetDays != null && meetDays >= 0 -> "距下次见面 $meetDays 天" + if (meetNote.isNotBlank()) " · $meetNote" else ""
+                        meetDays != null && meetDays >= 0 -> "距下次见面 $meetDays 天"
                         loveStart.isNotBlank() -> "始于 $loveStart"
                         else -> "记录我们的日常"
                     }

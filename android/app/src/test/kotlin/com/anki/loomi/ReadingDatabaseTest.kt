@@ -35,6 +35,29 @@ import org.robolectric.annotation.SQLiteMode
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class ReadingDatabaseTest {
+    /** SQLCipher snapshot partition is purged on verified re-pair, including unsent local drawings. */
+    @Test fun deskLocalAndLateWrites(): Unit = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(app, LoomiDatabase::class.java).build()
+        try {
+            val api = mock(Api::class.java)
+            val storage = mock(Storage::class.java)
+            `when`(storage.open()).thenReturn(db)
+            `when`(api.sessions).thenReturn(flowOf(Session(User("me", gender = "female"), "sid", "", "", 0)))
+            val pair = Couple("pair", status = "active", partnerId = "other")
+            `when`(api.couple()).thenReturn(pair, pair.copy(id = "new"))
+            val sync = Sync(api, storage, app, StandardTestDispatcher(testScheduler))
+            val member = sync.refresh()
+            val local = DeskLocal(draft = DeskDraft(ink = listOf(listOf(12))), settings = DeskSettings(reveal = true))
+            sync.deskLocal(member, "sid") { local }
+            assertEquals(local, sync.deskLocal(member, "sid"))
+            val fresh = sync.refresh()
+            assertEquals(DeskLocal(), sync.deskLocal(fresh, "sid"))
+            try { sync.deskLocal(member, "sid") { local }; fail() } catch (_: IllegalArgumentException) { }
+            assertNull(db.archive().read(member.key, "desk"))
+        } finally { db.close() }
+    }
+
     /** 原文撤回、旧服务和配对切换不能留下引用，迟到的响应不能复活旧数据。 */
     @Test fun chatMarkersCleanUpAndLateResponses(): Unit = runTest {
         val app = RuntimeEnvironment.getApplication()

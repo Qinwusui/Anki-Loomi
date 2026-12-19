@@ -63,6 +63,9 @@ import com.anki.loomi.auth.AuthRoute
 import com.anki.loomi.auth.GenderGate
 import com.anki.loomi.settings.MyRoute
 import com.anki.loomi.home.HomeRoute
+import com.anki.loomi.home.LocalOpenDesk
+import com.anki.loomi.sync.safely
+import java.time.ZoneId
 import com.anki.loomi.chat.ChatRoute
 import com.anki.loomi.chat.ReferenceHost
 import com.anki.loomi.decision.DecisionHost
@@ -97,6 +100,7 @@ class MainActivity : ComponentActivity() {
     private val calls: Calls by inject()
 
     private val chatAlerts: ChatAlerts by inject()
+    private var deskRequest by mutableStateOf<DeskLaunch?>(null)
     private var dateTarget by mutableStateOf<String?>(null)
     private var chatTarget by mutableStateOf<String?>(null)
     private var noticeSeq by mutableLongStateOf(0L)
@@ -105,6 +109,14 @@ class MainActivity : ComponentActivity() {
     /** 已运行的页面直接接收点击，新建页面则等配对恢复后再消费目标。 */
     override fun onNewIntent(intent: Intent): Unit {
         super.onNewIntent(intent)
+        deskRequest = intent.deskLaunch()
+        if (deskRequest != null) {
+            dateTarget = null
+            chatTarget = null
+            noticeOwner = null
+            noticeSeq = 0L
+            return
+        }
         intent.getStringExtra(DATE_TARGET)?.let {
             chatTarget = null
             noticeSeq = 0L
@@ -130,6 +142,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) deskRequest = intent.deskLaunch()
         dateTarget = if (savedInstanceState == null) intent.getStringExtra(DATE_TARGET)
             else savedInstanceState.getString(DATE_TARGET)
         chatTarget = if (savedInstanceState == null) intent.getStringExtra(CHAT_TARGET)
@@ -255,7 +268,27 @@ class MainActivity : ComponentActivity() {
                     noticeSeq = 0L
                     noticeOwner = null
                 } else null
+                val sid = session?.sessionId.orEmpty()
+                val sharing = call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle
+                val canOpenDesk = member.uid == session?.user?.id && member.writable && !sharing
+                var desk by remember(member.key, sid, canOpenDesk) { mutableStateOf(false) }
+                var deskMode by remember(member.key, sid, canOpenDesk) { mutableStateOf<DeskMode?>(null) }
+                // 冷启动等待登录与配对恢复，随后按会话、配对和此刻的安静时段再次验证。
+                LaunchedEffect(deskRequest, member.key, sid, canOpenDesk) {
+                    val request = deskRequest ?: return@LaunchedEffect
+                    if (member.uid.isBlank() || sid.isBlank()) return@LaunchedEffect
+                    if (!desk && canOpenDesk && request.target == deskTarget(member, sid)) safely {
+                        val hours = sync.deskLocal(member, sid).settings.hours
+                        val time = now()
+                        if (hours.permits(time, time, ZoneId.systemDefault())) {
+                            deskMode = request.mode
+                            desk = true
+                        }
+                    }
+                    deskRequest = null
+                }
                 CompositionLocalProvider(
+                    LocalOpenDesk provides if (canOpenDesk) ({ deskMode = null; desk = true }) else null,
                     LocalChatCovered provides (calling && !minimizedCall),
                     LocalNoticeJump provides target,
                     LocalChatUnread provides if (reading.owner == member.key) reading.count else 0,
@@ -378,6 +411,9 @@ class MainActivity : ComponentActivity() {
                     }
                     if (call.phase != Phase.Idle || call.error.isNotEmpty()) {
                         CallPanel(call, calls, minimizedCall) { minimizedCall = it }
+                    }
+                    if (desk && canOpenDesk) key(member.key, sid, deskMode) {
+                        DeskRoute(sync, api, member, sid, deskMode) { desk = false }
                     }
                     if (!calling) UpdateHost()
                 }

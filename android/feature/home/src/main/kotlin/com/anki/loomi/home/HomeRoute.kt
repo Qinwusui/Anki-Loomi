@@ -45,6 +45,9 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
+/** 传情使用独立弹层，未装配的宿主不显示无效入口。 */
+val LocalOpenDesk = staticCompositionLocalOf<(() -> Unit)?> { null }
+
 private fun display(seconds: Long): String =
     Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault()).toLocalDateTime().toString().replace("T", " ")
 
@@ -528,6 +531,10 @@ private fun Partner(s: State, write: Boolean, onOpenChat: () -> Unit, send: (Int
             Column(Modifier.weight(1f)) {
                 Heading("${member.partnerName} · ${cityLabel(p)}")
                 Muted(weatherLabel(p))
+                val openDesk = LocalOpenDesk.current
+                if (write && openDesk != null) {
+                    FluentButton("传情", ButtonStyle.Ghost, Modifier.testTag("home.desk"), onClick = openDesk)
+                }
             }
             // 以较宽的按钮为准，系统字号变化时两枚胶囊保持对齐。
             Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(8.dp)) {

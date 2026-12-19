@@ -51,29 +51,43 @@ internal fun GifGroups(view: StarView, shared: Boolean, group: String?, select: 
 
 /** 每个 GIF 面板单独注册系统文档选择器。退出编辑器、换号或进程中断均不恢复原件。 */
 @Composable
-internal fun GifLauncher(ticket: GifTicket, busy: Boolean, error: String, urgent: Boolean, send: (Intent) -> Unit): Unit {
+internal fun GifPanel(ticket: GifTicket, view: StarView, visible: Boolean, urgent: Boolean, send: (Intent) -> Unit): Unit {
+    var pending by remember { mutableStateOf<GifTicket?>(null) }
     var selection by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var notice by remember { mutableStateOf("") }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        val requested = pending
+        pending = null
+        if (requested !== ticket || requested !== view.gif || !view.open || view.busy || view.target != null) {
+            return@rememberLauncherForActivityResult
+        }
         if (uris.size <= 9) selection = uris else notice = "每次最多选 9 张照片或一段视频"
     }
+    // 选择器回传可能早于恢复；暂停期间不展示内容、不读取素材，也不持有上次编码结果。
+    if (!visible) return
     fun pick(): Unit {
+        if (pending != null) return
+        pending = ticket
         notice = ""
         try {
             picker.launch(arrayOf("image/*", "video/*"))
         } catch (_: ActivityNotFoundException) {
+            pending = null
             notice = "没有可用的系统选择器，可从聊天发送现有 GIF"
         } catch (_: SecurityException) {
+            pending = null
             notice = "无法访问文件，请检查系统设置"
         }
     }
-    FluentButton("选照片或短视频制作 GIF", ButtonStyle.Primary,
-        Modifier.fillMaxWidth().testTag("gif.pick"), enabled = !busy) { pick() }
-    Muted("单张制作静图，2–9 张轮播，视频可截取最多 4 秒。仅本机制作，每个文件最多 64 MiB。")
-    if (notice.isNotEmpty()) Text(notice)
-    if (selection.isNotEmpty()) {
+    StarSheet(view, send) {
+        FluentButton("选照片或短视频制作 GIF", ButtonStyle.Primary,
+            Modifier.fillMaxWidth().testTag("gif.pick"), enabled = !view.busy && pending == null) { pick() }
+        Muted("单张制作静图，2–9 张轮播，视频可截取最多 4 秒。仅本机制作，每个文件最多 64 MiB。")
+        if (notice.isNotEmpty()) Text(notice)
+    }
+    if (selection.isNotEmpty() && view.target == null) {
         val io = koinInject<CoroutineDispatcher>()
-        GifEditor(selection, io, busy, error, urgent, { selection = emptyList() },
+        GifEditor(selection, io, view.busy, view.error, urgent, { selection = emptyList() },
             { selection = emptyList(); pick() }) { send(Intent.SendGif(ticket, it)) }
     }
 }

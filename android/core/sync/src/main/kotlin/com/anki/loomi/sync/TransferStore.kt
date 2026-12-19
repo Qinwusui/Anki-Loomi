@@ -50,9 +50,7 @@ internal interface TransferStore {
     /** 读取指定身份的未结束消息。 */
     suspend fun read(owner: String): TransferLedger
     /** 原子替换同一身份的加密任务快照。 */
-    suspend fun write(owner: String, ledger: TransferLedger): Unit
-    /** 将用户已确认的成品放入消息独占目录。 */
-    suspend fun stageGif(job: MediaTransfer, bytes: ByteArray): Unit
+    suspend fun write(owner: String, ledger: TransferLedger, gif: GifChange? = null): Unit
     /** 为等待准备的来源保留跨进程读取权限。 */
     suspend fun retain(jobs: List<MediaTransfer>): Unit
     /** 在消息独有的目录准备指定序号的附件。 */
@@ -120,28 +118,23 @@ internal class AndroidTransferStore(
         }
     }
 
-    /** 仅清理进程中断时未写入加密队列的 GIF，不碰普通附件或编辑草稿。 */
+    /** 仅清理原配对没有任务索引的成品；不读取原件，不碰普通附件或编辑草稿。 */
     override suspend fun read(owner: String): TransferLedger {
-        val ledger = decodeLedger(sync.archive().read(owner, MEDIA_JOBS))
-        val active = ledger.jobs.mapTo(mutableSetOf()) { it.id }
+        val dao = sync.archive()
+        val ledger = decodeLedger(dao.read(owner, MEDIA_JOBS))
+        val active = ledger.jobs.filter { it.owner == owner && it.generatedGif && it.id !in ledger.pendingCancels }
+            .mapTo(mutableSetOf()) { it.id }
+        for (id in dao.gifIds(owner)) if (id !in active) dao.deleteGif(owner, id)
+        // 旧开发格式的独占目录不作为恢复来源。新队列目录只存无内容的许可标记。
         val root = ownerDirectory(File(context.noBackupFilesDir, "chat-media"), owner)
         root.listFiles()?.forEach { dir ->
-            if (dir.name !in active && File(dir, "generated-gif").isFile) dir.deleteRecursively()
+            if (File(dir, "generated-gif").isFile) dir.deleteRecursively()
         }
         return ledger
     }
 
-    /** 单消费者串行交接，写完才签发恢复许可。普通准备链复用该 source.bin。 */
-    override suspend fun stageGif(job: MediaTransfer, bytes: ByteArray): Unit {
-        val dir = staging(job)
-        if (!dir.mkdirs() || !File(dir, "generated-gif").createNewFile()) throw IOException()
-        val part = File(dir, "0")
-        if (!part.mkdir()) throw IOException()
-        File(part, "source.bin").outputStream().use { it.write(bytes) }
-    }
-
-    override suspend fun write(owner: String, ledger: TransferLedger): Unit =
-        sync.persistMedia(Snapshot(owner, MEDIA_JOBS, ledger.encode()))
+    override suspend fun write(owner: String, ledger: TransferLedger, gif: GifChange?): Unit =
+        sync.persistMedia(Snapshot(owner, MEDIA_JOBS, ledger.encode()), gif)
 
     override suspend fun retain(jobs: List<MediaTransfer>): Unit {
         for (part in jobs.flatMap { it.parts }.distinctBy { it.pick.uri }) {
@@ -161,6 +154,11 @@ internal class AndroidTransferStore(
 
     override suspend fun prepare(job: MediaTransfer, index: Int): PreparedMedia {
         val pick = job.parts[index].pick
+        // 成品和预览已经与任务一并写入 SQLCipher，描述中只保留逻辑键。
+        if (job.generatedGif) {
+            require(index == 0 && pick.kind == "image" && pick.mime == "image/gif")
+            return PreparedMedia(pick.uri, name = pick.name, mime = pick.mime, kind = pick.kind, sizeBytes = pick.sizeBytes)
+        }
         val uri = Uri.parse(pick.uri)
         if (uri.scheme == "file") {
             val drafts = ownerDirectory(File(context.filesDir, "chat-drafts"), job.owner).canonicalFile
@@ -181,6 +179,15 @@ internal class AndroidTransferStore(
     override suspend fun upload(identity: MediaSession, id: String, index: Int, part: PreparedMedia,
         progress: (Int) -> Unit): ChatAttachment {
         checkIdentity(identity)
+        if (part.path == "gif:$id") {
+            require(index == 0)
+            val dao = sync.archive()
+            val owner = identity.member.key
+            val bytes = dao.readGif(owner, id, part.sizeBytes)
+            val thumbnail = dao.gifThumb(owner, id)
+            checkIdentity(identity)
+            return api.uploadGif(part, identity.member.pair.id, id, identity.sessionId, bytes, thumbnail, progress)
+        }
         return api.uploadAttachment(part, identity.member.pair.id, id, index, identity.sessionId, progress)
     }
 
@@ -190,7 +197,8 @@ internal class AndroidTransferStore(
         val sent = api.sendAttachments(sender.pair.id, outgoing, ids, identity.sessionId)
         check(sent.clientMsgId == job.id && sent.coupleId == sender.pair.id && sent.senderId == sender.uid)
         checkIdentity(identity)
-        for (part in job.parts) {
+        // 制作成品没有文件路径，已送达消息继续走正常的缩略图和手动原件读取。
+        if (!job.generatedGif) for (part in job.parts) {
             val media = part.uploaded ?: continue
             val ready = part.prepared ?: continue
             if (media.thumbId.isNotBlank()) safely { cache(sender.key, ready.thumbPath, media.thumbId) }

@@ -23,6 +23,15 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.core.app.ActivityOptionsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import org.koin.core.module.dsl.viewModel
+import org.mockito.Mockito.mock
+import org.mockito.Mockito.`when`
 import com.anki.loomi.chat.*
 import com.anki.loomi.designsystem.FluentGlassTheme
 import com.anki.loomi.designsystem.LocalMember
@@ -60,10 +69,16 @@ class ChatGifUiTest {
     private var denied = false
     private var video = false
     private val uri = Uri.parse("content://test.gif/image/1")
+    private var delayed = false
+    private var request = 0
     private val owner = object : ActivityResultRegistryOwner {
         override val activityResultRegistry = object : ActivityResultRegistry() {
             override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I,
                 options: ActivityOptionsCompat?): Unit {
+                if (delayed) {
+                    request = requestCode
+                    return
+                }
                 dispatchResult(requestCode, if (video) listOf(uri) else listOf(uri, Uri.parse("content://test.gif/image/2")))
             }
         }
@@ -99,6 +114,66 @@ class ChatGifUiTest {
 
     private fun await(tag: String): Unit {
         ui.waitUntil(8000) { ui.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    /** 通过实际路由的暂停/恢复回调测试系统结果在暂停期间返回以及过时结果。 */
+    @Test fun asynchronousPickerSurvivesPauseButNotPanelOrMemberChange(): Unit {
+        delayed = true
+        val app = RuntimeEnvironment.getApplication() as Application
+        val file = File(app.cacheDir, "picker.png")
+        val bitmap = createBitmap(32, 32)
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+        registerProvider(app, listOf(file))
+        val host = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry.createUnsafe(this)
+        }
+        val vm = mock(ChatViewModel::class.java)
+        val active = mutableStateOf(member)
+        val state = MutableStateFlow(State(stars = StarView(open = true, gif = GifTicket(member.key))))
+        `when`(vm.state).thenReturn(state)
+        `when`(vm.draft).thenReturn(MutableStateFlow(""))
+        `when`(vm.effects).thenReturn(emptyFlow())
+        val koin = koinApplication { modules(module {
+            single<CoroutineDispatcher> { Dispatchers.IO }
+            viewModel { vm }
+        }) }
+        ui.runOnIdle { host.lifecycle.currentState = Lifecycle.State.RESUMED }
+        ui.setContent {
+            DisposableEffect(koin) { onDispose { koin.close() } }
+            KoinIsolatedContext(koin) {
+                FluentGlassTheme {
+                    CompositionLocalProvider(LocalMember provides active.value, LocalLifecycleOwner provides host,
+                        LocalActivityResultRegistryOwner provides owner) { ChatRoute() }
+                }
+            }
+        }
+        fun pause(): Unit {
+            click("gif.pick")
+            ui.runOnIdle { host.lifecycle.currentState = Lifecycle.State.STARTED }
+            ui.onNodeWithTag("gif.pick").assertDoesNotExist()
+        }
+        fun deliver(): Unit {
+            ui.runOnIdle { owner.activityResultRegistry.dispatchResult(request, listOf(uri)) }
+            ui.onNodeWithTag("gif.preview").assertDoesNotExist()
+            ui.runOnIdle { host.lifecycle.currentState = Lifecycle.State.RESUMED }
+        }
+        pause()
+        deliver()
+        await("gif.size")
+        click("gif.cancel")
+        pause()
+        ui.runOnIdle { state.value = State(stars = StarView(open = true, gif = GifTicket(member.key))) }
+        deliver()
+        ui.onNodeWithTag("gif.send").assertDoesNotExist()
+        pause()
+        ui.runOnIdle {
+            active.value = member.copy(uid = "other")
+            state.value = State(stars = StarView(open = true, gif = GifTicket(active.value.key)))
+        }
+        deliver()
+        ui.onNodeWithTag("gif.send").assertDoesNotExist()
+        ui.onNodeWithTag("gif.pick").assertExists()
     }
 
     @Test fun exactGroupsAndScopeNeverShowNonGifMessages(): Unit {

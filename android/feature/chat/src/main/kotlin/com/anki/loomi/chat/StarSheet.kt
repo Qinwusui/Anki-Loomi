@@ -15,7 +15,7 @@ private data class TagEdit(val original: ChatStar?, val tags: String)
 
 /** 切换范围时重置输入。每次只渲染一页，避免长收藏列表撑满弹层。 */
 @Composable
-internal fun StarSheet(view: StarView, send: (Intent) -> Unit, urgent: Boolean): Unit {
+internal fun StarSheet(view: StarView, send: (Intent) -> Unit, gifEntry: (@Composable () -> Unit)? = null): Unit {
     fun submit(action: StarAction): Unit = send(Intent.Stars(action))
     val target = view.target
     var folder by remember { mutableStateOf(false) }
@@ -27,7 +27,7 @@ internal fun StarSheet(view: StarView, send: (Intent) -> Unit, urgent: Boolean):
     val enabled = !view.busy
     FluentSheet(if (gif == null) "聊天收藏" else "GIF 制作与收藏", { submit(StarAction.Close) }, Modifier.testTag("chat.stars.sheet"),
         sheetGesturesEnabled = enabled) {
-        if (gif != null && target == null) GifLauncher(gif, view.busy, view.error, urgent, send)
+        if (gif != null && target == null) gifEntry?.invoke()
         if (!view.selected) Row {
             for (scope in listOf(false, true)) {
                 FluentButton(if (scope) "共同收藏" else "个人收藏",
@@ -157,5 +157,5 @@ internal fun StarSheet(view: StarView, send: (Intent) -> Unit, urgent: Boolean):
 
 @Preview @Composable
 private fun StarSheetPreview(): Unit {
-    FluentGlassTheme { StarSheet(StarView(open = true, access = StarAccess.Local), {}, false) }
+    FluentGlassTheme { StarSheet(StarView(open = true, access = StarAccess.Local), {}) }
 }

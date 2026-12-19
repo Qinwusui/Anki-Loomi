@@ -569,6 +569,33 @@ class TransportTest {
         }
     }
 
+    /** 保护存储解密后的原件和缩略图直接生成与文件上传一致的 multipart。 */
+    @Test fun generatedGifMultipartNeverExposesStorageKey(): Unit = runTest {
+        val id = messageKey()
+        val bytes = "GIF89a-test-only;".encodeToByteArray()
+        val thumb = "jpeg-memory".encodeToByteArray()
+        val part = PreparedMedia("gif:$id", name = "photo.gif", mime = "image/gif", kind = "image",
+            sizeBytes = bytes.size.toLong())
+        val result = ChatAttachment("raw", "thumb", "image", part.name, part.mime, part.sizeBytes)
+        val engine = MockEngine { request ->
+            val raw = request.body.toByteArray().decodeToString()
+            assertTrue(raw.indexOf("jpeg-memory") >= 0 && raw.indexOf("GIF89a-test-only;") > raw.indexOf("jpeg-memory"))
+            assertTrue(raw.contains("image/gif") && raw.contains("image/jpeg"))
+            assertFalse(raw.contains("gif:$id"))
+            respondOk(codec.encodeToString(result))
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            val progress = mutableListOf<Int>()
+            assertEquals(result, api.uploadGif(part, "pair", id, "s", bytes, thumb) { progress.add(it) })
+            assertEquals(100, progress.last())
+            try {
+                api.uploadGif(part, "pair", id, "s", bytes, ByteArray(524289)) {}
+                fail("oversize thumbnail")
+            } catch (_: IllegalArgumentException) { }
+        }
+    }
+
     /** 按 Go 解析顺序核对真实 multipart 字节，验证进度、文件名和首次分片序号。 */
     @Test fun attachmentMultipartSendsMetaThumbnailThenOriginal() = runTest {
         val attachment = ChatAttachment("media", "thumb", "file", "文档.pdf", "application/pdf", 4096)

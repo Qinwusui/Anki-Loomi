@@ -60,23 +60,25 @@ class MediaTransfersTest {
 
         override suspend fun read(owner: String): TransferLedger = decodeLedger(snapshots[owner])
 
-        override suspend fun write(owner: String, ledger: TransferLedger): Unit {
+        override suspend fun write(owner: String, ledger: TransferLedger, gif: GifChange?): Unit {
             holdWrites?.await()
             if (failWrites) throw IOException()
+            when (gif) {
+                is GifChange.Save -> staged[gif.id] = gif.bytes
+                is GifChange.Remove -> staged.remove(gif.id)
+                null -> Unit
+            }
             snapshots[owner] = ledger.encode()
         }
 
         val staged = mutableMapOf<String, ByteArray>()
-        override suspend fun stageGif(job: MediaTransfer, bytes: ByteArray): Unit {
-            staged[job.id] = bytes
-        }
-
         override suspend fun retain(jobs: List<MediaTransfer>): Unit = Unit
 
         override suspend fun prepare(job: MediaTransfer, index: Int): PreparedMedia {
             prepared.add(job.id)
             if (job.id == failPrepare) throw MediaPreparationException("附件过大")
             val pick = job.parts[index].pick
+            if (job.generatedGif) return PreparedMedia(pick.uri, "", pick.name, pick.mime, pick.kind, pick.sizeBytes)
             return PreparedMedia("source-$index", "thumb-$index", pick.name, pick.mime, pick.kind, 100)
         }
 
@@ -102,7 +104,6 @@ class MediaTransfersTest {
         }
 
         override suspend fun release(job: MediaTransfer, remaining: List<MediaTransfer>): Unit {
-            staged.remove(job.id)
             released.add(job.id)
         }
 
@@ -117,6 +118,21 @@ class MediaTransfersTest {
         val queue = MediaTransfers(store, StandardTestDispatcher(testScheduler), backgroundScope)
         backgroundScope.launch { queue.tasks.collect() }
         return queue to backgroundScope.launch { queue.run() }
+    }
+
+    /** 待发 GIF 的旧文件描述绝不能回退到普通文件上传。 */
+    @Test fun generatedGifCannotResumeFromPlainFile(): Unit = runTest {
+        val store = Store()
+        val row = task(1)
+        val pick = MediaPick("gif:${row.id}", "动图.gif", "image/gif", "image", 34)
+        val legacy = PreparedMedia("/old/source.bin", name = pick.name, kind = pick.kind, mime = pick.mime, sizeBytes = 34)
+        val job = row.copy(parts = listOf(MediaPart(pick, legacy)))
+        store.snapshots[sender.key] = TransferLedger(listOf(job)).encode()
+        store.mark(job, ResumeMarker.Allowed)
+        val (queue) = boot(store)
+        runCurrent()
+        assertTrue(store.attempts.isEmpty())
+        assertEquals(TransferPhase.Failed, queue.tasks.value.single().phase)
     }
 
     /** 仅原会话能移交成品，落盘失败和取消都不会触碰同一配对中的其他消息。 */

@@ -251,8 +251,14 @@ fun ChatScreen(
     }
     if (s.searching && member.paired) ChatSearchSheet(s.search, send)
     val gif = s.stars.gif
-    if (s.stars.open && member.writable && (gif == null || gif.owner == member.key && visible)) {
-        key(member.key, gif) { StarSheet(s.stars, send, s.urgent && s.partnerFocus != null) }
+    if (s.stars.open && member.writable) {
+        // 系统选择器会暂停宿主。仅隐藏内容，原会话的结果注册和待选凭证必须继续存活。
+        key(member.key, gif) {
+            if (gif == null) StarSheet(s.stars, send)
+            else if (gif.owner == member.key) {
+                GifPanel(gif, s.stars, visible, s.urgent && s.partnerFocus != null, send)
+            }
+        }
     }
     if (s.markers.open && member.writable && !LocalCycleHidden.current) MarkerSheet(s.markers, member.uid, s, send)
     var scheduleOpen by remember(member.key) { mutableStateOf(false) }

@@ -531,6 +531,28 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         val thumb = pick.thumbPath.takeIf { it.isNotEmpty() }?.let(::File)
         require(index in 0..8 && file.isFile && file.length() == pick.sizeBytes && pick.sizeBytes in 1..67_108_864L)
         require(thumb == null || thumb.isFile && thumb.length() in 1..524_288L)
+        val source = InputProvider(pick.sizeBytes) { file.inputStream().asSource().buffered() }
+        val preview = thumb?.let { InputProvider(it.length()) { it.inputStream().asSource().buffered() } }
+        uploadParts(pick, coupleId, clientId, index, sessionId, source, preview, progress)
+    }
+
+    /** 仅上传从本机加密队列恢复的 GIF。每轮鉴权独立建流，不创建解密临时文件。 */
+    suspend fun uploadGif(
+        pick: PreparedMedia, coupleId: String, clientId: String, sessionId: String,
+        bytes: ByteArray, preview: ByteArray, progress: (Int) -> Unit,
+    ): ChatAttachment = withContext(io) {
+        require(pick.kind == "image" && pick.mime == "image/gif" && pick.path == "gif:$clientId")
+        require(bytes.size in 14..5_000_000 && bytes.size.toLong() == pick.sizeBytes && preview.size in 1..524_288)
+        val source = InputProvider(pick.sizeBytes) { bytes.inputStream().asSource().buffered() }
+        val thumb = InputProvider(preview.size.toLong()) { preview.inputStream().asSource().buffered() }
+        uploadParts(pick, coupleId, clientId, 0, sessionId, source, thumb, progress)
+    }
+
+    /** 两种来源走相同的元数据、进度和服务端响应校验。 */
+    private suspend fun uploadParts(
+        pick: PreparedMedia, coupleId: String, clientId: String, index: Int, sessionId: String,
+        source: InputProvider, thumb: InputProvider?, progress: (Int) -> Unit,
+    ): ChatAttachment {
         val meta = buildJsonObject {
             put("couple_id", coupleId)
             put("client_msg_id", clientId)
@@ -548,12 +570,12 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
                 val multipart = MultiPartFormDataContent(formData {
                     append("meta", meta.toString())
                     if (thumb != null) append("thumb",
-                        InputProvider(thumb.length()) { thumb.inputStream().asSource().buffered() },
+                        thumb,
                         Headers.build {
                             append(HttpHeaders.ContentDisposition, "filename=preview.jpg")
                             append(HttpHeaders.ContentType, "image/jpeg")
                         })
-                    append("file", InputProvider(pick.sizeBytes) { file.inputStream().asSource().buffered() },
+                    append("file", source,
                         Headers.build { append(HttpHeaders.ContentDisposition, "filename=asset") })
                 })
                 onUpload { sent, total ->
@@ -565,7 +587,7 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         })
         check(uploaded.mediaId.isNotBlank() && uploaded.sizeBytes == pick.sizeBytes && uploaded.kind == pick.kind)
         progress(100)
-        uploaded
+        return uploaded
     }
 
     /** 只有所有分片上传成功才提交一条聊天消息，保留原来的消息标识。 */

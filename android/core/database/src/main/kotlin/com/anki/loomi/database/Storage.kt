@@ -125,7 +125,7 @@ interface TimelineDao {
     suspend fun clearCursors(uid: String, keep: String): Unit
     @Query("""DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep
         AND (section GLOB 'chat-star/*' OR section GLOB 'chat-recall/*' OR section GLOB 'receipt.*'
-        OR section GLOB 'chat-create/*' OR section GLOB 'chat-purge/*' OR section IN ('chat.media.jobs', 'chat.read.progress', 'chat.markers', 'chat.marker-notice'))""")
+        OR section GLOB 'chat-create/*' OR section GLOB 'chat-gif/*' OR section GLOB 'chat-purge/*' OR section IN ('chat.media.jobs', 'chat.read.progress', 'chat.markers', 'chat.marker-notice'))""")
     suspend fun clearChatMetadata(uid: String, keep: String): Unit
 
     /** 已在线确认的归档才允许原文、索引、撤回标记与待发送记录一并销毁。 */
@@ -290,6 +290,15 @@ interface ArchiveDao {
     @Upsert suspend fun put(row: Snapshot)
     @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section=:section")
     suspend fun read(key: String, section: String): String?
+
+    /** 只取分块的任务键，队列恢复时不把媒体内容装入内存。 */
+    @Query("""SELECT DISTINCT substr(section,10,instr(substr(section,10),'/')-1) FROM Snapshot
+        WHERE owner=:key AND section GLOB 'chat-gif/*/*'""")
+    suspend fun gifIds(key: String): List<String>
+
+    /** 精确匹配本配对的单条任务，不接受通配符。 */
+    @Query("DELETE FROM Snapshot WHERE owner=:key AND instr(section,'chat-gif/' || :id || '/')=1")
+    suspend fun deleteGif(key: String, id: String): Unit
 
     /** 内容按行加密，单个附件以 192 KiB 分块，避免超出 CursorWindow。 */
     @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section GLOB 'scheduled/*'")

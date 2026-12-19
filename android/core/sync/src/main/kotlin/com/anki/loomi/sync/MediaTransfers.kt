@@ -237,28 +237,10 @@ class MediaTransfers internal constructor(
                 cmd.accepted?.complete(false)
                 return
             }
-            if (cmd.gif != null) {
-                val job = added.single()
-                try {
-                    store.stageGif(job, cmd.gif)
-                    host.ensureActive()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    safely { store.release(job, items) }
-                    cmd.accepted?.complete(false)
-                    return
-                }
-                if (cmd.accepted?.isCancelled == true || store.member.value.key != owner || !store.member.value.writable) {
-                    safely { store.release(job, items) }
-                    cmd.accepted?.complete(false)
-                    return
-                }
-            }
             val before = items
             snapshot.value = (items + added).sortedBy { it.queuedAt }
             store.retain(added)
-            val saved = persist(added, grant = true)
+            val saved = persist(added, grant = true, gif = cmd.gif?.let { GifChange.Save(added.single().id, it) })
             if (!saved && cmd.accepted != null) {
                 snapshot.value = before
                 if (cmd.gif != null) safely { store.release(added.single(), before) }
@@ -294,10 +276,10 @@ class MediaTransfers internal constructor(
         }
 
         /** 在每次可恢复的状态转换后落盘，进度回调除外。仅新任务和手动重试可签发恢复许可。 */
-        private suspend fun persist(changed: List<MediaTransfer>, grant: Boolean = false): Boolean {
+        private suspend fun persist(changed: List<MediaTransfer>, grant: Boolean = false, gif: GifChange? = null): Boolean {
             try {
                 if (grant) changed.forEach { store.mark(it, ResumeMarker.Allowed) }
-                store.write(owner, TransferLedger(items, pendingCancels.toSet()))
+                store.write(owner, TransferLedger(items, pendingCancels.toSet()), gif)
                 return true
             } catch (e: CancellationException) {
                 throw e
@@ -318,7 +300,8 @@ class MediaTransfers internal constructor(
             presented.update { it - job.id }
             snapshot.value = items.filterNot { it.id == job.id }
             if (cancelled) pendingCancels.add(job.id)
-            if (!persist(emptyList())) {
+            val remove = if (job.generatedGif) GifChange.Remove(job.id) else null
+            if (!persist(emptyList(), gif = remove)) {
                 pendingCancels.remove(job.id)
                 snapshot.value = (items + job.copy(phase = TransferPhase.Failed, error = "本机存储不可用")).sortedBy { it.queuedAt }
                 return
@@ -386,6 +369,10 @@ class MediaTransfers internal constructor(
                 }
                 val part = job.parts[index]
                 val ready = requireNotNull(part.prepared)
+                // 旧开发快照若保留了明文路径，只允许取消，不得通过普通文件接口上传。
+                if (job.generatedGif && ready.path != "gif:${job.id}") {
+                    throw MediaPreparationException("此 GIF 需要取消后重新制作")
+                }
                 val selected = local.map { job.parts[it] }
                 val total = selected.sumOf { it.prepared?.sizeBytes ?: it.uploaded!!.sizeBytes }.coerceAtLeast(1)
                 val completed = selected.sumOf { it.uploaded?.sizeBytes ?: 0L }

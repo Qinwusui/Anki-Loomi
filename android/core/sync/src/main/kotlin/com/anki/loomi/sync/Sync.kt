@@ -1099,9 +1099,18 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     }
 
     /** 延迟的媒体队列写入不得在已清档的分区恢复索引。 */
-    internal suspend fun persistMedia(row: Snapshot): Unit = gate.withLock {
-        require(current.value.key == row.owner && current.value.paired)
-        archive().put(row)
+    internal suspend fun persistMedia(row: Snapshot, gif: GifChange? = null): Unit {
+        // 解码在进入配对锁和 Room 事务之前完成。普通任务仍只更新原有索引。
+        val thumbnail = (gif as? GifChange.Save)?.let { gifThumbnail(it.bytes) }
+        gate.withLock {
+            require(current.value.key == row.owner && current.value.paired)
+            if (gif == null) return@withLock archive().put(row)
+            val db = storage.open()
+            db.withTransaction {
+                db.archive().changeGif(row.owner, gif, thumbnail)
+                db.archive().put(row)
+            }
+        }
     }
 
     suspend fun enqueue(value: Outgoing) {

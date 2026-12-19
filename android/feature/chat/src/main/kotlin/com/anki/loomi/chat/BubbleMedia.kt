@@ -19,6 +19,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.pendingGifThumb
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withContext
+import org.koin.compose.koinInject
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -110,7 +117,9 @@ internal fun BubbleAttachments(item: BubbleItem, ink: Color, onAction: (Intent) 
             val modifier = if (request == null) Modifier.testTag("media.pending.${transfer?.id}")
                 else Modifier.testTag("media.${request.id}").combinedClickable(enabled = progress == null,
                     onLongClick = if (menu == null) null else ({ menu(request.id) })) { onAction(request) }
-            if (item.msgType == "file") {
+            if (transfer != null && part?.pick?.uri == "gif:${transfer.id}") {
+                PendingGif(transfer, ink, modifier)
+            } else if (item.msgType == "file") {
                 DocumentCard(
                     metadata?.name ?: part?.pick?.name.orEmpty(),
                     metadata?.sizeBytes ?: part?.prepared?.sizeBytes ?: part?.pick?.sizeBytes ?: -1,
@@ -137,6 +146,22 @@ internal fun BubbleAttachments(item: BubbleItem, ink: Color, onAction: (Intent) 
             }
         }
         UploadControls(transfer, ink, onAction)
+    }
+}
+
+/** 待发 GIF 只读取加密预览，不能把逻辑键当成设备路径或 URI 打开。 */
+@Composable
+private fun PendingGif(job: MediaTransfer, ink: Color, modifier: Modifier): Unit {
+    val sync = koinInject<Sync>()
+    val io = koinInject<CoroutineDispatcher>()
+    val prepared = job.parts.single().prepared != null
+    val thumb by produceState<ByteArray?>(null, job.owner, job.id, prepared) {
+        value = if (prepared) withContext(io) { sync.pendingGifThumb(job) } else null
+    }
+    val image = thumb
+    Box(modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+        if (image == null) Text("GIF", color = ink)
+        else LoomiImage(image, "待发 GIF 预览", Modifier.fillMaxSize(), ContentScale.Crop)
     }
 }
 

@@ -88,6 +88,62 @@ import org.mockito.Mockito
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class, qualifiers = "w390dp-h844dp")
 class FluentHostTest {
+    /** 预填后撤销精确权限，不能继续提交上一授权下的坐标。 */
+    @Test fun meetingDraftDropsPreviousFixWhenPermissionIsRevoked() {
+        val point = Presence(userId = "mine", coupleId = "ab", locationMode = "precise", locationRevision = 5,
+            sampledAt = now(), latitude = 30.0, longitude = 110.0, locationAccuracy = 10.0)
+        var fine by mutableStateOf(true)
+        paired {
+            CompositionLocalProvider(LocalInspectionMode provides true) {
+                HomeScreen(Home(meeting = MeetingState("ab", "mine", "v"), memberKey = "mine/ab",
+                    locationShared = true, finePermission = fine, sharing = SharingMode.Precise,
+                    revision = 5, myPresence = point), onOpenChat = {}) {}
+            }
+        }
+        node("meeting.open").performScrollTo().performClick()
+        node("meeting.edit").performScrollTo().performClick()
+        node("meeting.fill").performScrollTo().performClick()
+        node("meeting.name").performScrollTo().performTextInput("车站")
+        node("meeting.propose").assertIsEnabled()
+        ui.runOnIdle { fine = false }
+        node("meeting.fill").assertDoesNotExist()
+        node("meeting.propose").assertIsNotEnabled()
+    }
+
+    /** 地点确认不能隐式打开趋势，关闭由单独的本人指令完成。 */
+    @Test fun meetingConsentCommandsAreIndependent() {
+        val pending = MeetingState("ab", "mine", "v1", MeetingPlace("站台", 31.1, 121.0, 100))
+        var shared by mutableStateOf(pending)
+        val commands = mutableListOf<MeetingRequest>()
+        paired {
+            HomeScreen(Home(meeting = shared, memberKey = "mine/ab", finePermission = true,
+                sharing = SharingMode.Precise, locationShared = true), onOpenChat = {}) {
+                if (it is HomeIntent.MeetingChange) it.request?.let(commands::add)
+            }
+        }
+        node("meeting.open").performScrollTo().performClick()
+        node("meeting.confirm").performClick()
+        ui.runOnIdle {
+            assertEquals(listOf(pending.command(MeetingAction.Confirm)), commands)
+            shared = pending.copy(version = "v2", confirmed = true)
+        }
+        node("meeting.enable").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(shared.command(MeetingAction.Enable), commands.last())
+            shared = shared.copy(version = "v3", trendMine = true, trendPeer = true, trend = true, round = "r1")
+        }
+        node("meeting.disable").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(2, commands.size) }
+        node("meeting.keep").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(2, commands.size) }
+        node("meeting.disable").performScrollTo().performClick()
+        node("meeting.erase").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(shared.command(MeetingAction.Disable), commands.last())
+            assertEquals(3, commands.size)
+        }
+    }
+
     @get:Rule val ui = createComposeRule()
     private val member = Membership("mine", Couple(status = "active", loveStartDate = "2025-07-05", memoirAvailable = true))
     private fun node(tag: String) = ui.onNodeWithTag(tag)

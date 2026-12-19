@@ -18,6 +18,7 @@
 - `frp.env`：仅包含运行时 `LOOMI_FRP_TOKEN`，权限 600，不提交到 Git。
 - `frp-ca.crt`：与 FRPS 服务器证书匹配的公开 CA 证书。
 - `data/`：SQLite 和媒体；`caddy/data/`、`caddy/config/`：原 Caddy 卷内容。
+- [trend/](trend/) 与 data 同级，启动前由服务用户创建并设权限 700，挂载到 `LOOMI_TREND_DIR=/trend`。该目录包含七天距离样本和趋势授权，禁止备份、打包或随 data 做快照。恢复主库时使用空趋势目录，双方需重新同意。
 
 部署目录、数据目录、备份目录和 Caddy 目录权限均为 700，由目标用户拥有。Compose 默认 UID/GID 为 1000，可通过 `LOOMI_UID`、`LOOMI_GID` 覆写。应用端口仅在 Compose 网络可达，FRPC 直接访问 Caddy，不向内网额外发布应用端口。
 

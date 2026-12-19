@@ -7,6 +7,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.decodeFromJsonElement
 import android.app.Application
+import android.Manifest
+import android.content.pm.PackageManager
 import java.io.File
 import java.time.*
 import java.time.temporal.ChronoUnit
@@ -33,8 +35,14 @@ data class State(val partner: Presence? = null, val distance: String = "", val d
     /** 只保存当前授权版本，绝不把围栏中心带入 UI。 */
     val sharing: SharingMode = SharingMode.Off, val revision: Long = 0,
     val memberKey: String = "", val locationNotice: String = "",
+    val meeting: MeetingState? = null, val myArrival: Arrival? = null, val peerArrival: Arrival? = null,
+    val finePermission: Boolean = false, val meetingBusy: Boolean = false, val meetingError: String = "",
     val myStale: Boolean = false, val partnerStale: Boolean = false, val locating: Boolean = false)
 sealed interface Intent {
+    /** 仅由首页的实际前台生命周期打开。 */
+    data class MeetingVisible(val visible: Boolean) : Intent
+    /** 空值仅刷新服务端状态，不采集新坐标。 */
+    data class MeetingChange(val request: MeetingRequest? = null) : Intent
     data class Edit(val value: Draft) : Intent
     data class Answer(val id: String) : Intent
     data class Wish(val done: String? = null) : Intent
@@ -57,6 +65,9 @@ sealed interface Intent {
 /** Home 的单向状态入口。 */
 class HomeViewModel(private val api: Api, private val sync: Sync, private val reporter: Reporter,
     private val io: CoroutineDispatcher, private val prefs: PreferencesStore, private val context: Application) : ScreenModel<State, Intent>(State()) {
+    private var meetingJob: Job? = null
+    private var meetingVisible = false
+    private var meetingDirty = false
     private var loading: Job? = null
     private var positions: Job? = null
     private var refreshing: Job? = null
@@ -65,6 +76,22 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
     private var partnerSequence = 0L
     private val avatarCacheDir = File(context.cacheDir, "avatars")
     init {
+        // 退出、同账号重新登录以及配对切换时，不让旧会话的回包重新填入位置卡。
+        perform {
+            api.sessions.map { it?.sessionId }.distinctUntilChanged().collect {
+                clearMeeting()
+                loadMeeting()
+            }
+        }
+        // 离线期间也在每条样本的七日期限清掉内存中的距离。
+        perform {
+            state.map { it.meeting?.samples?.firstOrNull()?.at }.distinctUntilChanged().collectLatest { at ->
+                if (at != null) {
+                    delay(((at + 604800) * 1000 - System.currentTimeMillis()).coerceAtLeast(1))
+                    reduce { projectMeeting(now()) }
+                }
+            }
+        }
         perform {
             var lastWritable: Boolean? = null
             combine(sync.member, prefs.privacy) { member, privacy -> member to privacy.forMember(member) }
@@ -75,6 +102,7 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
                     val mode = if (privacy.pendingRevoke) SharingMode.Off else privacy.sharing
                     val consentChanged = previous.sharing != mode || previous.revision != privacy.sharingRevision
                     if (changed || consentChanged) refreshing?.cancel()
+                    if (changed) clearMeeting()
                     reduce {
                         val current = if (memberKey != member.key) State(memberKey = member.key) else this
                         current.copy(sharing = mode, revision = privacy.sharingRevision,
@@ -83,16 +111,21 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
                             myPresence = if (consentChanged || changed) null else current.myPresence).visibleAt(now())
                     }
                     if (changed) reload() else if (consentChanged) loadPositions()
+                    if (consentChanged && !changed) loadMeeting()
                 }
         }
         // 断连期间可能错过撤回推送，重连后无需等下一次分钟轮询。
-        perform { api.online.drop(1).filter { it }.collect { loadPositions() } }
+        perform { api.online.drop(1).filter { it }.collect { loadPositions(); loadMeeting() } }
         perform {
             api.events.collect { event ->
                 val member = sync.member.value
                 if (event.couple_id != member.pair.id || state.value.memberKey != member.key) return@collect
                 when (event.type) {
                     "couple.meta" -> reload()
+                    "meeting.changed" -> {
+                        reduce { copy(meeting = null).projectMeeting(now()) }
+                        loadMeeting()
+                    }
                     "presence.location", "presence.status" -> if (member.writable) safely {
                         val mine = event.user_id == member.uid
                         if (!mine && event.user_id != member.pair.partnerId) return@safely
@@ -101,6 +134,10 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
                         val status = event.type == "presence.status"
                         if (!status) {
                             if (mine) mySequence++ else partnerSequence++
+                            if (p.sampledAt == 0L) {
+                                reduce { copy(meeting = null).projectMeeting(now()) }
+                                loadMeeting()
+                            }
                         }
                         reduce { receive(p, mine, status, now()) }
                     }
@@ -115,12 +152,74 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
                     val deadlines = listOfNotNull(mine, partner).filter { it > 0 }
                         .flatMap { listOf(it + 120, it + 900) }.distinct().sorted()
                     for (at in deadlines) {
-                        delay((at - now()).coerceAtLeast(0) * 1000)
+                        delay((at * 1000 - System.currentTimeMillis()).coerceAtLeast(0))
                         reduce { visibleAt(now()) }
                     }
                 }
         }
         perform { while (isActive) { delay(60000); reload() } }
+    }
+
+    /** 活动前台页独占见面信息。切用户、退后台或解绑时取消网络并清除位置派生值。 */
+    private fun clearMeeting() {
+        meetingJob?.cancel()
+        meetingJob = null
+        meetingDirty = false
+        reduce { copy(meeting = null, meetingBusy = false, meetingError = "", finePermission = false).projectMeeting(now()) }
+    }
+
+    /** 聚合在途通知。新读取不能取消撤回指令，写请求不自动重发。 */
+    private fun loadMeeting(command: MeetingRequest? = null) {
+        val member = sync.member.value
+        if (!meetingVisible || !member.writable || member.key != state.value.memberKey) return
+        if (state.value.meetingBusy) {
+            if (command == null) meetingDirty = true
+            return
+        }
+        if (command != null) {
+            val current = state.value.meeting ?: return
+            if (command.action == MeetingAction.Disable) {
+                if (!current.trendMine || command.round.isBlank() || command.round != current.round) return
+            } else if (command.version != current.version) return
+        }
+        meetingJob?.cancel()
+        val fine = context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        reduce {
+            copy(finePermission = fine, meetingBusy = command != null,
+                meeting = if (command?.action == MeetingAction.Disable) null else meeting).projectMeeting(now())
+        }
+        meetingJob = perform {
+            try {
+                val session = api.sessions.first()?.takeIf { it.user.id == member.uid } ?: throw RequestFailure(401, "会话已失效")
+                val result = api.meeting(session.sessionId, member, command)
+                val login = api.sessions.first()
+                ensureActive()
+                if (!meetingVisible || !sync.member.value.writable || sync.member.value.key != member.key ||
+                    login?.sessionId != session.sessionId) return@perform
+                reduce { acceptMeeting(result, meetingDirty, now()) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ensureActive()
+                if (member.key != sync.member.value.key) return@perform
+                val message = when ((e as? RequestFailure)?.status) {
+                    404 -> "当前服务器尚未支持到达与趋势，可继续查看两人位置和见面倒计时。"
+                    409 -> "约定或位置授权已变化，请刷新后重新确认。"
+                    else -> when {
+                        command == null -> "暂时无法同步，请重试。"
+                        command.action == MeetingAction.Disable -> "未确认停记和清除，可能仍在记录。请联网刷新后重试。"
+                        else -> "操作未确认，请联网刷新后重试。"
+                    }
+                }
+                reduce { copy(meeting = null, meetingBusy = false, meetingError = message).projectMeeting(now()) }
+            } finally {
+                if (isActive && meetingDirty) {
+                    meetingDirty = false
+                    meetingJob = null
+                    loadMeeting()
+                }
+            }
+        }
     }
 
     /** 位置请求独立于归档列表，并以当前配对及每一方的推送序号为准。 */
@@ -150,6 +249,7 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
 
     /** 用户操作和分钟轮询保留原有归档路径。 */
     private fun reload() {
+        loadMeeting()
         loadPositions()
         loading?.cancel()
         loading = perform {
@@ -183,6 +283,11 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
     override fun accept(intent: Intent): Unit {
         val d = state.value.draft
         when (intent) {
+            is Intent.MeetingVisible -> {
+                meetingVisible = intent.visible
+                if (meetingVisible) loadMeeting() else clearMeeting()
+            }
+            is Intent.MeetingChange -> loadMeeting(intent.request)
             is Intent.Edit -> reduce { copy(draft = intent.value) }
             Intent.Refresh -> {
                 reload()
@@ -233,7 +338,7 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
                         api.footprints(EntryInput(title = d.place, latitude = point.latitude, longitude = point.longitude))
                     }
                     is Intent.Edit, Intent.Night, Intent.Nudge, Intent.Refresh,
-                    is Intent.MapVisible, Intent.RefreshLocation -> return@perform
+                    is Intent.MapVisible, is Intent.MeetingChange, is Intent.MeetingVisible, Intent.RefreshLocation -> return@perform
                 }
                 reduce { copy(draft = Draft()) }
                 reload()

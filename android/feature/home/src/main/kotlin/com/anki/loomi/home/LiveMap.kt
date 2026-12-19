@@ -14,6 +14,7 @@ import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -22,6 +23,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -57,14 +59,11 @@ private fun Presence?.position(): LatLng? {
     return LatLng(lat, lon)
 }
 
-/** 同一地图实例只更新镜头和覆盖层；全屏手动拖动后停止跟随，撤回位置后重置视角。 */
+/** 地图与到达页共同管理前台生命周期，禁用保存位置及镜头。 */
 @Composable
-internal fun LiveMap(s: State, interactive: Boolean): Unit {
+private fun rememberLocationMap(interactive: Boolean): Pair<MapView, MapLibreMap?> {
     val context = LocalContext.current
     val palette = LocalFluentPalette.current
-    val me = remember(s.myPresence) { s.myPresence.position() }
-    val partner = remember(s.partner) { s.partner.position() }
-    if (me == null && partner == null) return
     val view = remember(context, interactive) {
         MapLibre.getInstance(context)
         val options = MapLibreMapOptions.createFromAttributes(context)
@@ -78,11 +77,6 @@ internal fun LiveMap(s: State, interactive: Boolean): Unit {
         }
     }
     var map by remember(view) { mutableStateOf<MapLibreMap?>(null) }
-    var bounds by remember(view) { mutableStateOf(IntSize.Zero) }
-    // 点位或版本失效必须在下一帧之前清空镜头目标、旧投影与插值起点。
-    val track = remember(view, s.memberKey, me != null, partner != null,
-        s.myPresence?.locationRevision, s.partner?.locationRevision) { Track(me, partner) }
-    var focus by remember(track) { mutableStateOf(Focus.Both) }
     DisposableEffect(view) {
         var active = true
         view.getMapAsync { ready ->
@@ -105,10 +99,26 @@ internal fun LiveMap(s: State, interactive: Boolean): Unit {
         }
     }
     val current = map
-    val padding = with(LocalDensity.current) { (if (interactive) 64.dp else 42.dp).roundToPx() }
     LaunchedEffect(current, palette.dark) {
         current?.setStyle(Style.Builder().fromJson(cartoStyle(palette.dark)))
     }
+    return remember(view, current) { view to current }
+}
+
+/** 同一地图实例只更新镜头和覆盖层；全屏手动拖动后停止跟随，撤回位置后重置视角。 */
+@Composable
+internal fun LiveMap(s: State, interactive: Boolean): Unit {
+    val palette = LocalFluentPalette.current
+    val me = remember(s.myPresence) { s.myPresence.position() }
+    val partner = remember(s.partner) { s.partner.position() }
+    if (me == null && partner == null) return
+    val (view, current) = rememberLocationMap(interactive)
+    var bounds by remember(view) { mutableStateOf(IntSize.Zero) }
+    // 点位或版本失效必须在下一帧之前清空镜头目标、旧投影与插值起点。
+    val track = remember(view, s.memberKey, me != null, partner != null,
+        s.myPresence?.locationRevision, s.partner?.locationRevision) { Track(me, partner) }
+    var focus by remember(track) { mutableStateOf(Focus.Both) }
+    val padding = with(LocalDensity.current) { (if (interactive) 64.dp else 42.dp).roundToPx() }
     DisposableEffect(current, track) {
         onDispose { current?.cancelTransitions() }
     }
@@ -261,5 +271,53 @@ private fun AvatarPin(mine: Boolean, color: Color, s: State, positions: () -> Pi
         .semantics { contentDescription = "$name 的位置" }
         .background(rim, CircleShape).border(2.dp, color, CircleShape).padding(4.dp)) {
         GradientAvatar(name, 30.dp, image = file)
+    }
+}
+
+/** 选点与地点预览不请求定位。只有点按地图才会改动草稿，镜头移动不代表同意。 */
+@Composable
+internal fun MeetingMap(
+    latitude: Double?, longitude: Double?, radius: Int, onPick: ((Double, Double) -> Unit)?,
+): Unit {
+    if (LocalInspectionMode.current) return
+    val target = remember(latitude, longitude) {
+        if (latitude != null && longitude != null && latitude in -85.0..85.0 && longitude in -180.0..180.0)
+            LatLng(latitude, longitude) else null
+    }
+    CartoBasemap(Modifier.fillMaxWidth().height(230.dp).clipToBounds().testTag("meeting.map")) {
+        val (view, map) = rememberLocationMap(onPick != null)
+        val pick by rememberUpdatedState(onPick)
+        val color = LocalFluentPalette.current.primary
+        var pin by remember(map, target) { mutableStateOf<Pin?>(null) }
+        var size by remember(map) { mutableStateOf(IntSize.Zero) }
+        DisposableEffect(map, target, radius, size) {
+            fun project() { pin = map?.project(target, radius.toDouble()) }
+            val tap = MapLibreMap.OnMapClickListener { position ->
+                pick?.invoke(position.latitude, position.longitude)
+                pick != null
+            }
+            val move = MapLibreMap.OnCameraMoveListener { project() }
+            map?.addOnMapClickListener(tap)
+            map?.addOnCameraMoveListener(move)
+            project()
+            onDispose {
+                map?.removeOnMapClickListener(tap)
+                map?.removeOnCameraMoveListener(move)
+            }
+        }
+        LaunchedEffect(map, target, size) {
+            if (map != null && target != null && size.width > 0) {
+                map.moveCamera(CameraUpdateFactory.newLatLngZoom(target, 15.0))
+                pin = map.project(target, radius.toDouble())
+            }
+        }
+        AndroidView({ view }, Modifier.fillMaxSize().onSizeChanged { size = it })
+        Canvas(Modifier.fillMaxSize()) {
+            pin?.let {
+                drawCircle(color.copy(alpha = .16f), it.radius, it.point)
+                drawCircle(color, it.radius, it.point, style = Stroke(1.dp.toPx()))
+                drawCircle(color, 5.dp.toPx(), it.point)
+            }
+        }
     }
 }

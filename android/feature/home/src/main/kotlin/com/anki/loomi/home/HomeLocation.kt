@@ -34,5 +34,5 @@ internal fun State.visibleAt(at: Long): State {
     return copy(myPresence = me, partner = other, myCity = me?.city.orEmpty(),
         distance = distanceLabel(me, other),
         myStale = me != null && me.sampledAt > 0 && at - me.sampledAt >= 120,
-        partnerStale = other != null && other.sampledAt > 0 && at - other.sampledAt >= 120)
+        partnerStale = other != null && other.sampledAt > 0 && at - other.sampledAt >= 120).projectMeeting(at)
 }

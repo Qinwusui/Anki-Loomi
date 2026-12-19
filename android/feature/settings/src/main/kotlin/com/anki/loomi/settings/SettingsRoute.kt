@@ -122,6 +122,7 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
                         }
                     }
                     Muted("选择关闭会撤回所有设备的位置。重新配对后需再次授权。")
+                    Muted("关闭或改为仅城市会停记距离趋势并清除双方历史距离，再次开启须双方重新同意。")
                 } else if (member.paired) Muted("冷静期内已停止共享，恢复关系后需要重新授权。")
                 else Muted("配对后可设置位置共享。")
                 if (denied) Muted("未获相应权限，请在系统设置中授权或选择仅城市。")

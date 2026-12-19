@@ -355,6 +355,20 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun basemapKey(): String = call<BasemapCredential>("meta/basemap").key
     /** 只有配对和授权版本匹配时才允许发送位置。 */
     suspend fun sharing(): LocationShare = call("location/share")
+    /** 读写绑定原会话，禁止交叉显示另一账号、另一配对或未获双方同意的历史。 */
+    suspend fun meeting(session: String, member: Membership, command: MeetingRequest? = null): MeetingState {
+        require(member.writable && session.isNotBlank())
+        val result: MeetingState = if (command == null) {
+            call("location/meeting", expectedSessionId = session)
+        } else {
+            require(command.userId == member.uid && command.coupleId == member.pair.id)
+            call("location/meeting", codec.encodeToString(command), HttpMethod.Put, session)
+        }
+        require(result.userId == member.uid && result.coupleId == member.pair.id)
+        require(result.trend == (result.trendMine && result.trendPeer))
+        require(result.trend || result.samples.isEmpty())
+        return result
+    }
     suspend fun changeSharing(value: LocationShare): LocationShare =
         call("location/share", codec.encodeToString(value), HttpMethod.Put)
     suspend fun sendFix(value: LocationFix): Presence =

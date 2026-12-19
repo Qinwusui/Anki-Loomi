@@ -113,6 +113,9 @@ var migration030 string
 //go:embed 031.sql
 var migration031 string
 
+//go:embed 032.sql
+var migration032 string
+
 type DB struct {
 	calls     sync.Map // Active cancellation handles, keyed by request ID.
 	waitRetry func(context.Context) error
@@ -129,10 +132,11 @@ func Open(ctx context.Context, path string, c config.Config) (*DB, error) {
 		return nil, e
 	}
 	u := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(abs), "/")}
-	db, e := sql.Open("sqlite", u.String()+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_txlock=immediate")
+	trend, e := trendPath(abs, c.TrendDir)
 	if e != nil {
 		return nil, e
 	}
+	db := sql.OpenDB(trendConnector{u.String() + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_txlock=immediate", trend, new(sqlite.Driver)})
 	db.SetMaxOpenConns(1)
 	d := &DB{db: db, now: time.Now, key: c.Master, defaults: c.Defaults, waitRetry: waitRetry}
 	e = d.tx(ctx, func(t *sql.Tx) error {
@@ -326,8 +330,20 @@ func Open(ctx context.Context, path string, c config.Config) (*DB, error) {
 			}
 			v = 31
 		}
-		if v != 31 {
+		if v == 31 {
+			if err := exec(ctx, t, migration032); err != nil {
+				return err
+			}
+			v = 32
+		}
+		if v != 32 {
 			return errors.New("unsupported database version")
+		}
+		if err := exec(ctx, t, trendSchema); err != nil {
+			return err
+		}
+		if err := expireTrend(ctx, t, d.now().Unix()); err != nil {
+			return err
 		}
 		// Older v16 databases may have overlapping schedules. Preserve drafts and the
 		// latest active batch per pair, including ties created within the same second.
@@ -349,7 +365,7 @@ func (d *DB) Ping(ctx context.Context) error { return d.db.PingContext(ctx) }
 
 // Backup takes a consistent snapshot including committed WAL frames.
 func (d *DB) Backup(ctx context.Context, path string) error {
-	_, e := d.db.ExecContext(ctx, "VACUUM INTO ?", path)
+	_, e := d.db.ExecContext(ctx, "VACUUM main INTO ?", path)
 	return e
 }
 func id() string { return uuid.NewString() }

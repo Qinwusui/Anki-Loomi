@@ -65,8 +65,16 @@ fun HomeRoute(
     val member = LocalMember.current
     // 导航恢复可能比会员信息流更早，冷静期的第一帧也不得展示上一对的位置。
     val current = remember(state, member.key, member.writable) {
-        if (member.writable && member.key == state.memberKey) state.visibleAt(now())
-        else state.copy(partner = null, myPresence = null, myCity = "", distance = "", locationShared = false)
+        when {
+            member.key != state.memberKey -> State()
+            member.writable -> state.visibleAt(now())
+            else -> state.copy(partner = null, myPresence = null, myCity = "", distance = "", locationShared = false,
+                meeting = null, myArrival = null, peerArrival = null)
+        }
+    }
+    LifecycleResumeEffect(member.key, member.writable) {
+        vm.accept(Intent.MeetingVisible(member.writable))
+        onPauseOrDispose { vm.accept(Intent.MeetingVisible(false)) }
     }
     Notices(vm.effects)
     HomeScreen(
@@ -172,7 +180,8 @@ fun HomeScreen(
         }
         item(key = "location") {
             LocationCard(s, write, mapInView && !expandedMap && panel == null,
-                onRefresh = { send(Intent.RefreshLocation) }, onExpand = { expandedMap = true })
+                onRefresh = { send(Intent.RefreshLocation) }, onExpand = { expandedMap = true },
+                onMeeting = { send(Intent.MeetingChange(it)) })
         }
         if (member.writable) item(key = "decision") { LocalDecisions.current?.home?.invoke() }
         item {

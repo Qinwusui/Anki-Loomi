@@ -27,6 +27,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.Presence
+import com.anki.loomi.model.MeetingRequest
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -36,6 +37,7 @@ import kotlin.math.roundToInt
 @Composable
 internal fun LocationCard(
     s: State, writable: Boolean, showMap: Boolean, onRefresh: () -> Unit, onExpand: () -> Unit,
+    onMeeting: (MeetingRequest?) -> Unit,
 ): Unit {
     GlassCard("", "home.location") {
         if (!writable) {
@@ -57,6 +59,7 @@ internal fun LocationCard(
             }
         }
         LocationDetails(s)
+        MeetingPanel(s, onMeeting)
     }
 }
 
@@ -172,7 +175,7 @@ internal fun sampleLabel(point: Presence?, stale: Boolean, sharing: Boolean): St
 private fun LocationCardPreview() {
     FluentGlassTheme {
         LocationCard(State(locationShared = true, myPresence = Presence(locationMode = "city",
-            city = "上海", sampledAt = 1_800_000_000L)), true, false, {}, {})
+            city = "上海", sampledAt = 1_800_000_000L)), true, false, {}, {}, {})
     }
 }
 

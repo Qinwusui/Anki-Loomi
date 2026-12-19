@@ -13,6 +13,35 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 会话、账号和配对任一不匹配，都不能显示同意成功或发出旧账号指令。 */
+    @Test fun meetingConsentIsBoundToViewerAndVersion(): Unit = runTest {
+        var user = "other"
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/location/meeting", request.url.encodedPath)
+            if (request.method == HttpMethod.Put) {
+                val body = codec.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+                assertEquals("enable", body.getValue("action").jsonPrimitive.content)
+                assertEquals("v", body.getValue("version").jsonPrimitive.content)
+                assertEquals("u", body.getValue("user_id").jsonPrimitive.content)
+                assertFalse(body.containsKey("place"))
+            }
+            if (user.isBlank()) respond("", HttpStatusCode.NotFound)
+            else respondOk("""{"couple_id":"pair","user_id":"$user","version":"v","trend_mine":true}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            val member = Membership("u", Couple("pair", status = "active"))
+            try { api.meeting("s", member); fail() } catch (_: IllegalArgumentException) { }
+            user = "u"
+            val active = api.meeting("s", member)
+            val command = active.command(MeetingAction.Enable)
+            try { api.meeting("old", member, command); fail() } catch (e: RequestFailure) { assertEquals(401, e.status) }
+            try { api.meeting("s", member.copy(uid = "other"), command); fail() } catch (_: IllegalArgumentException) { }
+            assertTrue(api.meeting("s", member, command).trendMine)
+            user = ""
+            try { api.meeting("s", member); fail() } catch (e: RequestFailure) { assertEquals(404, e.status) }
+        }
+    }
     /** Pair/session and the server clock are mandatory even on reconnect. */
     @Test fun duoFocusReadRequiresCurrentPair(): Unit = runTest {
         var pair = "other"

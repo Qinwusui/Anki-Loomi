@@ -35,6 +35,9 @@ func (d *DB) Expire(ctx context.Context) error {
 		if err := exec(ctx, t, "UPDATE pair_moments SET ticket=NULL WHERE ticket IS NOT NULL AND last_pat<=?", now-patTTL); err != nil {
 			return err
 		}
+		if err := expireTrend(ctx, t, now); err != nil {
+			return err
+		}
 		// Inactive users may never reopen the bot. Expire encrypted drafts and replay records too.
 		if err := exec(ctx, t, "DELETE FROM bot_commands WHERE created<=?", now-taskTTL); err != nil {
 			return err
@@ -150,6 +153,12 @@ func (d *DB) Pair(ctx context.Context, uid, action, arg string) (store.Pair, err
 			e = change(ctx, t, "UPDATE couples SET status='cooling_off',cooling_until=? WHERE id=?", now+86400, p.ID)
 			// Invalidate even a pending first opt-in from either device before cancellation can reactivate the pair.
 			if e == nil {
+				if err := stopTrend(ctx, t, p.ID); err != nil {
+					return err
+				}
+				if err := exec(ctx, t, "UPDATE meetings SET place=NULL,proposer='',confirmed=0 WHERE couple=?", p.ID); err != nil {
+					return err
+				}
 				if err := revokeCycles(ctx, t, p); err != nil {
 					return err
 				}

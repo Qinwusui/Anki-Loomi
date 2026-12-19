@@ -61,6 +61,8 @@ func (a *API) shared(v *gin.RouterGroup) {
 	v.GET("/location/share", route(a.locationShare))
 	v.PUT("/location/share", route(a.locationShare))
 	v.PUT("/location/fix", route(a.locationFix))
+	v.GET("/location/meeting", route(a.meeting))
+	v.PUT("/location/meeting", route(a.meeting))
 	v.GET("/finance/summary", route(a.data))
 	v.GET("/chat/reactions", route(a.data))
 	for _, path := range []string{"chat/messages/:id/recall", "chat/messages/:id/reactions", "chat/read", "focus/start", "focus/stop", "ldr/nudge"} {

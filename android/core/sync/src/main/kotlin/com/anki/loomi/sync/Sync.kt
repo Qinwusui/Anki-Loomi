@@ -172,6 +172,15 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             api.confirmUnpaired(session.sessionId)
         val login = api.sessions.first()
         if (session?.sessionId == login?.sessionId && session?.user?.id == login?.user?.id) {
+            if (current.value.key != next.key || current.value.writable != next.writable || absent || session == null) safely {
+                // 首次订阅时成员尚未加载。只有本次会话核实的身份变化才能清除旧通知。
+                val verified = when {
+                    next.writable -> next.key
+                    next.paired || absent -> ""
+                    else -> null
+                }
+                receiveLock.withLock { markers.retainNotice(timeline(), session?.user?.id, verified) }
+            }
             current.value = next
             saveWidgetMeta(next)
             safely { retryPurges() }
@@ -191,11 +200,6 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     /** 在应用进程作用域中启动。轮询弥补配对状态没有 WS 事件的问题。 */
     suspend fun run(): Unit = coroutineScope {
         launch { readings() }
-        launch {
-            member.map { it.key.takeIf { _ -> it.writable } }.distinctUntilChanged().collect {
-                cancelMarkerNotification(context)
-            }
-        }
         launch { safely { retryPurges() } }
         launch { safely { scheduled.clearStaging() } }
         launch { safely { archive().clearPresence() } }
@@ -211,6 +215,13 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             // 同一会话补选成功后立即启动配对查询；补选前不启动位置、通话或情侣连接。
             api.sessions.map { it?.takeIf { s -> s.user.hasGender }?.sessionId }.distinctUntilChanged().collectLatest { sid ->
                 current.value = Membership()
+                // 退出和换号不依赖服务端在线。暂未核实配对时仅比对登录账号。
+                safely {
+                    receiveLock.withLock {
+                        val uid = api.sessions.first()?.user?.id
+                        markers.retainNotice(timeline(), uid)
+                    }
+                }
                 if (sid == null) return@collectLatest
                 while (isActive) {
                     safely { refresh() }
@@ -405,7 +416,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         val payload = dao.metadata(key, section)
         if (known && payload == null) return
         val media = payload?.let { codec.decodeFromString<Set<String>>(it) }.orEmpty()
-        cancelMarkerNotification(context)
+        markers.recalled(dao, key, id)
         notices.emit(ChatNotice.Recall(identity.pair.id, id, media))
         if (payload != null) finishPurge(dao, key, section, media)
     }

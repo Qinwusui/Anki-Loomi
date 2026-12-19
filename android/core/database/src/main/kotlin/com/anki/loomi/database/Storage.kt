@@ -125,7 +125,7 @@ interface TimelineDao {
     suspend fun clearCursors(uid: String, keep: String): Unit
     @Query("""DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep
         AND (section GLOB 'chat-star/*' OR section GLOB 'chat-recall/*' OR section GLOB 'receipt.*'
-        OR section GLOB 'chat-create/*' OR section GLOB 'chat-purge/*' OR section IN ('chat.media.jobs', 'chat.read.progress', 'chat.markers'))""")
+        OR section GLOB 'chat-create/*' OR section GLOB 'chat-purge/*' OR section IN ('chat.media.jobs', 'chat.read.progress', 'chat.markers', 'chat.marker-notice'))""")
     suspend fun clearChatMetadata(uid: String, keep: String): Unit
 
     /** 已在线确认的归档才允许原文、索引、撤回标记与待发送记录一并销毁。 */
@@ -147,6 +147,18 @@ interface TimelineDao {
 
     @Query("SELECT payload FROM Snapshot WHERE owner=:owner AND section=:section")
     suspend fun metadata(owner: String, section: String): String?
+
+    /** 合并通知只有一条。归属与消息编号只写入加密库，不出现在系统通知数据中。 */
+    @Query("SELECT * FROM Snapshot WHERE section='chat.marker-notice' LIMIT 1")
+    suspend fun markerNotice(): Snapshot?
+
+    /** 切换归属时同时替换记录，避免进程中断留下两套引用。 */
+    @Atomic
+    suspend fun saveMarkerNotice(owner: String, ids: Set<String>): Unit {
+        val before = markerNotice()
+        if (before != null && before.owner != owner) dropIndex(before.owner, before.section)
+        index(Snapshot(owner, "chat.marker-notice", codec.encodeToString(ids)))
+    }
 
     /** 只观察本账号配对的加密引用，原文另行读取。 */
     @Query("SELECT payload FROM Snapshot WHERE owner=:owner AND section='chat.markers'")

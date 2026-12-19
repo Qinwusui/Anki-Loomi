@@ -12,6 +12,7 @@ import android.os.Build
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.await
 import androidx.work.WorkerParameters
 import com.anki.loomi.database.Snapshot
 import com.anki.loomi.database.TimelineDao
@@ -56,13 +57,51 @@ class MarkerService internal constructor(
             }
         }
 
-    /** 改动开关前先按原规则消耗已经到期的提醒，避免恢复权限时补响。 */
+    /** 只消耗旧规则或新规则会静音的到期项。符合条件的本机提醒仍由原来的工作领取。 */
     suspend fun settings(member: Membership, session: String, settings: MarkerSettings): Unit = withContext(io) {
         sync.markerGuard(member, session) { dao ->
-            val book = dao.markerBook(member.key).consume(member.uid, now(), ZoneId.systemDefault(), emptySet()).book
+            val book = dao.markerBook(member.key).silenceDue(member.uid, now(), settings)
             save(dao, member, book.copy(settings = settings))
-            if (!settings.enabled) cancelMarkerNotification(context)
+            if (!settings.enabled) clearNotice(dao, member.key)
         }
+    }
+
+    /** 首次遇到到期项目就固化静音结论，网络恢复或重新授权后不可再响。 */
+    private fun ChatMarkers.silenceDue(uid: String, time: Long, next: MarkerSettings = settings): ChatMarkers {
+        val zone = ZoneId.systemDefault()
+        val allowed = canNotifyMarkers(context)
+        fun muted(at: Long): Boolean = !allowed || !settings.permits(at, time, zone) || !next.permits(at, time, zone)
+        val suppressed = claimable(uid, time).filter { muted(it.at) }.map { it.message }
+        return copy(silent = silent + suppressed, snoozes = snoozes.map {
+            if (!it.done && it.at <= time && muted(it.at)) it.copy(done = true) else it
+        })
+    }
+
+    /** 身份未加载时只核对账号。只有确认的配对变化、退出或换号才清理通知。 */
+    internal suspend fun retainNotice(dao: TimelineDao, uid: String?, key: String? = null): Unit {
+        val record = dao.markerNotice() ?: return
+        if (uid.isNullOrEmpty() || !record.owner.startsWith("$uid/") || (key != null && key != record.owner)) {
+            clearNotice(dao, record.owner)
+            return
+        }
+        // 启动时也处理撤回事务已提交、通知尚未清理就中止的情况。
+        val ids = codec.decodeFromString<Set<String>>(record.payload)
+        val remaining = ids.filter { dao.metadata(record.owner, "chat-recall/$it") == null }.toSet()
+        if (remaining.isEmpty()) clearNotice(dao, record.owner)
+        else if (remaining != ids) dao.saveMarkerNotice(record.owner, remaining)
+    }
+
+    /** 合并通知中仍有未撤回消息时保留匿名提示。 */
+    internal suspend fun recalled(dao: TimelineDao, key: String, id: String): Unit {
+        val data = dao.metadata(key, "chat.marker-notice") ?: return
+        val ids = codec.decodeFromString<Set<String>>(data)
+        if (id !in ids) return
+        if (ids.size == 1) clearNotice(dao, key) else dao.saveMarkerNotice(key, ids - id)
+    }
+
+    private suspend fun clearNotice(dao: TimelineDao, key: String): Unit {
+        context.getSystemService(NotificationManager::class.java).cancel(MARKER_NOTIFICATION)
+        dao.dropIndex(key, "chat.marker-notice")
     }
 
     /** 旧服务和失败响应不会修改当前快照。邀请必须经对方显式接受才调度。 */
@@ -95,12 +134,12 @@ class MarkerService internal constructor(
     }
 
     /** 每个到期秒只排一次。周期巡检或另一任务排队期间不替换正在执行的工作。 */
-    private fun scheduleNext(member: Membership, book: ChatMarkers): Unit {
+    private suspend fun scheduleNext(member: Membership, book: ChatMarkers): Unit {
         val time = now()
         val next = book.next(member.uid, time) ?: return
         val work = OneTimeWorkRequestBuilder<MarkerWorker>()
             .setInitialDelay(next - time, TimeUnit.SECONDS).build()
-        WorkManager.getInstance(context).enqueueUniqueWork("loomi.markers.$next", ExistingWorkPolicy.KEEP, work)
+        WorkManager.getInstance(context).enqueueUniqueWork("loomi.markers.$next", ExistingWorkPolicy.KEEP, work).await()
     }
 
     /** 无网络时仅本人提醒可按本机原件执行。邀请必须再次向服务器原子领取，取消或多设备竞争均不补响。 */
@@ -109,13 +148,25 @@ class MarkerService internal constructor(
         val sid = session.sessionId
         if (!member.writable || member.uid != session.user.id) return@withContext
         val time = now()
-        val before = sync.markerGuard(member, sid) { it.markerBook(member.key) }
+        val before = sync.markerGuard(member, sid) { dao ->
+            val current = dao.markerBook(member.key)
+            val book = current.silenceDue(member.uid, time)
+            if (book != current) dao.index(Snapshot(member.key, "chat.markers", codec.encodeToString(book)))
+            book
+        }
         val due = before.claimable(member.uid, time)
-        if (due.isEmpty() && before.snoozes.none { !it.done && it.at <= time }) return@withContext
+        if (due.isEmpty() && before.snoozes.none { !it.done && it.at <= time }) {
+            // 最近一条已撤回或取消，唤醒仍须为后面的记录续排。
+            scheduleNext(member, before)
+            return@withContext
+        }
         try {
             sync.reconcileRecalls(member, sid)
         } catch (e: IOException) {
             currentCoroutineContext().ensureActive()
+        } catch (e: RequestFailure) {
+            // 只有临时不可用才允许按已保存的本机记录执行。鉴权失败禁止继续。
+            if (e.status !in 500..599 && e.status != 408 && e.status != 429) return@withContext
         }
         requests.withLock {
             val claims = mutableSetOf<String>()
@@ -136,7 +187,7 @@ class MarkerService internal constructor(
                 }
             }
             sync.markerGuard(member, sid) { dao ->
-                val current = dao.markerBook(member.key)
+                val current = dao.markerBook(member.key).silenceDue(member.uid, now())
                 val book = latest?.let { merge(dao, member, current, it) } ?: current
                 val delivery = book.consume(member.uid, now(), ZoneId.systemDefault(), claims)
                 // 先写入领取记录，崩溃或工作重试也不会二次投递。
@@ -145,6 +196,7 @@ class MarkerService internal constructor(
                     val active = api.sessions.first()
                     if (delivery.alerts.isNotEmpty() && active?.sessionId == sid && active.user.id == member.uid &&
                         sync.member.value.key == member.key && sync.member.value.writable) {
+                        dao.saveMarkerNotice(member.key, delivery.alerts)
                         notifyMarkers(context, member.key)
                     }
                 } finally {
@@ -166,20 +218,25 @@ class MarkerWorker(context: Context, params: WorkerParameters) : LoomiWorker(con
 
 private const val MARKER_NOTIFICATION = 9106
 
-/** 用户关闭、撤回或切换账号时清理通知，不触碰普通聊天频道。 */
-internal fun cancelMarkerNotification(context: Context): Unit =
-    context.getSystemService(NotificationManager::class.java).cancel(MARKER_NOTIFICATION)
-
 /** 与普通聊天共用宿主的目标校验，不传正文。 */
 const val MARKER_CHAT_TARGET: String = "com.anki.loomi.CHAT_TARGET"
 
+private const val MARKER_CHANNEL = "chat.markers"
+
+/** 系统总开关、独立频道和运行时权限同时有效才允许提醒。 */
+private fun canNotifyMarkers(context: Context): Boolean {
+    val manager = context.getSystemService(NotificationManager::class.java)
+    return manager.areNotificationsEnabled() &&
+        manager.getNotificationChannel(MARKER_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE &&
+        (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED)
+}
+
 /** 锁屏隐藏，拒绝权限时只保留聊天页记录。 */
 private fun notifyMarkers(context: Context, owner: String): Unit {
+    if (!canNotifyMarkers(context)) return
     val manager = context.getSystemService(NotificationManager::class.java)
-    val channel = "chat.markers"
-    if (!manager.areNotificationsEnabled() || manager.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE ||
-        (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED)) return
+    val channel = MARKER_CHANNEL
     manager.createNotificationChannel(NotificationChannel(channel, "聊天提醒", NotificationManager.IMPORTANCE_DEFAULT))
     val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
         ?.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)

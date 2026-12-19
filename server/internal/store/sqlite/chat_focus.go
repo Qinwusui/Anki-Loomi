@@ -37,9 +37,15 @@ func (d *DB) ChatFocus(ctx context.Context, uid string, q store.FocusRequest) (s
 		if err != nil {
 			return err
 		}
+		// Keep actionable records and the recipient's inbox intact. Bound the sender's
+		// completed history without deleting rows used to reject repeat invitations.
 		view.Invites, err = list(ctx, t, `SELECT i.message,i.at,i.sender,i.state,m.seq FROM chat_invites i JOIN messages m ON i.message=m.id
- WHERE i.couple=? AND m.recalled_at IS NULL AND (i.state IN ('pending','accepted','claimed') OR i.sender=?)
- ORDER BY i.at DESC`, pair.ID, uid)
+ WHERE i.couple=?1 AND m.recalled_at IS NULL AND (
+ i.state='accepted' OR (i.state='pending' AND i.at>?3)
+ OR (i.sender<>?2 AND i.state IN ('pending','claimed'))
+ OR i.rowid IN (SELECT rowid FROM chat_invites WHERE couple=?1 AND sender=?2 AND state<>'accepted'
+   AND (state<>'pending' OR at<=?3) ORDER BY rowid DESC LIMIT 10))
+ ORDER BY i.at DESC`, pair.ID, uid, now)
 		if err != nil {
 			return err
 		}

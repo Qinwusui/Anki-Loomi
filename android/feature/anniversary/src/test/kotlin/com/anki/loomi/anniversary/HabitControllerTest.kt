@@ -8,6 +8,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.awaitCancellation
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.intrinsics.startCoroutineUninterceptedOrReturn
 import kotlinx.coroutines.test.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -254,6 +257,97 @@ class HabitControllerTest {
         controller.dispatch(HabitIntent.Refresh)
         runCurrent()
         assertNull(state.book)
+        controller.stop()
+    }
+
+    /** 回执未到时取消真实挂起的请求。只恢复原会话的待核对提示，不重放购买。 */
+    @Test fun cottageDisconnectAfterCommit(): Unit = cottagePurchase(Reply.Disconnect)
+
+    /** 后台退出前不能把未回执的付款当作已经核对。 */
+    @Test fun cottageStopAfterCommit(): Unit = cottagePurchase(Reply.Stop)
+
+    /** 已收到匹配的回执时，重回前台不能留下待核对。 */
+    @Test fun cottageReceiptClearsSessionMarker(): Unit = cottagePurchase(Reply.Delivered)
+
+    private enum class Reply { Disconnect, Stop, Delivered }
+
+    private fun cottagePurchase(reply: Reply): Unit = runTest {
+        val stop = reply == Reply.Stop
+        val me = Membership("me", Couple("pair", status = "active", partnerId = "other"))
+        val api = mock(Api::class.java)
+        val sync = mock(Sync::class.java)
+        val online = MutableStateFlow(true)
+        val legacy = HabitBook("pair", 5, emptyList(), 0, 0, 0, 0, coupons = CouponWallet("me"))
+        val room = Cottage("2026-12-20", listOf(Decoration("Lantern", 3)))
+        val before = legacy.copy(revision = 4, pool = 3, cottage = room)
+        val paid = legacy.copy(cottage = room.copy(purchases = listOf(DecorationReceipt("op", "me", "Lantern", 3, 1))))
+        val order = CottageOrder(CottageAction.Buy, item = "Lantern", price = 3, pool = 3)
+        val cmd = HabitChange("pair", "op", 4, HabitAction.Cottage, cottage = order)
+        `when`(sync.member).thenReturn(MutableStateFlow(me))
+        `when`(sync.editHabits(eq(me.key) ?: "", anyString() ?: "", edit())).thenReturn(emptyList())
+        `when`(api.events).thenReturn(MutableSharedFlow<Envelope>())
+        `when`(api.cardOnline).thenReturn(online)
+        `when`(api.habits("sid")).thenReturn(before, legacy, paid)
+        `when`(api.habits("next")).thenReturn(paid)
+        var cancelled = false
+        val waitForReply: suspend () -> HabitBook = {
+            try { awaitCancellation() } finally { cancelled = true }
+        }
+        `when`(api.changeHabit(cmd, "sid")).thenAnswer { call ->
+            @Suppress("UNCHECKED_CAST")
+            if (reply == Reply.Delivered) paid
+            else waitForReply.startCoroutineUninterceptedOrReturn(call.rawArguments.last() as Continuation<HabitBook>)
+        }
+        var state = HabitState()
+        var notices = 0
+        val controller = HabitController(api, sync, { state }, { state = state.it() }, { notices++ },
+            { backgroundScope.launch(block = it) })
+        controller.start("sid")
+        runCurrent()
+        controller.dispatch(HabitIntent.Visit("pair", "me", 4, "op", order))
+        runCurrent()
+        if (reply == Reply.Delivered) {
+            assertEquals(1, notices)
+            assertEquals(paid, state.book)
+            controller.start("sid")
+            runCurrent()
+            assertTrue(state.issue.isEmpty())
+            controller.stop()
+            return@runTest
+        }
+        assertTrue(state.busy)
+        if (stop) controller.stop() else online.value = false
+        runCurrent()
+        assertTrue(cancelled)
+        assertNull(state.book)
+        if (stop) controller.start("sid") else online.value = true
+        runCurrent()
+        assertEquals(legacy, state.book)
+        assertEquals(0, notices)
+        assertTrue("missing review after cancellation", state.cottageReview)
+        val confirm = HabitIntent.CottageReviewed("pair", "me", 5)
+        controller.dispatch(confirm)
+        assertTrue(state.cottageReview)
+        controller.dispatch(HabitIntent.Reviewed)
+        assertTrue(state.cottageReview)
+        controller.dispatch(HabitIntent.Refresh)
+        runCurrent()
+        assertEquals(paid, state.book)
+        assertTrue(state.cottageReview)
+        controller.dispatch(HabitIntent.Reviewed)
+        assertTrue(state.cottageReview)
+        verify(api, times(1)).changeHabit(cmd, "sid")
+        controller.dispatch(confirm.copy(viewer = "other"))
+        controller.dispatch(confirm.copy(revision = 4))
+        controller.dispatch(confirm.copy(couple = "stale"))
+        assertTrue(state.cottageReview)
+        if (stop) {
+            controller.dispatch(confirm)
+            assertTrue(state.issue.isEmpty())
+        }
+        controller.start("next")
+        runCurrent()
+        assertTrue(state.issue.isEmpty())
         controller.stop()
     }
 

@@ -677,10 +677,12 @@ class FluentHostTest {
         node("cottage.refresh").performScrollTo().performClick()
         ui.runOnIdle {
             assertEquals(LifeAction.CheckIn(HabitIntent.Refresh), seen)
-            state = state.copy(failure = "")
+            state = state.copy(failure = "", book = old.copy(cottage = null))
         }
+        node("cottage.reviewed").assertDoesNotExist()
+        ui.runOnIdle { state = state.copy(book = old) }
         node("cottage.reviewed").performScrollTo().performClick()
-        ui.runOnIdle { assertEquals(LifeAction.CheckIn(HabitIntent.Reviewed), seen) }
+        ui.runOnIdle { assertEquals(LifeAction.CheckIn(HabitIntent.CottageReviewed("", "mine", 3)), seen) }
     }
 
     /** 从生活页进入小屋，旧服只试养，最新报价绑定确认，失效后不能扣款。 */

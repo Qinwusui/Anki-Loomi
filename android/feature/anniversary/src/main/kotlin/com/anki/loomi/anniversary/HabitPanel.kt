@@ -284,7 +284,7 @@ internal fun HabitPanel(s: HabitState, drafts: HabitDrafts, send: (HabitIntent) 
     if (book == null) Muted("仅本机 · 联网且服务支持后可邀请和查看积分")
     if (s.problem.isNotEmpty()) {
         Muted(s.problem)
-        if (book != null) LifeButton("已核对最新记录", "habit.reviewed", enabled = enabled) {
+        if (!s.cottageReview && s.failure.isEmpty() && book != null) LifeButton("已核对最新记录", "habit.reviewed", enabled = enabled) {
             send(HabitIntent.Reviewed)
         }
     }

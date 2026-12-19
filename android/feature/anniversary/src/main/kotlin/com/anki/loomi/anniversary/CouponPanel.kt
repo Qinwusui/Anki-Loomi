@@ -66,7 +66,7 @@ internal fun CouponPanel(s: HabitState, wallet: CouponWallet?, drafts: CouponDra
     }
     Muted("积分仅用于两人互动，不涉及真实货币。兑换、赠送和兑现记录双方可见。")
     if (s.issue.isNotBlank()) Muted(s.issue)
-    if (s.problem.isNotEmpty() && s.failure.isEmpty() && online) {
+    if (!s.cottageReview && s.problem.isNotEmpty() && s.failure.isEmpty() && online) {
         LifeButton("已核对最新记录", "coupon.reviewed", enabled = !s.busy) { send(HabitIntent.Reviewed) }
     }
     if (!online) {

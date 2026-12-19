@@ -19,8 +19,10 @@ internal fun CottagePanel(state: HabitState, viewer: String?, drafts: HabitDraft
     val room = if (viewer != null) book?.cottage else null
     val enabled = state.ready && !state.busy && state.issue.isEmpty()
     if (state.issue.isNotBlank()) Muted(state.issue)
-    if (state.problem.isNotBlank() && state.failure.isEmpty() && book != null && viewer != null) {
-        LifeButton("已核对最新记录", "cottage.reviewed", enabled = !state.busy) { send(HabitIntent.Reviewed) }
+    if (state.cottageReview && state.failure.isEmpty() && room != null && book != null && viewer != null) {
+        LifeButton("已核对最新记录", "cottage.reviewed", enabled = !state.busy) {
+            send(HabitIntent.CottageReviewed(book.couple, viewer, book.revision))
+        }
     }
     if (state.issue.isNotBlank() || room == null) {
         LifeButton("刷新小屋和积分", "cottage.refresh", enabled = !state.busy) { send(HabitIntent.Refresh) }

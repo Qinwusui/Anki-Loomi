@@ -6,6 +6,17 @@ import org.junit.Test
 
 /** 从服务响应到位置卡的授权、精度、撤回与过期边界。 */
 class MeetingTest {
+    @Test fun onlyAutofilledPointAndMapDependOnAnAvailableSource() {
+        val empty = state.copy(myPresence = null).meetingMapScope()
+        val fresh = state.meetingMapScope()
+        assertEquals(empty.manual, fresh.manual)
+        assertNotEquals(empty, fresh)
+        assertNotEquals(fresh, state.copy(myPresence = mine.copy(latitude = null)).meetingMapScope())
+        assertNotEquals(fresh, state.copy(myStale = true).meetingMapScope())
+        assertNotEquals(fresh.manual, state.copy(memberKey = "b/ab").meetingMapScope().manual)
+        assertNotEquals(fresh.manual, state.copy(finePermission = false).meetingMapScope().manual)
+        assertNotEquals(fresh.manual, state.copy(revision = 2).meetingMapScope().manual)
+    }
     @Test fun meetingCameraAndDraftShareOnlyTheCurrentFixAuthorization() {
         val identity = state.meetingMapScope()
         assertEquals(identity, state.copy(meetingBusy = true).meetingMapScope())

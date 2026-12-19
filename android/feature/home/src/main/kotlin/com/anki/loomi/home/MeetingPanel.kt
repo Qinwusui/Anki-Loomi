@@ -87,9 +87,13 @@ private fun PlaceDetails(shared: MeetingState, busy: Boolean, send: (MeetingRequ
 @Composable
 private fun PlaceEditor(s: State, send: (MeetingRequest?) -> Unit): Unit {
     var editing by remember(s.memberKey) { mutableStateOf(false) }
-    // 前台位置填入后不跨授权保留，普通网络失败仍保留本次草稿。
-    val mapScope = s.meetingMapScope()
-    var draft by remember(mapScope) { mutableStateOf(PlaceDraft()) }
+    val scope = s.meetingMapScope()
+    val manualScope = remember(scope) { scope.manual }
+    // 用户主动填入前台位置后，后续选点也可能来自同一街区，整份编辑随来源失效。
+    val typed = remember(manualScope) { mutableStateOf(PlaceDraft()) }
+    val filled = remember(scope) { mutableStateOf(PlaceDraft()) }
+    var fromFix by remember(scope) { mutableStateOf(false) }
+    var draft by (if (fromFix) filled else typed)
     var manual by remember(s.memberKey) { mutableStateOf(false) }
     val value = remember(draft) { draft.value() }
     val current = s.meeting
@@ -103,12 +107,16 @@ private fun PlaceEditor(s: State, send: (MeetingRequest?) -> Unit): Unit {
     val point = remember(s) { s.freshMeetingPoint(now()) }
     if (point != null) {
         Action("填入我的前台位置", "meeting.fill") {
-            s.freshMeetingPoint(now())?.let { draft = draft.copy(latitude = it.latitude.toString(), longitude = it.longitude.toString()) }
+            s.freshMeetingPoint(now())?.let {
+                filled.value = draft.copy(latitude = it.latitude.toString(), longitude = it.longitude.toString())
+                typed.value = PlaceDraft()
+                fromFix = true
+            }
         }
     }
     Muted("缩放并点按底图选点，可再点一次更换。")
     // 只清空草稿无法重置原生地图镜头，授权失效必须销毁整个地图子树。
-    key(mapScope) {
+    key(if (fromFix) scope else manualScope) {
         MeetingMap(draft.latitude.toDoubleOrNull(), draft.longitude.toDoubleOrNull(),
             draft.radius.toIntOrNull()?.coerceIn(50, 1000) ?: 100) { lat, lon ->
             draft = draft.copy(latitude = lat.toString(), longitude = lon.toString())
@@ -132,6 +140,7 @@ private fun PlaceEditor(s: State, send: (MeetingRequest?) -> Unit): Unit {
         if (value != null && current?.mine == true && current.place == value) {
             editing = false
             draft = PlaceDraft()
+            fromFix = false
         }
     }
 }

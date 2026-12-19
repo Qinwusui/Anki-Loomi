@@ -86,7 +86,16 @@ internal fun State.acceptMeeting(result: MeetingState, superseded: Boolean, at: 
 /** 编辑地图的授权边界；仅更新坐标时保留镜头，授权撤回或切换身份时销毁原实例。 */
 internal data class MeetingMapScope(
     val member: String, val mode: SharingMode, val revision: Long, val fine: Boolean, val sourceRevision: Long?,
-)
+) {
+    /** 收到首个前台样本时，手填内容和手动地图镜头都不依赖该样本。 */
+    val manual: MeetingMapScope get() = if (sourceRevision == null) this else copy(sourceRevision = null)
+}
 
-internal fun State.meetingMapScope(): MeetingMapScope =
-    MeetingMapScope(memberKey, sharing, revision, finePermission, myPresence?.locationRevision)
+/** 来源被撤回、过期或清除时，丢弃基于该位置的编辑和镜头。 */
+internal fun State.meetingMapScope(): MeetingMapScope {
+    val source = myPresence?.takeIf {
+        locationShared && !myStale && it.locationMode == "precise" && it.latitude != null && it.longitude != null &&
+            it.userId + "/" + it.coupleId == memberKey && it.locationRevision == revision
+    }
+    return MeetingMapScope(memberKey, sharing, revision, finePermission, source?.locationRevision)
+}

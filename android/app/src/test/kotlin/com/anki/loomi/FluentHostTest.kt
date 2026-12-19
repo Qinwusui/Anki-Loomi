@@ -89,6 +89,38 @@ import org.mockito.Mockito
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class, qualifiers = "w390dp-h844dp")
 class FluentHostTest {
+    /** 手填地点期间到达的第一个定位不能清空输入，采用该点后撤回来源须丢弃坐标。 */
+    @Test fun meetingManualDraftSurvivesFirstFixAndDropsLostSource() {
+        val fix = Presence(userId = "mine", coupleId = "ab", locationMode = "precise", locationRevision = 5,
+            sampledAt = now(), latitude = 30.0, longitude = 110.0, locationAccuracy = 10.0)
+        var point by mutableStateOf<Presence?>(null)
+        paired {
+            CompositionLocalProvider(LocalInspectionMode provides true) {
+                HomeScreen(Home(meeting = MeetingState("ab", "mine", "v"), memberKey = "mine/ab",
+                    locationShared = true, finePermission = true, sharing = SharingMode.Precise,
+                    revision = 5, myPresence = point), onOpenChat = {}) {}
+            }
+        }
+        node("meeting.open").performScrollTo().performClick()
+        node("meeting.edit").performScrollTo().performClick()
+        node("meeting.name").performScrollTo().performTextInput("车站")
+        node("meeting.manual").performScrollTo().performClick()
+        node("meeting.latitude").performScrollTo().performTextInput("31")
+        node("meeting.longitude").performScrollTo().performTextInput("121")
+        node("meeting.propose").assertIsEnabled()
+        ui.runOnIdle { point = fix }
+        node("meeting.name").assertTextContains("车站")
+        node("meeting.latitude").assertTextContains("31")
+        node("meeting.longitude").assertTextContains("121")
+        node("meeting.propose").assertIsEnabled()
+        node("meeting.fill").performScrollTo().performClick()
+        node("meeting.latitude").assertTextContains("30.0")
+        ui.runOnIdle { point = null }
+        node("meeting.propose").assertIsNotEnabled()
+        ui.runOnIdle { point = fix }
+        node("meeting.propose").assertIsNotEnabled()
+    }
+
     /** 主动关闭、降级、手动重试均须确认清除，取消不触发授权或请求。 */
     @Test fun trendSharingChangesRequireConfirmation() {
         val sent = mutableListOf<SharingMode>()

@@ -92,9 +92,29 @@ class PrivateCommandTest {
         }
     }
 
+    /** 商品的首字与买方称谓重叠时，工资卡消费仍应保留购买动作和原备注。 */
+    @Test fun salaryCardPurchasesKeepBuyVerb(): Unit {
+        for (note in listOf("工资卡买手机", "工资卡买家具", "工资卡买主机", "工资卡买方糖")) {
+            val plan = parse("/记账 ${note}50元")
+            assertTrue(note, plan is CommandPlan.Stage)
+            val entry = (plan as CommandPlan.Stage).draft.entries.single()
+            assertEquals(note, "expense", entry.type)
+            assertEquals(note, entry.note)
+        }
+    }
+
+    /** 同一笔收款后又买东西必须追问，不能因出现买方称谓而遗漏后面的支出。 */
+    @Test fun purchasesAfterReceiptsStopTheWholeBatch(): Unit {
+        assertTrue(parse("/记账 收到工资后买家具50元") is CommandPlan.Ask)
+        for (line in listOf("工资到账后买手机", "收到买家付款后买手机壳", "收到买手货款后买家电")) {
+            assertTrue(line, parse("/记账 早餐10元，${line}50元") is CommandPlan.Ask)
+        }
+    }
+
     @Test fun buyerNounsAreNotPurchases(): Unit {
         for (line in listOf("收到买家货款 50元", "收款 买方尾款 50元", "收到买主定金 50元",
-            "买受人货款到账 50元", "收到买家付款 50元", "收到买方支付的定金 50元")) {
+            "买受人货款到账 50元", "收到买家付款 50元", "收到买方支付的定金 50元",
+            "收到买手的货款 50元", "买家货款到账 50元")) {
             val entry = (parse("/记账 $line") as CommandPlan.Stage).draft.entries.single()
             assertEquals(line, "income", entry.type)
             assertEquals(line, 5000L, entry.amountCents)

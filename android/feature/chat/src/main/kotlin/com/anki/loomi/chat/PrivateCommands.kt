@@ -38,9 +38,9 @@ private val ledgerQuery = Regex(
         "账单统计|账本统计|账单|账本|账目|收支|总收入|总支出|开销|支出明细|消费记录"
 )
 private val incoming = Regex("收入|收款|收到|到账")
-// “买家”是交易对方，“收到买家付款”也是收款。其余动作仍需逐一检查。
-private const val buyerNoun = "买(?:家|方|主|手|受人)"
-private val buyerPhrase = Regex("""收到\s*$buyerNoun\s*的?\s*(?:付款|支付)|$buyerNoun""")
+// 仅在明确的款项或收款短语中忽略买方称谓，避免吞掉“买手机”“买家具”的购买动作。
+private const val buyerNoun = """买(?:家|方|主|手|受人)\s*(?:的\s*)?"""
+private val buyerPhrase = Regex("""收到\s*$buyerNoun(?:付款|支付)|$buyerNoun(?:货款|尾款|定金|订金|款项)""")
 private val outgoing = Regex("支出|付款|支付|付了|花了|消费了?|买")
 private val rangeSeparator = Regex("""\s*[-至到~～]\s*""")
 private val money = Regex("""(.*?)(?:付了|花了|消费了)?\s*[¥￥]?\s*([0-9]{1,9}(?:\.[0-9]{1,2})?)\s*(?:元|块)?""")

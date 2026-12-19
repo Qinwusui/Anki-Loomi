@@ -52,12 +52,15 @@ internal fun DeskRoute(sync: Sync, api: Api, member: Membership, session: String
     val controller = remember { DeskController(scope, sync, api, member, session, mode) { pinDesk(context) } }
     val view by controller.state.collectAsStateWithLifecycle()
     LaunchedEffect(controller) { controller.observe() }
-    DeskSheet(view, member.uid, close, controller::accept)
+    var board by remember { mutableStateOf(false) }
+    if (board) BoardRoute(sync, member, session) { board = false }
+    else DeskSheet(view, member.uid, close, { board = true }, controller::accept)
 }
 
 /** 传情和桌面设置共用一个轻量弹层，历史最多显示一页。 */
 @Composable
-internal fun DeskSheet(view: DeskView, uid: String, close: () -> Unit, send: (DeskAction) -> Unit): Unit {
+internal fun DeskSheet(view: DeskView, uid: String, close: () -> Unit, openBoard: (() -> Unit)? = null,
+    send: (DeskAction) -> Unit): Unit {
     var expanded by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<String?>(null) }
     val enabled = view.ready && !view.busy
@@ -72,6 +75,7 @@ internal fun DeskSheet(view: DeskView, uid: String, close: () -> Unit, send: (De
                             Modifier.testTag("desk.mode.${mode.name}"), enabled = enabled) { send(DeskAction.Mode(mode)) }
                     }
                 }
+                if (openBoard != null) Action("双人白板", "desk.board", enabled, openBoard)
                 when (view.mode) {
                     DeskMode.Text -> FluentInput("给对方的便签 · 最多 240 字", view.draft.text,
                         Modifier.testTag("desk.text"), lines = 3) {

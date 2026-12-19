@@ -13,6 +13,29 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 阻断换号、乱序缺页、旧服和冷静期的伪回执。 */
+    @Test fun boardRejectsStaleLoginOrGap(): Unit = runTest {
+        var response = """{"couple":"pair","rows":[],"more":false}"""
+        var status = HttpStatusCode.OK
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/ldr/board", request.url.encodedPath)
+            respond(response, status)
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            val q = BoardRequest("pair", 3)
+            try { api.board("old", q); fail() } catch (e: RequestFailure) { assertEquals(401, e.status) }
+            assertTrue(api.board("s", q).rows.isEmpty())
+            response = """{"couple":"pair","rows":[{"seq":5,"actor":"me","op":{"kind":"create","id":"x","board":"x","name":"花"}}],"more":false}"""
+            try { api.board("s", q); fail() } catch (_: IllegalArgumentException) { }
+            response = """{"error":"cooling_off"}"""
+            status = HttpStatusCode.Conflict
+            try { api.board("s", q); fail() } catch (e: RequestFailure) { assertEquals(403, e.status) }
+            status = HttpStatusCode.NotFound
+            try { api.board("s", q); fail() } catch (e: RequestFailure) { assertEquals(404, e.status) }
+        }
+    }
+
     /** 会话、账号和配对任一不匹配，都不能显示同意成功或发出旧账号指令。 */
     @Test fun meetingConsentIsBoundToViewerAndVersion(): Unit = runTest {
         var user = "other"

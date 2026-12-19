@@ -121,6 +121,26 @@ class FluentHostTest {
         node("meeting.propose").assertIsNotEnabled()
     }
 
+    /** 归档不可撤销，进入确认状态后才显示未补传笔画清理及导出提示。 */
+    @Test fun unbindExplainsBoardDraftLossAndCanBeCancelled() {
+        var confirm by mutableStateOf(false)
+        paired {
+            SettingsScreen(Settings(confirm = confirm), {}) {
+                if (it == SettingsIntent.Unbind) confirm = true
+                if (it == SettingsIntent.Dismiss) confirm = false
+            }
+        }
+        node("settings.list").performScrollToNode(hasTestTag("unbind"))
+        node("unbind.board").assertDoesNotExist()
+        node("unbind").performScrollTo().performClick()
+        node("unbind.board").performScrollTo().assertIsDisplayed()
+        // 提示展开后按钮行落到首屏以下，须滚动外层列表而非按钮行的横向容器。
+        node("settings.list").performTouchInput { swipeUp() }
+        node("dismiss").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertFalse(confirm) }
+        node("unbind.board").assertDoesNotExist()
+    }
+
     /** 主动关闭、降级、手动重试均须确认清除，取消不触发授权或请求。 */
     @Test fun trendSharingChangesRequireConfirmation() {
         val sent = mutableListOf<SharingMode>()

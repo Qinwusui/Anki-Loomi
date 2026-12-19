@@ -122,7 +122,7 @@ internal class AndroidTransferStore(
     override suspend fun read(owner: String): TransferLedger {
         val dao = sync.archive()
         val ledger = decodeLedger(dao.read(owner, MEDIA_JOBS))
-        val active = ledger.jobs.filter { it.owner == owner && it.generatedGif && it.id !in ledger.pendingCancels }
+        val active = ledger.jobs.filter { it.owner == owner && it.generatedImage && it.id !in ledger.pendingCancels }
             .mapTo(mutableSetOf()) { it.id }
         for (id in dao.gifIds(owner)) if (id !in active) dao.deleteGif(owner, id)
         // 旧开发格式的独占目录不作为恢复来源。新队列目录只存无内容的许可标记。
@@ -155,8 +155,8 @@ internal class AndroidTransferStore(
     override suspend fun prepare(job: MediaTransfer, index: Int): PreparedMedia {
         val pick = job.parts[index].pick
         // 成品和预览已经与任务一并写入 SQLCipher，描述中只保留逻辑键。
-        if (job.generatedGif) {
-            require(index == 0 && pick.kind == "image" && pick.mime == "image/gif")
+        if (job.generatedImage) {
+            require(index == 0 && pick.kind == "image" && pick.mime in setOf("image/gif", "image/png"))
             return PreparedMedia(pick.uri, name = pick.name, mime = pick.mime, kind = pick.kind, sizeBytes = pick.sizeBytes)
         }
         val uri = Uri.parse(pick.uri)
@@ -198,7 +198,7 @@ internal class AndroidTransferStore(
         check(sent.clientMsgId == job.id && sent.coupleId == sender.pair.id && sent.senderId == sender.uid)
         checkIdentity(identity)
         // 制作成品没有文件路径，已送达消息继续走正常的缩略图和手动原件读取。
-        if (!job.generatedGif) for (part in job.parts) {
+        if (!job.generatedImage) for (part in job.parts) {
             val media = part.uploaded ?: continue
             val ready = part.prepared ?: continue
             if (media.thumbId.isNotBlank()) safely { cache(sender.key, ready.thumbPath, media.thumbId) }

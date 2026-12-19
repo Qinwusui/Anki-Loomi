@@ -54,6 +54,17 @@ class MediaTransfers internal constructor(
         return id
     }
 
+    /** 复用受保护的成品存储键和上传队列。只有 PNG 和缩略图离开白板。 */
+    suspend fun enqueueBoard(member: Membership, session: String, bytes: ByteArray): String {
+        require(isBoardPng(bytes))
+        val now = System.currentTimeMillis()
+        val id = messageKey(now)
+        val pick = MediaPick("gif:$id", "白板.png", "image/png", "image", bytes.size.toLong(), original = true)
+        val job = MediaTransfer(member.key, Outgoing(id, "image"), listOf(MediaPart(pick)), now)
+        handOff(member, listOf(job), session, bytes)
+        return id
+    }
+
     /** 消费者换代后即使账号和配对相同，也不接受上次会话的确认。 */
     private suspend fun handOff(member: Membership, jobs: List<MediaTransfer>, session: String?, gif: ByteArray?): Unit {
         validate(member, jobs)
@@ -300,7 +311,7 @@ class MediaTransfers internal constructor(
             presented.update { it - job.id }
             snapshot.value = items.filterNot { it.id == job.id }
             if (cancelled) pendingCancels.add(job.id)
-            val remove = if (job.generatedGif) GifChange.Remove(job.id) else null
+            val remove = if (job.generatedImage) GifChange.Remove(job.id) else null
             if (!persist(emptyList(), gif = remove)) {
                 pendingCancels.remove(job.id)
                 snapshot.value = (items + job.copy(phase = TransferPhase.Failed, error = "本机存储不可用")).sortedBy { it.queuedAt }
@@ -370,8 +381,8 @@ class MediaTransfers internal constructor(
                 val part = job.parts[index]
                 val ready = requireNotNull(part.prepared)
                 // 旧开发快照若保留了明文路径，只允许取消，不得通过普通文件接口上传。
-                if (job.generatedGif && ready.path != "gif:${job.id}") {
-                    throw MediaPreparationException("此 GIF 需要取消后重新制作")
+                if (job.generatedImage && ready.path != "gif:${job.id}") {
+                    throw MediaPreparationException("此图片需要取消后重新制作")
                 }
                 val selected = local.map { job.parts[it] }
                 val total = selected.sumOf { it.prepared?.sizeBytes ?: it.uploaded!!.sizeBytes }.coerceAtLeast(1)

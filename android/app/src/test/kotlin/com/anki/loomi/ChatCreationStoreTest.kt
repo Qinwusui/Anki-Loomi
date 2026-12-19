@@ -83,6 +83,22 @@ class ChatCreationStoreTest {
         catch (_: IllegalArgumentException) {}
     }
 
+    /** 大于一个 CursorWindow 的历史按行恢复，退出、换号、解绑不会回写旧分区。 */
+    @Test fun boardPersistenceAndArchiveIsolation(): Unit = database {
+        val create = BoardOp(BoardKind.Create, "id", "id", name = "小屋")
+        val ops = (1..150).map { BoardRow(it + 1L, "me", BoardOp(BoardKind.Draw, "draw$it", "id",
+            width = 4, points = List(2048) { 1002000 })) }
+        val book = BoardBook(listOf(BoardRow(1, "me", create)) + ops)
+            .enqueue(BoardOp(BoardKind.Undo, "undo", "id", target = "draw150"), "me")
+        dao.saveBoard(member.key, BoardBook(), book)
+        assertEquals(book, dao.loadBoard(member.key))
+        assertTrue(dao.loadBoard("other/pair").rows.isEmpty())
+        dao.clearOldLife("me", member.key)
+        assertEquals(149, dao.loadBoard(member.key).view("id").ink.size)
+        dao.clearOldLife("me", "me/new")
+        assertEquals(BoardBook(), dao.loadBoard(member.key))
+    }
+
     @Test fun createsOncePerKindAndUnlinksWithoutDeleting(): Unit = database {
         assertTrue(edit().links.isEmpty())
         assertNull(dao.read(member.key, "todos"))

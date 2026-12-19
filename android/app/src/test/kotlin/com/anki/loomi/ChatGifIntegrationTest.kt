@@ -1,6 +1,7 @@
 package com.anki.loomi
 
 import android.app.Application
+import android.graphics.BitmapFactory
 import com.anki.loomi.finance.ChatBillAdapter
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
@@ -132,6 +133,61 @@ class ChatGifIntegrationTest {
         } finally {
             store.clear()
             worker.cancel()
+            db.close()
+        }
+    }
+
+    /** 白板成品经真实 Room 队列保存、解码预览、网络失败及取消，不涉及原始笔画。 */
+    @Test fun boardPngSurvivesQueueAndProducesReadablePreview(): Unit = runTest(main) {
+        val app: Application = RuntimeEnvironment.getApplication()
+        val db = testDatabase(app)
+        val storage = mock(Storage::class.java)
+        `when`(storage.open()).thenReturn(db)
+        val member = Membership("me", Couple("pair", status = "active", partnerId = "other"))
+        val sessions = MutableStateFlow<Session?>(Session(User("me", gender = "female"), "one", "", "", 0))
+        val png = boardPng(listOf(BoardRow(1, "me", BoardOp(BoardKind.Draw, "line", "id",
+            width = 20, points = listOf(0, 1002000)))))
+        var uploaded = false
+        val api = mock(Api::class.java) { call ->
+            when (call.method.name) {
+                "getSessions" -> sessions
+                "couple" -> member.pair
+                "uploadGif" -> {
+                    assertArrayEquals(png, call.arguments[4] as ByteArray)
+                    assertEquals("image/png", (call.arguments[0] as PreparedMedia).mime)
+                    uploaded = true
+                    throw IOException()
+                }
+                else -> Answers.RETURNS_DEFAULTS.answer(call)
+            }
+        }
+        val sync = Sync(api, storage, app, main)
+        sync.refresh()
+        val queue = MediaTransfers(app, sync, api, main, backgroundScope)
+        queue.chatActive(true)
+        backgroundScope.launch { queue.tasks.collect() }
+        val worker = backgroundScope.launch { queue.run() }
+        try {
+            runCurrent()
+            val id = queue.enqueueBoard(member, "one", png)
+            runCurrent()
+            val job = queue.tasks.value.single()
+            val thumb = requireNotNull(sync.pendingGifThumb(job))
+            val image = requireNotNull(BitmapFactory.decodeByteArray(thumb, 0, thumb.size))
+            try {
+                assertEquals(320, image.width)
+                assertNotEquals(-1, image.getPixel(160,160))
+            } finally { image.recycle() }
+            queue.previewPresented(id)
+            runCurrent()
+            assertTrue(uploaded)
+            assertEquals(TransferPhase.Failed, queue.tasks.value.single().phase)
+            queue.cancel(id)
+            runCurrent()
+            assertNull(db.archive().read(member.key, "chat-gif/$id/0"))
+            assertNull(db.archive().read(member.key, "chat-gif/$id/thumbnail"))
+        } finally {
+            worker.cancelAndJoin()
             db.close()
         }
     }

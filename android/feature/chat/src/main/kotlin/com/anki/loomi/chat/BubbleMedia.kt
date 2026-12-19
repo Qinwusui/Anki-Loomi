@@ -160,8 +160,11 @@ private fun PendingGif(job: MediaTransfer, ink: Color, modifier: Modifier): Unit
     }
     val image = thumb
     Box(modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-        if (image == null) Text("GIF", color = ink)
-        else LoomiImage(image, "待发 GIF 预览", Modifier.fillMaxSize(), ContentScale.Crop)
+        // 两种生成图片共用加密预览，白板保留整张画面的构图。
+        val board = job.parts.single().pick.mime == "image/png"
+        if (image == null) Text(if (board) "白板" else "GIF", color = ink)
+        else LoomiImage(image, if (board) "待发白板预览" else "待发 GIF 预览", Modifier.fillMaxSize(),
+            if (board) ContentScale.Fit else ContentScale.Crop)
     }
 }
 

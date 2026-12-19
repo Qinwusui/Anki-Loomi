@@ -92,6 +92,7 @@ type Group struct {
 	Duo         DuoFocus
 	Moments     Moments
 	Desk        Desk
+	Boards      Boards
 	Scheduled   Scheduled
 	Calendar    Calendar
 	Todos       Todos

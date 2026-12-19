@@ -14,6 +14,7 @@ func (a *API) shared(v *gin.RouterGroup) {
 	v.POST("/focus/duo", route(a.duoFocus))
 	v.POST("/ldr/moment", route(a.moment))
 	v.POST("/ldr/notes", route(a.desk))
+	v.POST("/ldr/board", route(a.board))
 	v.PUT("/couple/meta", route(a.coupleMeta))
 	v.PUT("/plaza/space", route(a.plazaSpace))
 	for _, path := range []string{"invite", "join", "unbind", "unbind/cancel"} {

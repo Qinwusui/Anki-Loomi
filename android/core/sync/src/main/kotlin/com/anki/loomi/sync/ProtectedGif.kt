@@ -15,8 +15,8 @@ private const val GIF_CHUNK = 192 * 1024
 private const val GIF_LIMIT = 5_000_000
 private const val THUMB_LIMIT = 524_288
 
-/** 只根据任务自有标识识别制作成品，不因普通图片的 MIME 相同而改变附件流程。 */
-internal val MediaTransfer.generatedGif: Boolean
+/** 沿用既有 gif: 存储键识别加密成品（动图和白板），不因普通图片的 MIME 相同而改变附件流程。 */
+internal val MediaTransfer.generatedImage: Boolean
     get() = parts.singleOrNull()?.pick?.uri == "gif:$id"
 
 /** 和加密任务索引同一事务提交。字节不进入任务序列化结果、日志或磁盘暂存目录。 */
@@ -27,13 +27,21 @@ internal sealed interface GifChange {
     class Remove(override val id: String) : GifChange
 }
 
-/** 已经是最长边 320 的 GIF，沿用聊天 JPEG 质量和上限，仅在内存中生成第一帧缩略图。 */
+/** 白板 PNG 限制在聊天原图上限内，持久化前另行实际解码。 */
+internal fun isBoardPng(bytes: ByteArray): Boolean = bytes.size in 33..GIF_LIMIT &&
+    bytes.copyOfRange(0, 8).contentEquals(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10))
+
+/** 只在内存中生成聊天 JPEG 缩略图，白板先按四分之一采样。 */
 internal fun gifThumbnail(bytes: ByteArray): ByteArray {
-    require(bytes.size in 14..GIF_LIMIT && bytes.decodeToString(0, 6) == "GIF89a" && bytes.last() == 59.toByte())
+    val board = isBoardPng(bytes)
+    require(board || bytes.size in 14..GIF_LIMIT && bytes.decodeToString(0, 6) == "GIF89a" && bytes.last() == 59.toByte())
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    require(bounds.outWidth in 1..320 && bounds.outHeight in 1..320)
-    val frame = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
+    if (board) require(bounds.outWidth == 1280 && bounds.outHeight == 1280 && bounds.outMimeType == "image/png")
+    else require(bounds.outWidth in 1..320 && bounds.outHeight in 1..320)
+    val frame = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
+        inSampleSize = if (board) 4 else 1
+    }))
     try {
         val thumb = ByteArrayOutputStream().use {
             require(frame.compress(Bitmap.CompressFormat.JPEG, 80, it) && it.size() in 1..THUMB_LIMIT)
@@ -89,7 +97,7 @@ internal suspend fun ArchiveDao.gifThumb(owner: String, id: String): ByteArray {
 
 /** 气泡使用当前配对已登记的独立任务，校验通过才发布结果。 */
 suspend fun Sync.pendingGifThumb(job: MediaTransfer): ByteArray? {
-    if (!job.generatedGif || member.value.key != job.owner || !member.value.writable) return null
+    if (!job.generatedImage || member.value.key != job.owner || !member.value.writable) return null
     val bytes = previewOrNull { archive().gifThumb(job.owner, job.id) } ?: return null
     return bytes.takeIf { member.value.key == job.owner && member.value.writable }
 }

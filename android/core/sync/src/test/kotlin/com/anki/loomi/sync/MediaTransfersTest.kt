@@ -13,6 +13,27 @@ import java.io.IOException
 /** 使用虚拟时间控制准备和上传的交界点，测试不接触设备、文件或真实账号。 */
 @OptIn(ExperimentalCoroutinesApi::class)
 class MediaTransfersTest {
+    /** 白板仅交接最终 PNG，无原笔画、文本和磁盘路径。 */
+    @Test fun boardPngHandoff(): Unit = runTest {
+        val store = Store()
+        val (queue) = boot(store)
+        queue.chatActive(true)
+        runCurrent()
+        val bytes = java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        try { queue.enqueueBoard(sender, "old", bytes); fail() } catch (_: RequestFailure) { }
+        assertTrue(store.staged.isEmpty())
+        val id = queue.enqueueBoard(sender, "session", bytes)
+        runCurrent()
+        val job = store.read(sender.key).jobs.single()
+        assertEquals("image/png", job.parts.single().pick.mime)
+        assertTrue(job.generatedImage)
+        assertEquals("", job.message.contentMd)
+        assertArrayEquals(bytes, store.staged[id])
+        queue.cancel(id)
+        runCurrent()
+        assertTrue(store.staged.isEmpty())
+    }
+
     private val sender = Membership("me", Couple(id = "pair", status = "active"))
 
     /** 按新客户端的选择顺序构造气泡，模拟真实 UUID 幂等标识。 */
@@ -78,7 +99,7 @@ class MediaTransfersTest {
             prepared.add(job.id)
             if (job.id == failPrepare) throw MediaPreparationException("附件过大")
             val pick = job.parts[index].pick
-            if (job.generatedGif) return PreparedMedia(pick.uri, "", pick.name, pick.mime, pick.kind, pick.sizeBytes)
+            if (job.generatedImage) return PreparedMedia(pick.uri, "", pick.name, pick.mime, pick.kind, pick.sizeBytes)
             return PreparedMedia("source-$index", "thumb-$index", pick.name, pick.mime, pick.kind, 100)
         }
 

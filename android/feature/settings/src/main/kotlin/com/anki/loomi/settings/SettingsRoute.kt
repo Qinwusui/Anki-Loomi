@@ -192,7 +192,11 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
         item {
             GlassCard("配对与冷静期", "couple") {
                 if (member.writable) {
-                    if (s.confirm) Muted("确认解除会立即清除双方历史距离和见面地点。解除生效后，本机将清除这段配对的账单导入批次和未完成记录。")
+                    if (s.confirm) {
+                        Muted("确认解除会立即清除双方历史距离和见面地点。解除生效后，本机将清除这段配对的账单导入批次和未完成记录。")
+                        Muted("冷静期内无法打开双人白板。期满会清除画板、历史和未同步笔画，请先导出需要保留的画面。",
+                            Modifier.testTag("unbind.board"))
+                    }
                     Text("解除后进入 24 小时只读冷静期。期满将归档，无法继续访问。")
                     Actions {
                         FluentButton(if (s.confirm) "确认解除" else "解除配对", ButtonStyle.Danger, Modifier.testTag("unbind")) { send(Intent.Unbind) }

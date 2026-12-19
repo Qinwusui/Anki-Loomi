@@ -291,6 +291,16 @@ interface ArchiveDao {
     @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section=:section")
     suspend fun read(key: String, section: String): String?
 
+    /** SQLCipher 按笔保存，按配对分区。单行始终小于 CursorWindow。 */
+    @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section GLOB 'board/row/*' ORDER BY section")
+    suspend fun boardRows(key: String): List<String>
+
+    @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section GLOB 'board/draft/*' ORDER BY section")
+    suspend fun boardDrafts(key: String): List<String>
+
+    @Query("DELETE FROM Snapshot WHERE owner=:key AND section GLOB 'board/draft/*'")
+    suspend fun clearBoardDrafts(key: String): Unit
+
     /** 只取分块的任务键，队列恢复时不把媒体内容装入内存。 */
     @Query("""SELECT DISTINCT substr(section,10,instr(substr(section,10),'/')-1) FROM Snapshot
         WHERE owner=:key AND section GLOB 'chat-gif/*/*'""")
@@ -381,7 +391,7 @@ interface ArchiveDao {
     suspend fun deleteFavoritePhoto(key: String, id: String): Unit
 
     /** 删除当前用户已解除配对的生活档案及分行保存的收藏图片。 */
-    @Query("DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep AND (section GLOB 'scheduled/*' OR section GLOB 'scheduled-part/*' OR section GLOB 'favorite-photo/*' OR section IN ('desk','favorites','life-home','anniversaries','calendar','device-calendar','todos','chores','habits','travel'))")
+    @Query("DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep AND (section GLOB 'board/*' OR section GLOB 'scheduled/*' OR section GLOB 'scheduled-part/*' OR section GLOB 'favorite-photo/*' OR section IN ('desk','favorites','life-home','anniversaries','calendar','device-calendar','todos','chores','habits','travel'))")
     suspend fun clearOldLife(uid: String, keep: String): Unit
 
     /** posts 的最近一次同步结果。 */

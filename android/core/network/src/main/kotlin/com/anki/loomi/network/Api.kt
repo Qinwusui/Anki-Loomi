@@ -378,6 +378,27 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         catch (e: RequestFailure) { if (e.status == 404) null else throw e }
     suspend fun partner(): Presence? = try { call<Presence>("presence/partner") }
         catch (e: RequestFailure) { if (e.status == 404) null else throw e }
+    /** 每页都是配对内连续序号，缺页、错配、旧服及未知冲突不作成功确认。 */
+    suspend fun board(session: String, q: BoardRequest): BoardPage = withContext(io) {
+        require(session.isNotBlank() && q.couple.isNotBlank() && q.after >= 0)
+        val response = authorized(session) { token ->
+            client.post("$base/api/v1/ldr/board") {
+                bearerAuth(token)
+                contentType(ContentType.Application.Json)
+                setBody(codec.encodeToString(q))
+            }
+        }
+        if (response.status == HttpStatusCode.Conflict) {
+            val reason = codec.decodeFromString<DeskError>(response.bodyAsText()).error
+            if (reason == "cooling_off") throw RequestFailure(403, "配对已进入冷静期")
+            require(reason == "conflict")
+        }
+        val page = decode<BoardPage>(response)
+        require(page.couple == q.couple && page.rows.size <= 20 && (!page.more || page.rows.size == 20))
+        page.rows.forEachIndexed { index, row -> require(row.seq == q.after + index + 1) }
+        page
+    }
+
     /** 独立端点防止旧服务静默忽略配对校验。只有明确回执才能清空编辑器。 */
     suspend fun desk(session: String, request: DeskRequest): DeskPage = withContext(io) {
         require(session.isNotEmpty() && request.couple.isNotEmpty())
@@ -638,7 +659,7 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         pick: PreparedMedia, coupleId: String, clientId: String, sessionId: String,
         bytes: ByteArray, preview: ByteArray, progress: (Int) -> Unit,
     ): ChatAttachment = withContext(io) {
-        require(pick.kind == "image" && pick.mime == "image/gif" && pick.path == "gif:$clientId")
+        require(pick.kind == "image" && pick.mime in setOf("image/gif", "image/png") && pick.path == "gif:$clientId")
         require(bytes.size in 14..5_000_000 && bytes.size.toLong() == pick.sizeBytes && preview.size in 1..524_288)
         val source = InputProvider(pick.sizeBytes) { bytes.inputStream().asSource().buffered() }
         val thumb = InputProvider(preview.size.toLong()) { preview.inputStream().asSource().buffered() }

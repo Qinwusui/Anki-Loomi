@@ -222,6 +222,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                 if (access?.denied == true) safely { refreshMembership(recoverDesk = false) }
             }
         }
+        launch(io) { boardSessions() }
         launch { readings() }
         launch { safely { retryPurges() } }
         launch { safely { scheduled.clearStaging() } }
@@ -324,6 +325,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                                         timers.legacy(codec.decodeFromJsonElement(event.data))
                                     } else invalidated.trySend(Unit)
                                 }
+                                "board.changed" -> activeBoard.value?.refresh()
                                 "desk.changed" -> deskChanged()
                                 "couple.meta" -> safely { refresh() }
                                 "presence.status", "presence.location" -> if (identity.writable && event.user_id == identity.pair.partnerId) {
@@ -1155,6 +1157,49 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     }
 
     /** 只授予当前会话，拒绝事件不能阻断换号后的新关系。 */
+    private val activeBoard = MutableStateFlow<BoardRoom?>(null)
+    val board: StateFlow<BoardRoom?> = activeBoard.asStateFlow()
+
+    /** 复用身份核实和归档锁。切换登录、配对或冷静期立即取消旧收发器，延迟响应不能回填。 */
+    private suspend fun boardSessions(): Unit {
+        deskAccess.collectLatest { permit ->
+            activeBoard.value = null
+            if (permit == null || permit.denied) return@collectLatest
+            val who = current.value
+            suspend fun guard() {
+                checkFavoriteOwner(permit.owner, permit.session)
+                require(deskAllowed(who, permit.session))
+            }
+            while (currentCoroutineContext().isActive) {
+                try {
+                    coroutineScope {
+                        val initial = gate.withLock { guard(); archive().loadBoard(who.key) }
+                        guard()
+                        val room = BoardRoom(this, who, permit.session, initial, ::guard, { old, next ->
+                            gate.withLock {
+                                guard()
+                                val db = storage.open()
+                                db.withTransaction { db.archive().saveBoard(who.key, old, next) }
+                            }
+                        }) { request ->
+                            try { api.board(permit.session, request) }
+                            catch (e: RequestFailure) {
+                                if ((e.status == 401 || e.status == 403) &&
+                                    deskAccess.compareAndSet(permit, permit.copy(denied = true))) deskChanged()
+                                throw e
+                            }
+                        }
+                        activeBoard.value = room
+                        room.run(api.cardOnline)
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { /* 数据库暂不可用，禁止用空画面覆盖历史。 */ }
+                finally { activeBoard.value = null }
+                delay(5000)
+            }
+        }
+    }
+
     private data class DeskAccess(val owner: String, val session: String, val denied: Boolean = false)
     private val deskAccess = MutableStateFlow<DeskAccess?>(null)
 

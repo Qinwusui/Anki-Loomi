@@ -106,6 +106,17 @@ class LoomiDelegate(
             }
         }
         scope.launch {
+            // 账号、配对或连接代次变化都结束本次同意；资料变化不复用旧连接。
+            val foreground = SleepVoiceHost(application)
+            combine(api.voiceLine, sync.member, api.sessions) { line, member, session ->
+                line?.takeIf { member.uid == session?.user?.id && it.belongs(member, session.sessionId) }
+            }.distinctUntilChanged().collectLatest { line ->
+                if (line != null) calls.sleep.listen(line, foreground) {
+                    sync.focus.value.any { it.userId == line.member.uid }
+                }
+            }
+        }
+        scope.launch {
             sync.member.collectLatest { member ->
                 if (member.writable) calls.receive { sync.focus.value.any { it.userId == member.uid } }
             }

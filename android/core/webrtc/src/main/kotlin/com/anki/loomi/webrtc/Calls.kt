@@ -5,6 +5,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.projection.MediaProjection
 import android.os.Build
+import android.os.SystemClock
 import android.view.View
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
@@ -21,7 +22,8 @@ enum class SessionMode(val wire: String) {
     Voice("voice"),
     Video("video"),
     Listen("listen"),
-    Watch("watch");
+    Watch("watch"),
+    Sleep("sleep");
 
     companion object {
         fun fromWire(value: String, video: Boolean): SessionMode = when (value) {
@@ -44,9 +46,14 @@ data class Call(
     val sysAudioActive: Boolean = false,
     val sysAudioVolume: Float = 1f,
     val notice: String = "",
+    /** 本次设备授权编号，普通来电为空。 */
+    val sleepId: String = "",
+    /** 定时挂断的单调时刻（毫秒），0 表示未启用。 */
+    val endAt: Long = 0,
 )
 
 interface Calls {
+    val sleep: SleepCalls
     val state: StateFlow<Call>
     fun dial(video: Boolean, focused: Boolean, urgent: Boolean)
     fun startCompanion(mode: SessionMode, projection: MediaProjection?, focused: Boolean, urgent: Boolean)
@@ -68,6 +75,24 @@ fun allowed(focused: Boolean, urgent: Boolean): Boolean = !focused || urgent
 internal class Rtc(private val context: Context, private val api: Api, private val scope: CoroutineScope) : Calls {
     private val mutable = MutableStateFlow(Call())
     override val state: StateFlow<Call> = mutable.asStateFlow()
+    private var connectionJob: Job? = null
+    /** 独立控制同意和前台服务，仅在就绪后复用现有 WebRTC 语音协商。 */
+    override val sleep: SleepCalls = SleepCalls(object : SleepMedia {
+        override var call: Call
+            get() = mutable.value
+            set(value) { mutable.value = value }
+        override fun open(offer: String?): Unit {
+            val token = Signal(call.sleepId, "sleep", mode = "sleep", sdp = offer.orEmpty())
+            active = token
+            connect(token, offer != null, SessionMode.Sleep, call.isHost)
+        }
+        override fun answer(sdp: String): Unit {
+            applyRemote(Signal(call.sleepId, "answer", sdp = sdp), false)
+        }
+        override fun ice(signal: Signal): Unit = addCandidate(signal)
+        override fun release(error: String): Unit = releaseMedia(error)
+    }, SystemClock::elapsedRealtime)
+
     private val egl by lazy { EglBase.create() }
     private val factory by lazy {
         PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(context)
@@ -128,7 +153,11 @@ internal class Rtc(private val context: Context, private val api: Api, private v
             api.events.filter { it.type == "webrtc.signal" }.collect { event ->
                 val signal = try { codec.decodeFromJsonElement<Signal>(event.data) }
                 catch (_: IllegalArgumentException) { return@collect }
-                if (signal.callId.isBlank()) return@collect
+                if (signal.callId.isBlank() || signal.mode == SessionMode.Sleep.wire) return@collect
+                if (sleep.active) {
+                    if (signal.kind == "offer" || signal.kind == "urgent") write(Signal(signal.callId, "busy"))
+                    return@collect
+                }
                 if (signal.kind == "offer" || signal.kind == "urgent") {
                     if (active != null || !allowed(focused(), signal.kind == "urgent")) {
                         write(Signal(signal.callId, "busy"))
@@ -139,16 +168,18 @@ internal class Rtc(private val context: Context, private val api: Api, private v
                 } else if (active?.callId == signal.callId) {
                     when (signal.kind) {
                         "answer" -> applyRemote(signal, false)
-                        "ice" -> {
-                            val ice = IceCandidate(signal.mid, signal.index, signal.candidate)
-                            if (remoteReady) peer?.addIceCandidate(ice) else candidates.add(ice)
-                        }
+                        "ice" -> addCandidate(signal)
                         "bye" -> finish()
                         "busy" -> finish("对方正在忙")
                     }
                 }
             }
         } finally { finish() }
+    }
+
+    private fun addCandidate(signal: Signal): Unit {
+        val ice = IceCandidate(signal.mid, signal.index, signal.candidate)
+        if (remoteReady) peer?.addIceCandidate(ice) else candidates.add(ice)
     }
 
     private fun begin(signal: Signal, phase: Phase, mode: SessionMode, isHost: Boolean, notice: String = "") {
@@ -170,7 +201,7 @@ internal class Rtc(private val context: Context, private val api: Api, private v
     }
 
     override fun dial(video: Boolean, focused: Boolean, urgent: Boolean) {
-        if (!allowed(focused, urgent) || active != null) return
+        if (!allowed(focused, urgent) || active != null || sleep.active) return
         val mode = if (video) SessionMode.Video else SessionMode.Voice
         val call = Signal(UUID.randomUUID().toString(), if (urgent) "urgent" else "offer", video, mode = mode.wire)
         begin(call, Phase.Connecting, mode, isHost = true)
@@ -178,7 +209,7 @@ internal class Rtc(private val context: Context, private val api: Api, private v
     }
 
     override fun startCompanion(mode: SessionMode, projection: MediaProjection?, focused: Boolean, urgent: Boolean) {
-        if (!allowed(focused, urgent) || active != null) {
+        if (!allowed(focused, urgent) || active != null || sleep.active || mode == SessionMode.Sleep) {
             runCatching { projection?.stop() }
             onSessionEnded?.invoke()
             return
@@ -204,13 +235,14 @@ internal class Rtc(private val context: Context, private val api: Api, private v
     }
 
     private fun connect(call: Signal, answer: Boolean, mode: SessionMode, isHost: Boolean) {
-        scope.launch {
+        connectionJob = scope.launch {
             try {
                 val ice = api.ice().iceServers.map {
                     PeerConnection.IceServer.builder(it.urls).setUsername(it.username)
                         .setPassword(it.credential).createIceServer()
                 }
-                if (active != call) return@launch
+                if (active !== call) return@launch
+                if (mode == SessionMode.Sleep && !sleep.authorized(call.callId)) return@launch
                 val pc = checkNotNull(factory.createPeerConnection(PeerConnection.RTCConfiguration(ice), Observer(call, mode, isHost)))
                 peer = pc
                 val source = factory.createAudioSource(MediaConstraints())
@@ -246,7 +278,7 @@ internal class Rtc(private val context: Context, private val api: Api, private v
 
                 if (answer) applyRemote(call, true) else create(call, false)
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { if (active == call) finish("连接失败，请检查权限与中继配置") }
+            catch (_: Exception) { if (active === call) finish("连接失败，请检查权限与中继配置") }
         }
     }
 
@@ -302,12 +334,17 @@ internal class Rtc(private val context: Context, private val api: Api, private v
     }
 
     private fun write(signal: Signal, after: () -> Unit = {}) {
+        if (signal.mode == SessionMode.Sleep.wire) {
+            sleep.signal(signal)
+            if (sleep.active) after()
+            return
+        }
         scope.launch {
             try {
                 api.signal("webrtc.signal", signal)
-                if (active?.callId == signal.callId) after()
+                if (!sleep.active && active?.callId == signal.callId) after()
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { if (active?.callId == signal.callId) finish("信令连接中断") }
+            catch (_: Exception) { if (!sleep.active && active?.callId == signal.callId) finish("信令连接中断") }
         }
     }
 
@@ -336,7 +373,7 @@ internal class Rtc(private val context: Context, private val api: Api, private v
     }
 
     private fun dispatch(call: Signal, block: () -> Unit) {
-        scope.launch { if (active == call) block() }
+        scope.launch { if (active === call) block() }
     }
 
     private inner class Sdp(private val call: Signal, val created: (SessionDescription) -> Unit = {},
@@ -352,7 +389,9 @@ internal class Rtc(private val context: Context, private val api: Api, private v
             if (value == PeerConnection.PeerConnectionState.CONNECTED) {
                 mutable.value = mutable.value.copy(phase = Phase.Connected)
             }
-            if (value == PeerConnection.PeerConnectionState.FAILED) finish("连接失败")
+            if (value == PeerConnection.PeerConnectionState.FAILED ||
+                (mode == SessionMode.Sleep && (value == PeerConnection.PeerConnectionState.DISCONNECTED ||
+                    value == PeerConnection.PeerConnectionState.CLOSED))) finish("连接失败")
         }
         override fun onIceCandidate(ice: IceCandidate) = dispatch(call) {
             val signal = Signal(call.callId, "ice", candidate = ice.sdp, mid = ice.sdpMid.orEmpty(), index = ice.sdpMLineIndex, mode = call.mode)
@@ -364,7 +403,7 @@ internal class Rtc(private val context: Context, private val api: Api, private v
             sinks.filterValues { !it }.keys.forEach(track::addSink)
         }
         override fun onDataChannel(channel: DataChannel) {
-            if (channel.label() != "sysaudio" || isHost) return
+            if (channel.label() != "sysaudio" || isHost || mode == SessionMode.Sleep) return
             sysAudioChannel = channel
             sysAudioBridge.startPlayback()
             dispatch(call) { mutable.value = mutable.value.copy(sysAudioActive = true) }
@@ -441,13 +480,21 @@ internal class Rtc(private val context: Context, private val api: Api, private v
     }
 
     override fun hangUp() {
+        if (sleep.active) return sleep.end()
         active?.let { write(Signal(it.callId, "bye")) }
         finish()
     }
 
     private fun finish(error: String = "") {
-        restoreSpeaker()
+        if (sleep.active) sleep.end(error) else releaseMedia(error)
+    }
+
+    /** 失效先于原生销毁，防止迟到的 SDP 或 ICE 进入下一通。 */
+    private fun releaseMedia(error: String): Unit {
         active = null
+        connectionJob?.cancel()
+        connectionJob = null
+        runCatching { restoreSpeaker() }
         timeout?.cancel()
         sysAudioBridge.stop()
         runCatching { sysAudioChannel?.close(); sysAudioChannel?.dispose() }

@@ -21,6 +21,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <application android:name=".Loomi" android:allowBackup="false" android:fullBackupContent="false" android:dataExtractionRules="@xml/extraction" android:usesCleartextTraffic="false"
@@ -38,6 +39,9 @@
         </activity>
         <service android:name=".KeepAliveService" android:exported="false"
             android:foregroundServiceType="remoteMessaging" />
+        <service android:name=".SleepVoiceService" android:exported="false"
+            android:foregroundServiceType="microphone" />
+        <receiver android:name=".SleepEndReceiver" android:exported="false" />
         <service android:name=".MediaShareService" android:exported="false"
             android:foregroundServiceType="mediaProjection" />
         <provider

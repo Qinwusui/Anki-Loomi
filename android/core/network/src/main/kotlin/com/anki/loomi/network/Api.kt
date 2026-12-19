@@ -84,6 +84,9 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     /** 不重放，不阻塞聊天；短时积压直接丢弃。 */
     val pats: SharedFlow<LivePat> = livePats.asSharedFlow()
     val events: SharedFlow<Envelope> = mutableEvents.asSharedFlow()
+    private val voice = MutableStateFlow<VoiceLine?>(null)
+    /** 连接更换会显式撤销实时语音授权。 */
+    val voiceLine: StateFlow<VoiceLine?> = voice.asStateFlow()
     private val connection = MutableStateFlow<DefaultClientWebSocketSession?>(null)
     val online: Flow<Boolean> = connection.map { it != null }.distinctUntilChanged()
     /** 卡片额外要求系统确认联网，保留其他业务的原有连接语义。 */
@@ -755,6 +758,11 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
             if (member.writable) header("X-Loomi-Pat", "1")
         }) {
             connection.value = this
+            val incomingVoice = MutableSharedFlow<Envelope>(extraBufferCapacity = 64)
+            val line = VoiceLine(member, session.sessionId, incomingVoice, { connection.value === this && isActive }) { event ->
+                send(Frame.Text(codec.encodeToString(event)))
+            }
+            voice.value = line
             try {
                 for (frame in incoming) {
                     if (frame !is Frame.Text) continue
@@ -762,6 +770,11 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
                     if (event.type == "session.kick") {
                         rotation.kick(session.sessionId)
                         break
+                    }
+                    // 使用独立载荷，绝不把伴睡邀请作为普通 offer 分发。
+                    if (event.type == "webrtc.signal" && (event.data as? JsonObject)?.containsKey("sleep") == true) {
+                        incomingVoice.tryEmit(event)
+                        continue
                     }
                     if (event.couple_id == member.pair.id &&
                         (event.user_id != member.uid || event.type != "webrtc.signal")) {
@@ -775,7 +788,10 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
                         } else mutableEvents.emit(event)
                     }
                 }
-            } finally { connection.compareAndSet(this, null) }
+            } finally {
+                connection.compareAndSet(this, null)
+                voice.compareAndSet(line, null)
+            }
         }
     }
 }

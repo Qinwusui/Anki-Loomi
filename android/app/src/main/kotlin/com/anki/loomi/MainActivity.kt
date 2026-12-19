@@ -71,6 +71,8 @@ import com.anki.loomi.chat.ReferenceHost
 import com.anki.loomi.decision.DecisionHost
 import com.anki.loomi.chat.ChatQuoteMemory
 import com.anki.loomi.chat.LocalStartCompanion
+import com.anki.loomi.chat.LocalSleepVoice
+import com.anki.loomi.chat.WakeMessage
 import com.anki.loomi.plaza.PlazaRoute
 import com.anki.loomi.finance.FinanceRoute
 import com.anki.loomi.finance.travelBudgets
@@ -140,6 +142,17 @@ class MainActivity : ComponentActivity() {
         outState.putString("noticeOwner", noticeOwner)
     }
 
+    /** 只在可见窗口发起麦克风服务，已连接的语音由服务接管。 */
+    override fun onStart(): Unit {
+        super.onStart()
+        SleepVoiceHost.visible = true
+    }
+
+    override fun onStop(): Unit {
+        SleepVoiceHost.visible = false
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) deskRequest = intent.deskLaunch()
@@ -183,6 +196,7 @@ class MainActivity : ComponentActivity() {
                 else runCatching { api.cachedMedia(partnerAvatarId, avatarDir) }.getOrNull()
             }
             val scope = rememberCoroutineScope()
+            var sleepPrompt by remember(member.key, member.writable, session?.sessionId, calling) { mutableStateOf(false) }
             var pendingMode by remember { mutableStateOf(SessionMode.Listen) }
             var pendingFocused by remember { mutableStateOf(false) }
             var pendingUrgent by remember { mutableStateOf(false) }
@@ -227,6 +241,11 @@ class MainActivity : ComponentActivity() {
             }
 
             fun launchCompanion(mode: SessionMode, focused: Boolean, urgent: Boolean) {
+                // 睡眠陪伴不得进入投屏或系统音频授权链路。
+                if (mode == SessionMode.Sleep) {
+                    if (!calling && !focused && member.writable) sleepPrompt = true
+                    return
+                }
                 pendingMode = mode
                 pendingFocused = focused
                 pendingUrgent = urgent
@@ -262,7 +281,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             FluentGlassTheme(theme) {
-                var minimizedCall by rememberSaveable { mutableStateOf(false) }
+                var minimizedCall by rememberSaveable(call.sleepId) { mutableStateOf(false) }
                 val reading by sync.reading.collectAsStateWithLifecycle()
                 val target = if (noticeOwner == member.key && noticeSeq > 0) NoticeJump(noticeSeq) {
                     noticeSeq = 0L
@@ -305,6 +324,7 @@ class MainActivity : ComponentActivity() {
                     LocalMyAvatarFile provides myAvatarFile,
                     LocalPartnerAvatarFile provides partnerAvatarFile,
                     LocalContentColor provides MaterialTheme.colorScheme.onSurface,
+                    LocalSleepVoice provides (call.mode == SessionMode.Sleep && call.phase != Phase.Ringing),
                     LocalStartCompanion provides ::launchCompanion,
                 ) {
                     val light = !LocalFluentPalette.current.dark
@@ -412,8 +432,26 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    if (call.phase != Phase.Idle || call.error.isNotEmpty()) {
+                    val sleep = call.takeIf { it.mode == SessionMode.Sleep }
+                    var wake by remember(member.key, sid, canOpenDesk) { mutableStateOf(false) }
+                    val fullSleep = sleep != null && !(minimizedCall && sleep.phase == Phase.Connected)
+                    if ((sleepPrompt || fullSleep) && canOpenDesk) key(member.key, sid, sleep?.sleepId) {
+                        SleepPanel(sleep, grant = {
+                            sleepPrompt = false
+                            if (sleep == null) calls.sleep.invite(member, sid)
+                            else calls.sleep.accept(sleep.sleepId, member, sid)
+                        }, end = {
+                            sleepPrompt = false
+                            if (sleep != null && calls.state.value.sleepId == sleep.sleepId) calls.hangUp()
+                        }, mute = calls::toggleMute, minimize = { minimizedCall = true },
+                            timer = { minutes -> sleep?.let { calls.sleep.timer(it.sleepId, minutes) } },
+                            wake = { wake = true })
+                    } else if (!fullSleep && (calling || call.error.isNotEmpty())) {
                         CallPanel(call, calls, minimizedCall) { minimizedCall = it }
+                    }
+                    // 留言独立于通话生命期，定时挂断不会丢掉正在编辑的文字。
+                    if (wake && canOpenDesk) key(member.key, sid) {
+                        WakeMessage({ action -> sync.scheduled.update(member.key, sid, action) }) { wake = false }
                     }
                     if (desk && canOpenDesk) key(member.key, sid, deskMode) {
                         DeskRoute(sync, api, member, sid, deskMode) { desk = false }

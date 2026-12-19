@@ -91,6 +91,9 @@ import kotlin.math.roundToInt
 val LocalStartCompanion: ProvidableCompositionLocal<(SessionMode, Boolean, Boolean) -> Unit> =
     staticCompositionLocalOf { { _, _, _ -> } }
 
+/** 伴睡连接或通话中关闭录音入口。仅收到邀请时不影响原有操作。 */
+val LocalSleepVoice: ProvidableCompositionLocal<Boolean> = compositionLocalOf { false }
+
 /** 宿主传递一次性聊天草稿，AI 操作端不能触发发送。 */
 val LocalLifeChatDraft: ProvidableCompositionLocal<((String) -> Unit)?> = compositionLocalOf { null }
 
@@ -400,8 +403,9 @@ fun ChatScreen(
     val cameraPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) takePhoto.launch(newCaptureUri("jpg"))
     }
+    val sleeping = LocalSleepVoice.current
     val videoCamPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        if (result.isNotEmpty() && result.values.all { it }) takeVideo.launch(newCaptureUri("mp4"))
+        if (!sleeping && result.isNotEmpty() && result.values.all { it }) takeVideo.launch(newCaptureUri("mp4"))
     }
 
     if (s.noise) Noise(ambience)
@@ -832,6 +836,11 @@ fun ChatScreen(
                     }
                 }
             }
+            FluentButton("睡眠陪伴 · 后台语音与起床留言", ButtonStyle.Tonal,
+                Modifier.fillMaxWidth().testTag("dial.sleep"), enabled = s.partnerFocus == null) {
+                sheet = null
+                startCompanion(SessionMode.Sleep, false, false)
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 FluentButton("🔊 默认免提", if (s.defaultSpeaker) ButtonStyle.Primary else ButtonStyle.Ghost) {
                     send(Intent.ToggleDefaultSpeaker)
@@ -1221,6 +1230,7 @@ private fun ChatComposer(
     val p = LocalFluentPalette.current
     val keyboard = LocalSoftwareKeyboardController.current
     val member = LocalMember.current
+    val sleeping = LocalSleepVoice.current
     val focusRequester = remember { FocusRequester() }
     var inputFocused by remember { mutableStateOf(false) }
     // 用户键入时保留输入法组合状态；选择指令补全时把光标放到已补全文字末尾。
@@ -1347,6 +1357,7 @@ private fun ChatComposer(
                     FluentInput(
                         label = when {
                             cycle != null -> "可附上一段文字"
+                            sleeping -> "睡眠陪伴中 · 可发文字"
                             inputFocused -> "写给你 · / 指令 · @ 机器人"
                             draft.isNotBlank() || draftImages.isNotEmpty() -> "有草稿 · 失焦长按直接录音"
                             else -> "写给你 · 失焦长按直接录音"
@@ -1365,7 +1376,7 @@ private fun ChatComposer(
                         },
                     )
                     // 仅当输入框未获焦时拦截手势：轻点获焦打字，长按弹出底部录音对话框并支持拖拽锁定/取消
-                    if (!inputFocused && cycle == null) {
+                    if (!inputFocused && cycle == null && !sleeping) {
                         Box(
                             Modifier.matchParentSize()
                                 .pointerInput(Unit) {
@@ -1417,7 +1428,7 @@ private fun ChatComposer(
                 LocalDecisions.current?.launch?.invoke()
                 IconPill(Icons.Rounded.SentimentSatisfiedAlt, "表情与贴纸", "emoji.open", emojiOpen, onToggleEmoji)
                 IconPill(Icons.Rounded.PhotoCamera, "拍照", "cam.photo", onClick = onCameraPhoto)
-                IconPill(Icons.Rounded.Videocam, "拍视频", "cam.video", onClick = onCameraVideo)
+                if (!sleeping) IconPill(Icons.Rounded.Videocam, "拍视频", "cam.video", onClick = onCameraVideo)
                 IconPill(Icons.Rounded.AttachFile, "相册或文件", "attach", onClick = onPickMedia)
                 IconPill(Icons.Rounded.Image, "Markdown 插图", "md.image", onClick = onPickMdImage)
                 IconPill(Icons.Rounded.FormatBold, "加粗", "md.bold") { onType(draft + "**粗体**") }

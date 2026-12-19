@@ -117,6 +117,7 @@ internal fun CallPanel(call: Call, calls: Calls, minimized: Boolean = false, onM
             val label = when (call.mode) {
                 SessionMode.Listen -> "🎧 一起听 · $duration"
                 SessionMode.Watch -> "📺 投屏中 · $duration"
+                SessionMode.Sleep -> "睡眠陪伴 · $duration"
                 else -> "$partnerName · $duration"
             }
             Box(Modifier.fillMaxSize().safeDrawingPadding().padding(top = 10.dp, end = 14.dp), Alignment.TopEnd) {
@@ -204,12 +205,14 @@ internal fun CallStage(
             SessionMode.Watch -> "邀请你 📺 一起看"
             SessionMode.Video -> "视频来电"
             SessionMode.Voice -> "语音来电"
+            SessionMode.Sleep -> "睡眠陪伴邀请"
         }
         Phase.Connected -> when (call.mode) {
             SessionMode.Listen -> "🎧 一起听中 · $duration"
             SessionMode.Watch -> (if (call.isHost) "📺 正在共享你的屏幕 · " else "📺 观看投屏中 · ") + duration
             SessionMode.Video -> "视频通话中 · $duration"
             SessionMode.Voice -> "语音通话中 · $duration"
+            SessionMode.Sleep -> "睡眠陪伴中 · $duration"
         }
         Phase.Connecting -> when (call.mode) {
             SessionMode.Listen -> "正在连接 🎧 一起听…"

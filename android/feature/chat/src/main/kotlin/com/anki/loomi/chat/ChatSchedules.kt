@@ -20,6 +20,8 @@ import com.anki.loomi.model.now
 import com.anki.loomi.sync.ScheduleAction
 import com.anki.loomi.sync.ScheduleView
 import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -72,7 +74,9 @@ internal fun ChatSchedules(
         val file = voice
         onDispose { file?.delete() }
     }
+    val sleeping = LocalSleepVoice.current
     fun start(): Unit {
+        if (sleeping) return
         try {
             recording = startVoiceSession(context)
             error = ""
@@ -108,7 +112,7 @@ internal fun ChatSchedules(
             if (text.isBlank()) {
                 if (recording == null) FluentButton("图片或文件", ButtonStyle.Tonal,
                     Modifier.testTag("scheduled.pick"), enabled = !busy) { picker.launch(arrayOf("*/*")) }
-                FluentButton(if (recording == null) "录制语音" else "完成录音", ButtonStyle.Tonal,
+                if (!sleeping || recording != null) FluentButton(if (recording == null) "录制语音" else "完成录音", ButtonStyle.Tonal,
                     Modifier.testTag("scheduled.record"), enabled = !busy) {
                     val active = recording
                     when {
@@ -209,4 +213,73 @@ internal fun ChatSchedules(
 @Composable
 private fun ChatSchedulesPreview(): Unit {
     ChatSchedules(ScheduleView(listOf(ScheduledChat("demo", now() + 300, "text", "晚安"))), false, 0, {}, null, {}, {})
+}
+
+/** 睡眠陪伴只开放独立文字留言。使用 C01 同一排程入口，不触碰聊天草稿或语音录制。 */
+@Composable
+fun WakeMessage(submit: suspend (ScheduleAction) -> ScheduleView, close: () -> Unit): Unit {
+    val scope = rememberCoroutineScope()
+    var text by remember { mutableStateOf("") }
+    var time by remember {
+        val now = LocalDateTime.now()
+        val morning = now.toLocalDate().atTime(7, 0)
+        mutableStateOf(scheduleFormat.format(if (morning.isAfter(now)) morning else morning.plusDays(1)))
+    }
+    var remote by remember { mutableStateOf<Boolean?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(false) }
+    var hint by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        remote = try {
+            submit(ScheduleAction.Refresh).supported
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            false
+        }
+    }
+    val dismiss = { if (!saving) close() }
+    FluentSheet("起床留言", dismiss, Modifier.testTag("wake.sheet")) {
+        if (!saved) {
+            Text(when (remote) {
+                true -> "确认后将内容和时间交给服务端，到时发到双方聊天。"
+                false -> "仅本机排队，需保持登录。断网或省电模式可能延迟。"
+                null -> "正在核对定时发送服务…"
+            })
+            Text("晚到超过 30 分钟会暂停。挂断不会取消留言，可在聊天的「定时发送」里管理。")
+            FluentInput("留言内容", text, Modifier.testTag("wake.text"), lines = 3) { if (!saving) text = it }
+            FluentInput("当地时间 · 年-月-日 时:分", time, Modifier.testTag("wake.time")) { if (!saving) time = it }
+            FluentButton("确认定时发送", ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("wake.submit"),
+                enabled = remote != null && !saving && text.isNotBlank()) {
+                val due = parseSchedule(time, ZoneId.systemDefault(), now())
+                if (due == null) {
+                    hint = "请输入有效的未来时间，例如 ${scheduleTime(now() + 600)}"
+                } else if (!saving) {
+                    saving = true
+                    scope.launch {
+                        try {
+                            val result = submit(ScheduleAction.Create(due, text, null, false, remote == true))
+                            saved = true
+                            hint = result.warning.ifBlank { "已保存计划，请在聊天的「定时发送」里查看同步状态或取消。" }
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (_: Exception) {
+                            hint = "保存未确认，请先在「定时发送」核对，再重试。"
+                        } finally {
+                            saving = false
+                        }
+                    }
+                }
+            }
+        }
+        if (hint.isNotBlank()) Text(hint, Modifier.testTag("wake.hint"))
+        FluentButton(if (saved) "完成" else "返回", ButtonStyle.Ghost, Modifier.testTag("wake.close"),
+            enabled = !saving, onClick = dismiss)
+    }
+}
+
+@Preview @Composable
+private fun WakePreview(): Unit {
+    FluentGlassTheme { WakeMessage({ ScheduleView() }) {} }
 }

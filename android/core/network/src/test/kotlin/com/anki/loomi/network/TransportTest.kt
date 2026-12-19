@@ -12,6 +12,28 @@ import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** The pat route must never fall back to chat or accept a stale pair's receipt. */
+    @Test fun patRequiresExplicitPairReceipt(): Unit = runTest {
+        var response = """{"couple":"other","pat":"submitted"}"""
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/ldr/moment", request.url.encodedPath)
+            assertEquals("""{"couple":"pair","action":"pat"}""", request.body.toByteArray().decodeToString())
+            if (response.isEmpty()) respond("", HttpStatusCode.NotFound) else respondOk(response)
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            val q = MomentRequest("pair", MomentOp.Pat)
+            try { api.moment("old", q); fail() } catch (e: RequestFailure) { assertEquals(401, e.status) }
+            try { api.moment("s", q); fail() } catch (_: IllegalArgumentException) { }
+            response = """{"couple":"pair"}"""
+            try { api.moment("s", q); fail() } catch (_: IllegalArgumentException) { }
+            response = """{"couple":"pair","pat":"submitted"}"""
+            assertEquals(PatResult.Submitted, api.moment("s", q).pat)
+            response = ""
+            try { api.moment("s", q); fail() } catch (e: RequestFailure) { assertEquals(404, e.status) }
+        }
+    }
+
     /** Only the authenticated cooling response invalidates a 409. */
     @Test fun deskCoolingIsNotAnOrdinaryConflict(): Unit = runTest {
         var cooling = true

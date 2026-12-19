@@ -68,12 +68,21 @@ private class BasemapCredential(val key: String)
 @Serializable
 private data class BotRows<T>(val rows: List<T>? = null)
 
+/** 轻振许可绑定到收件连接。连接更换或断开立即失效，不交给通用聊天事件流。 */
+class LivePat(
+    val couple: String, val sender: String, val session: String, val ticket: String,
+    val current: () -> Boolean,
+)
+
 /** 统一认证和错误处理，严格限制携带 Bearer 的目标地址。 */
 class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     private val client: HttpClient = engine(), private val base: String = BASE,
     phoneNetwork: Flow<Boolean> = flowOf(true)) {
     private val rotation = Rotation(vault) { rawAuth<Session>("refresh", it) }
     private val mutableEvents = MutableSharedFlow<Envelope>(extraBufferCapacity = 64)
+    private val livePats = MutableSharedFlow<LivePat>(extraBufferCapacity = 1)
+    /** 不重放，不阻塞聊天；短时积压直接丢弃。 */
+    val pats: SharedFlow<LivePat> = livePats.asSharedFlow()
     val events: SharedFlow<Envelope> = mutableEvents.asSharedFlow()
     private val connection = MutableStateFlow<DefaultClientWebSocketSession?>(null)
     val online: Flow<Boolean> = connection.map { it != null }.distinctUntilChanged()
@@ -375,6 +384,27 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
             require(page.rows.all { DeskDraft(text = it.text, ink = it.ink).valid && it.seq > 0 })
             page
         }
+    }
+
+    /** 明确验证会话、配对及每种回执，旧服、空响应和错配不能视为分享成功。 */
+    suspend fun moment(session: String, q: MomentRequest): MomentReply {
+        require(session.isNotBlank() && q.couple.isNotBlank())
+        val r = call<MomentReply>("ldr/moment", codec.encodeToString(q), expectedSessionId = session)
+        require(r.couple == q.couple)
+        when (q.action) {
+            MomentOp.Pat -> require(r.pat == PatResult.Submitted || r.pat == PatResult.Unavailable)
+            MomentOp.Claim -> require(r.pat == PatResult.Accepted || r.pat == PatResult.Unavailable)
+            MomentOp.Get, MomentOp.Receive, MomentOp.Share, MomentOp.Clear -> {
+                require(r.now > 0 && r.receiving != null && r.pat == null)
+                require(q.action != MomentOp.Receive || r.receiving == q.enabled)
+                require(q.action != MomentOp.Clear || r.mine == null)
+                if (q.action == MomentOp.Share) {
+                    val mine = requireNotNull(r.mine)
+                    require(mine.mood == q.mood.trim() && mine.company == q.company.trim() && mine.expires > r.now)
+                }
+            }
+        }
+        return r
     }
 
     suspend fun nudge(): Accepted = call("ldr/nudge", "{}")
@@ -722,6 +752,7 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         client.webSocket(urlString = "$SOCKET?last_seq=$last", request = {
             bearerAuth(session.accessToken)
             header("X-Loomi-Location", "2")
+            if (member.writable) header("X-Loomi-Pat", "1")
         }) {
             connection.value = this
             try {
@@ -734,7 +765,14 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
                     }
                     if (event.couple_id == member.pair.id &&
                         (event.user_id != member.uid || event.type != "webrtc.signal")) {
-                        mutableEvents.emit(event)
+                        if (event.type == "moment.pat") {
+                            val ticket = (event.data as? JsonPrimitive)?.contentOrNull
+                            if (member.writable && event.user_id == member.pair.partnerId && !ticket.isNullOrBlank()) {
+                                livePats.tryEmit(LivePat(event.couple_id, event.user_id, session.sessionId, ticket) {
+                                    connection.value === this && isActive
+                                })
+                            }
+                        } else mutableEvents.emit(event)
                     }
                 }
             } finally { connection.compareAndSet(this, null) }

@@ -29,6 +29,12 @@ func (d *DB) Expire(ctx context.Context) error {
 		if err := exec(ctx, t, "DELETE FROM ai_requests WHERE expires<=?", now); err != nil {
 			return err
 		}
+		if err := exec(ctx, t, "UPDATE pair_moments SET body=NULL,expires=0 WHERE body IS NOT NULL AND expires<=?", now); err != nil {
+			return err
+		}
+		if err := exec(ctx, t, "UPDATE pair_moments SET ticket=NULL WHERE ticket IS NOT NULL AND last_pat<=?", now-patTTL); err != nil {
+			return err
+		}
 		// Inactive users may never reopen the bot. Expire encrypted drafts and replay records too.
 		if err := exec(ctx, t, "DELETE FROM bot_commands WHERE created<=?", now-taskTTL); err != nil {
 			return err
@@ -190,7 +196,7 @@ func (d *DB) Within(ctx context.Context, uid string, write bool, fn func(store.G
 			return store.Cooling
 		}
 		s := &scope{d, t, uid, p.ID, now, write}
-		return fn(store.Group{Desk: s, Scheduled: s, Habits: s, Chores: s, Todos: s, Calendar: s, Pair: p, Chat: s, Attachments: s, Social: s, Finance: s, Location: s})
+		return fn(store.Group{Moments: momentScope{s, p.PartnerID, p.Status == "active"}, Desk: s, Scheduled: s, Habits: s, Chores: s, Todos: s, Calendar: s, Pair: p, Chat: s, Attachments: s, Social: s, Finance: s, Location: s})
 	})
 	if err != nil {
 		return err

@@ -4,6 +4,7 @@ import (
 	"com.anki.loomi/server/internal/store"
 	"context"
 	"testing"
+	"time"
 )
 
 func TestDeviceFanoutAndTargetedKick(t *testing.T) {
@@ -44,5 +45,31 @@ func TestDeviceFanoutAndTargetedKick(t *testing.T) {
 	h.Kick("a-phone", "")
 	if len(phone.kick) != 1 || len(tablet.kick)+len(partner.kick)+len(other.kick) != 0 {
 		t.Fatal("kick scope")
+	}
+}
+
+// TestPatTargetsNeverTransfer checks a reconnect with the same device and session during commit.
+func TestPatTargetsNeverTransfer(t *testing.T) {
+	h := New(nil, nil)
+	add := func() *peer {
+		_, cancel := context.WithCancel(t.Context())
+		t.Cleanup(cancel)
+		p := &peer{Identity: Identity{User: "u", Device: "d", Session: "s", Expiry: time.Now().Add(time.Minute), Pat: true}, out: make(chan Event, 1), cancel: cancel}
+		if !h.add(p) {
+			t.Fatal("closed")
+		}
+		return p
+	}
+	old := add()
+	send := h.PatTargets("u")
+	h.remove(old)
+	current := add()
+	defer h.remove(current)
+	if send == nil || send(Event{Type: "moment.pat"}) || len(current.out) != 0 || len(old.out) != 0 {
+		t.Fatal("reconnected peer inherited ticket")
+	}
+	current.out <- Event{Type: "chat.message"}
+	if h.PatTargets("u")(Event{Type: "moment.pat"}) || (<-current.out).Type != "chat.message" {
+		t.Fatal("crowded queue replaced chat")
 	}
 }

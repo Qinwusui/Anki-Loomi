@@ -466,9 +466,10 @@ fun ChatScreen(
                     if (!tablet) {
                         IconPill(Icons.AutoMirrored.Rounded.ArrowBack, "返回", "chat.back", onClick = onBack)
                     }
-                    Box(Modifier.size(38.dp).clip(CircleShape)) {
+                    Box(Modifier.size(48.dp).clip(CircleShape)
+                        .patAvatar(LocalMoment.current.takeIf { member.writable }, "chat.pat")) {
                         if (s.partnerAvatarFile != null) LoomiImage(s.partnerAvatarFile, member.partnerName, Modifier.fillMaxSize(), ContentScale.Crop)
-                        else GradientAvatar(member.partnerName, 38.dp)
+                        else GradientAvatar(member.partnerName, 48.dp)
                     }
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

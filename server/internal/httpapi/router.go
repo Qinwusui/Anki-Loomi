@@ -158,7 +158,7 @@ func (a *API) Router() *gin.Engine {
 			return
 		}
 		cl := c.MustGet("claims").(crypto.Claims)
-		a.Hub.Serve(c.Writer, c.Request, ws.Identity{User: cl.Subject, Session: cl.Session, Device: cl.Device, Expiry: cl.ExpiresAt.Time, LocationV2: locationV2(c)}, last)
+		a.Hub.Serve(c.Writer, c.Request, ws.Identity{User: cl.Subject, Session: cl.Session, Device: cl.Device, Expiry: cl.ExpiresAt.Time, LocationV2: locationV2(c), Pat: c.GetHeader("X-Loomi-Pat") == "1"}, last)
 	})
 	v.GET("/chat/bot", route(a.bots))
 	v.POST("/chat/bot", route(a.bots))

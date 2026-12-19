@@ -85,6 +85,7 @@ class LoomiDelegate(
                 if (owner != null) chatAlerts.observeLockScreen()
             }
         }
+        scope.launch { receivePats(application, api) { sync.member.value } }
         scope.launch(Dispatchers.IO) { sync.run() }
         scope.launch(Dispatchers.IO) { transfers.run() }
         scope.launch(Dispatchers.IO) { deskWidgets.run() }

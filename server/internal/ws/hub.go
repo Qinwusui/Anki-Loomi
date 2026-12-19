@@ -24,6 +24,7 @@ type Event struct {
 type Identity struct {
 	User, Device, Session string
 	Expiry                time.Time
+	Pat                   bool // Only negotiated sockets can receive live pat events.
 	LocationV2            bool // Negotiated once at the authenticated WebSocket upgrade.
 }
 type key struct{ user, device string }
@@ -131,6 +132,9 @@ func (h *Hub) Publish(pair store.Pair, from, kind string, data any) {
 	for k, set := range h.devices {
 		if k.user == pair.A || k.user == pair.B {
 			for p := range set {
+				if kind == "moment.changed" && !p.Pat {
+					continue
+				}
 				if kind == "cycle.changed" {
 					// This invalidation carries no user, relationship or health data.
 					p.enqueue(Event{Type: kind})
@@ -375,5 +379,42 @@ func (h *Hub) read(ctx context.Context, c *websocket.Conn, p *peer) {
 		if in.Type == "chat.message" {
 			p.enqueue(Event{"chat.ack", p.User, pair.ID, data})
 		}
+	}
+}
+
+// PatTargets captures current, capable sockets. A reconnect during commit cannot inherit a tap.
+func (h *Hub) PatTargets(uid string) func(Event) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var targets []*peer
+	for k, set := range h.devices {
+		if k.user != uid {
+			continue
+		}
+		for p := range set {
+			if p.Pat && p.Expiry.After(time.Now()) {
+				targets = append(targets, p)
+			}
+		}
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	return func(ev Event) bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		submitted := false
+		for _, p := range targets {
+			if h.closed || !h.devices[key{uid, p.Device}][p] {
+				continue
+			}
+			// A busy connection drops the tap without disrupting ordinary chat.
+			select {
+			case p.out <- ev:
+				submitted = true
+			default:
+			}
+		}
+		return submitted
 	}
 }

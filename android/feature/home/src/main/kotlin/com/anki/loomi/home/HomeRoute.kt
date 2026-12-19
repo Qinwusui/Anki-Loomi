@@ -522,11 +522,12 @@ private fun Partner(s: State, write: Boolean, onOpenChat: () -> Unit, send: (Int
     val openSettings = LocalOpenSettings.current
     val pulse = remember { Animatable(1f) }
     val scope = rememberCoroutineScope()
+    val moment = LocalMoment.current.takeIf { write }
     HeroGlassCard("partner") {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.size(44.dp).clip(CircleShape)) {
+            Box(Modifier.size(48.dp).clip(CircleShape).patAvatar(moment, "home.pat")) {
                 if (s.partnerAvatar != null) LoomiImage(s.partnerAvatar, member.partnerName, Modifier.fillMaxSize())
-                else GradientAvatar(member.partnerName, 44.dp)
+                else GradientAvatar(member.partnerName, 48.dp)
             }
             Column(Modifier.weight(1f)) {
                 Heading("${member.partnerName} · ${cityLabel(p)}")
@@ -562,6 +563,12 @@ private fun Partner(s: State, write: Boolean, onOpenChat: () -> Unit, send: (Int
                         Text(if (unread > 99) "99+" else unread.toString(), maxLines = 1)
                     }
                 }
+            }
+        }
+        if (moment != null) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Muted(moment.summary.ifBlank { "点头像，给对方摸摸头" }, Modifier.weight(1f).testTag("home.moment.summary"))
+                FluentButton("心情", ButtonStyle.Ghost, Modifier.testTag("home.moment"), onClick = moment.edit)
             }
         }
         val myCity = if (s.locationShared) cityLabel(s.myPresence) else "未共享"

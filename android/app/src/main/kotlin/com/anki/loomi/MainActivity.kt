@@ -288,6 +288,9 @@ class MainActivity : ComponentActivity() {
                     deskRequest = null
                 }
                 CompositionLocalProvider(
+                    LocalMoment provides if (canOpenDesk && sid.isNotBlank()) key(member.key, sid) {
+                        rememberMoments(sync, api, member, sid)
+                    } else null,
                     LocalOpenDesk provides if (canOpenDesk) ({ deskMode = null; desk = true }) else null,
                     LocalChatCovered provides (calling && !minimizedCall),
                     LocalNoticeJump provides target,

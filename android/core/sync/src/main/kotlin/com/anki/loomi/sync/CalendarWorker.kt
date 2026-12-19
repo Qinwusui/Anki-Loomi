@@ -19,6 +19,8 @@ class CalendarWorker(context: Context, params: WorkerParameters) : LoomiWorker(c
     override suspend fun execute(): Unit {
         val session = api.sessions.first() ?: return
         if (!sync.member.value.paired) sync.refresh()
+        // 独立失败边界，聊天服务缺失不阻塞生活提醒。
+        safely { sync.markers.check(session) }
         sync.checkPlanReminders(session)
         sync.checkTodoReminders(session)
     }

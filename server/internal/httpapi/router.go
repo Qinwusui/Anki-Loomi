@@ -162,6 +162,8 @@ func (a *API) Router() *gin.Engine {
 	})
 	v.GET("/chat/bot", route(a.bots))
 	v.POST("/chat/bot", route(a.bots))
+	v.GET("/chat/focus", route(a.chatFocus))
+	v.POST("/chat/focus", route(a.chatFocus))
 	v.GET("/chat/stars", route(a.chatStars))
 	v.POST("/chat/stars", route(a.chatStars))
 	v.GET("/chat/recalls", route(a.chatRecalls))

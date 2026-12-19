@@ -40,7 +40,7 @@ func fixture(t *testing.T) *DB {
 func TestMigrationWALAndOnlineBackup(t *testing.T) {
 	d := fixture(t)
 	ctx := t.Context()
-	for k, want := range map[string]string{"journal_mode": "wal", "foreign_keys": "1", "busy_timeout": "5000", "user_version": "27"} {
+	for k, want := range map[string]string{"journal_mode": "wal", "foreign_keys": "1", "busy_timeout": "5000", "user_version": "28"} {
 		var got string
 		must(t, d.db.QueryRowContext(ctx, "PRAGMA "+k).Scan(&got))
 		if got != want {

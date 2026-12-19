@@ -137,6 +137,13 @@ fun ChatRoute(
         }
     }
     var resumed by remember(vm) { mutableStateOf(false) }
+    // 只在可见聊天中刷新共同置顶和待接受邀请。
+    LaunchedEffect(vm, resumed) {
+        while (resumed) {
+            vm.accept(Intent.Markers(MarkerAction.Tick))
+            delay(30_000)
+        }
+    }
     LifecycleResumeEffect(vm, hideCycleCards) {
         resumed = true
         vm.mediaWindow(true)
@@ -244,6 +251,7 @@ fun ChatScreen(
     }
     if (s.searching && member.paired) ChatSearchSheet(s.search, send)
     if (s.stars.open && member.writable) StarSheet(s.stars, send)
+    if (s.markers.open && member.writable && !LocalCycleHidden.current) MarkerSheet(s.markers, member.uid, s, send)
     var scheduleOpen by remember(member.key) { mutableStateOf(false) }
     if (scheduleOpen && member.writable) {
         ChatSchedules(s.schedules, s.scheduleBusy, s.scheduleSaved, { send(Intent.Schedule(it)) },
@@ -499,6 +507,10 @@ fun ChatScreen(
                                 toolsOpen = s.tools,
                                 writable = canAct,
                                 onDismiss = { moreOpen = false },
+                                onMarkers = {
+                                    moreOpen = false
+                                    send(Intent.Markers(MarkerAction.Open()))
+                                },
                                 onStars = {
                                     moreOpen = false
                                     send(Intent.Stars(StarAction.Open()))
@@ -527,6 +539,7 @@ fun ChatScreen(
                 }
 
                 ChatLocationStrip(s.myPresence, s.partnerPresence)
+                if (canAct && !LocalCycleHidden.current) MarkerStrip(s.markers, member.uid, s, send)
                 Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     if (tablet) Column(Modifier.weight(.88f).verticalScroll(rememberScrollState()),
                         Arrangement.spacedBy(14.dp)) { tools() }
@@ -541,7 +554,7 @@ fun ChatScreen(
                                     pageReady = s.pageReady,
                                     initialUnread = s.initialUnread,
                                     canRead = member.writable && sheet == null && s.bot.page == null && !confirm && !moreOpen &&
-                                        !fullEditorOpen && s.imageText == null && s.voiceText == null && s.translation == null && s.creation.source == null && !s.stars.open && previewPhoto == null && s.openedMedia == null &&
+                                        !fullEditorOpen && s.imageText == null && s.voiceText == null && s.translation == null && s.creation.source == null && !s.stars.open && !s.markers.open && previewPhoto == null && s.openedMedia == null &&
                                         reactPickerTarget == null && selection.uris.isEmpty() &&
                                         s.receipt == null && !LocalChatCovered.current && !requestCall &&
                                         !s.searching && s.targetSeq == 0L && LocalNoticeJump.current == null,
@@ -1746,6 +1759,10 @@ private fun ChatBubbleRow(
                                 menuOpen = false
                                 onMediaAction(Intent.Create(CreationAction.Open(ChatSource(item.messageId, item.seq))))
                             },
+                            onMarker = {
+                                menuOpen = false
+                                onMediaAction(Intent.Markers(MarkerAction.Open(Marker(item.messageId, item.seq, 0))))
+                            },
                             onStar = {
                                 menuOpen = false
                                 onMediaAction(Intent.Stars(StarAction.Open(ChatStar(item.messageId, item.seq, false, ""))))
@@ -2064,6 +2081,7 @@ private fun ChatMoreGlassPopover(
     toolsOpen: Boolean,
     writable: Boolean,
     onDismiss: () -> Unit,
+    onMarkers: () -> Unit,
     onStars: () -> Unit,
     onToggleSearch: () -> Unit,
     onToggleFocus: () -> Unit,
@@ -2134,6 +2152,13 @@ private fun ChatMoreGlassPopover(
                                 },
                             )
                         }
+                        if (writable) GlassPopoverActionRow(
+                            icon = Icons.Rounded.Notifications,
+                            label = "置顶和提醒",
+                            tone = p.primary,
+                            modifier = Modifier.testTag("chat.markers.open"),
+                            onClick = onMarkers,
+                        )
                         if (writable) GlassPopoverActionRow(
                             icon = Icons.Rounded.Star,
                             label = "聊天收藏",
@@ -2288,6 +2313,7 @@ private fun MessageGlassMenuPopup(
     onReadVoice: (String) -> Unit,
     onTranslate: () -> Unit,
     onCreate: () -> Unit,
+    onMarker: () -> Unit,
     onStar: () -> Unit,
     onCopy: () -> Unit,
     onQuote: () -> Unit,
@@ -2419,6 +2445,13 @@ private fun MessageGlassMenuPopup(
                                     onClick = onCreate,
                                 )
                             }
+                            MessageGlassActionItem(
+                                icon = Icons.Rounded.Notifications,
+                                label = "置顶和提醒",
+                                tint = p.primary,
+                                modifier = Modifier.testTag("chat.marker." + item.messageId),
+                                onClick = onMarker,
+                            )
                             MessageGlassActionItem(
                                 icon = Icons.Rounded.Star,
                                 label = "收藏",

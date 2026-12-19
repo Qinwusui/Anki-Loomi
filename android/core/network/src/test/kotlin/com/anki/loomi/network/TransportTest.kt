@@ -39,6 +39,27 @@ class TransportTest {
         }
     }
 
+    /** Invites bind to a specific session and never serialize previews or quiet settings. */
+    @Test fun chatMarkerProtocol(): Unit = runTest {
+        val patch = MarkerChange("pair", MarkerOp.Invite, "id", 99)
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/chat/focus", request.url.encodedPath)
+            if (request.method == HttpMethod.Post) {
+                val body = request.body.toByteArray().decodeToString()
+                assertEquals(patch, codec.decodeFromString<MarkerChange>(body))
+                assertTrue(body.contains("invite"))
+            } else assertEquals("pair", request.url.parameters["couple"])
+            respondOk("""{"pins":[],"invites":[{"message":"id","seq":7,"at":99,"sender":"me","state":"pending"}],"muted":false}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try { api.chatMarkers("other", "pair", patch); fail() }
+            catch (e: RequestFailure) { assertEquals(401, e.status) }
+            assertEquals(MarkerStatus.Pending, api.chatMarkers("s", "pair").invites.single().state)
+            assertEquals("id", api.chatMarkers("s", "pair", patch).invites.single().message)
+        }
+    }
+
     /** 个人修改只带本人明确提交的标签，不携带原消息或本机路径。 */
     @Test fun chatStarProtocol(): Unit = runTest {
         val patch = StarChange("pair", "id", false, "标签")

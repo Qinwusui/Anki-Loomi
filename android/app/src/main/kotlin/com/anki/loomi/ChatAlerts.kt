@@ -1,6 +1,7 @@
 package com.anki.loomi
 
 import android.Manifest
+import com.anki.loomi.sync.MARKER_CHAT_TARGET
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -27,7 +28,7 @@ import androidx.core.content.edit
 import kotlinx.coroutines.awaitCancellation
 import com.anki.loomi.sync.ChatNotice
 
-internal const val CHAT_TARGET = "com.anki.loomi.CHAT_TARGET"
+internal const val CHAT_TARGET = MARKER_CHAT_TARGET
 internal const val CHAT_SEQ = "com.anki.loomi.CHAT_SEQ"
 private const val PRIVATE_CHAT = "private-chat"
 private const val NUDGE = "partner-nudge"

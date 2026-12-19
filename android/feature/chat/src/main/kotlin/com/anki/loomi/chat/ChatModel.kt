@@ -124,6 +124,7 @@ data class DraftInlineImage(
 @Immutable
 data class State(
     val stars: StarView = StarView(),
+    val markers: MarkerView = MarkerView(),
     val recallTick: Int = 0,
     val schedules: ScheduleView = ScheduleView(),
     val scheduleBusy: Boolean = false,
@@ -203,6 +204,7 @@ sealed interface Intent {
     data class Translate(val action: TranslationAction) : Intent
     data class Create(val action: CreationAction) : Intent
     data class Stars(val action: StarAction) : Intent
+    data class Markers(val action: MarkerAction) : Intent
     data class Schedule(val action: ScheduleAction) : Intent
     data class SchedulePreview(val row: ScheduledChat?) : Intent
     /** 接收日历选择，不触发实际发送。 */
@@ -623,6 +625,8 @@ class ChatViewModel(
     private val voiceModel by lazy { VoiceModel(File(context.noBackupFilesDir, "speech")) }
     private val voiceText = ChatVoiceText({ state.value.voiceText }, { next -> reduce { copy(voiceText = next) } },
         ::canReadVoice, { consent -> withContext(io) { voiceModel.prepare(consent) } }, ::readVoice, ::perform)
+    private val markers = ChatMarkersController(member, sync, io, { state.value.markers },
+        { change -> reduce { copy(markers = markers.change()) } }, ::perform, ::emit)
     private val stars = ChatStars(member, api, sync, io, { state.value.stars },
         { change -> reduce { copy(stars = stars.change()) } }, ::perform, ::emit)
     private val expiredMedia = mutableSetOf<String>()
@@ -715,6 +719,7 @@ class ChatViewModel(
                     translation.clear()
                     creation.clear()
                     stars.clear()
+                    markers.bind(active)
                     schedulePreviewJob?.cancel()
                     reduce { copy(schedules = ScheduleView(), scheduleBusy = false, schedulePreview = null) }
                 }
@@ -735,6 +740,7 @@ class ChatViewModel(
                     translation.clear()
                 }
                 stars.recalled(notice.id)
+                markers.recalled(notice.id)
                 cycles.forget(notice.id)
                 expiredMedia.addAll(notice.media)
                 opened.removeAll { it.first in notice.media }
@@ -1272,6 +1278,7 @@ class ChatViewModel(
     internal fun leaveComposer(memory: ChatQuoteMemory?) {
         creation.clear()
         stars.clear()
+        markers.close()
         memory?.capture(member.key, state.value)
         draftSaveJob?.cancel()
         persistDraft(_draft.value, state.value.draftImages)
@@ -1509,6 +1516,7 @@ class ChatViewModel(
             }
             is Intent.Image -> imageText.accept(intent.action, scheduleSession ?: return)
             is Intent.Create -> creation.accept(intent.action, scheduleSession ?: return)
+            is Intent.Markers -> markers.accept(intent.action, scheduleSession ?: return)
             is Intent.Stars -> stars.accept(intent.action, scheduleSession ?: return)
             is Intent.SchedulePreview -> {
                 schedulePreviewJob?.cancel()

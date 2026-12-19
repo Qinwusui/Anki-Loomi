@@ -35,6 +35,46 @@ import org.robolectric.annotation.SQLiteMode
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class ReadingDatabaseTest {
+    /** 原文撤回、旧服务和配对切换不能留下引用，迟到的响应不能复活旧数据。 */
+    @Test fun chatMarkersCleanUpAndLateResponses(): Unit = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(app, LoomiDatabase::class.java).build()
+        try {
+            val api = mock(Api::class.java)
+            val storage = mock(Storage::class.java)
+            `when`(storage.open()).thenReturn(db)
+            `when`(api.sessions).thenReturn(flowOf(Session(User("me", gender = "female"), "sid", "", "", 0)))
+            val pair = Couple("pair", status = "active", partnerId = "other")
+            `when`(api.couple()).thenReturn(pair, pair.copy(id = "new"))
+            val sync = Sync(api, storage, app, StandardTestDispatcher(testScheduler))
+            val member = sync.refresh()
+            val key = member.key
+            val dao = db.timeline()
+            val original = Message("mid", "pair", "other", "client", 1, "text", "private")
+            dao.receive(key, listOf(original))
+            val pin = Marker("mid", 1, 0)
+            sync.markers.local(member, "sid", pin, pin = true, remove = false)
+            val board = MarkerBoard(listOf(pin), emptyList(), false)
+            `when`(api.chatMarkers("sid", "pair")).thenAnswer { throw RequestFailure(404, "old") }.thenReturn(board)
+            try { sync.markers.remote(member, "sid"); fail() } catch (e: RequestFailure) { assertEquals(404, e.status) }
+            assertEquals(listOf(pin), dao.markerBook(key).pins)
+            assertTrue(dao.markerBook(key).remote.pins.isEmpty())
+            sync.markers.remote(member, "sid")
+            assertEquals(board, dao.markerBook(key).remote)
+            assertFalse(dao.metadata(key, "chat.markers")!!.contains("private"))
+            dao.markRecalled(key, "mid", 42)
+            sync.markers.remote(member, "sid")
+            assertEquals(ChatMarkers(), dao.markerBook(key))
+            try { sync.markers.local(member, "sid", pin, pin = true, remove = false); fail() }
+            catch (_: IllegalArgumentException) { }
+            dao.index(Snapshot("other/pair", "chat.markers", codec.encodeToString(ChatMarkers(pins = listOf(pin)))))
+            sync.refresh()
+            try { sync.markers.remote(member, "sid"); fail() } catch (_: IllegalArgumentException) { }
+            assertNull(dao.metadata(key, "chat.markers"))
+            assertEquals(listOf(pin), dao.markerBook("other/pair").pins)
+        } finally { db.close() }
+    }
+
     /** 模拟撤回事务刚提交便被杀进程，复用数据库再启动，其他导出件保持可读。 */
     @Test fun recoverPendingMediaAndVerifyOldServerSource(): Unit = runTest {
         val app = RuntimeEnvironment.getApplication()

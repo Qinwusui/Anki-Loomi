@@ -180,6 +180,13 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun lifeEntries(session: String, id: String, entries: List<TransactionInput>): Accepted =
         call("life-ai/entries", codec.encodeToString(LifeEntries(id, entries)), expectedSessionId = session)
 
+    /** 服务不支持或响应缺字段时保留上次快照，禁止假报同步成功。 */
+    suspend fun chatMarkers(session: String, couple: String, change: MarkerChange? = null): MarkerBoard {
+        require(change == null || change.couple == couple)
+        val path = if (change == null) "chat/focus?couple=${couple.encodeURLParameter()}" else "chat/focus"
+        return call(path, change?.let { codec.encodeToString(it) }, expectedSessionId = session)
+    }
+
     /** 登录态与配对都绑定到本次操作，缺少列表不能当成清空。 */
     suspend fun chatStars(session: String, couple: String, change: StarChange? = null): List<ChatStar> {
         require(change == null || change.couple == couple)

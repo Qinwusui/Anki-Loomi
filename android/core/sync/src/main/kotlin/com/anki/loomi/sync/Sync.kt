@@ -88,6 +88,19 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             block(archive())
         }
 
+    /** 与定时发送共用配对锁，投递前后复核会话，网络等待不占锁。 */
+    val markers: MarkerService = MarkerService(this, api, context, io)
+
+    internal suspend fun <T> markerGuard(member: Membership, session: String,
+        block: suspend (TimelineDao) -> T): T = gate.withLock {
+        checkFavoriteOwner(member.key, session)
+        receiveLock.withLock {
+            val value = block(timeline())
+            checkFavoriteOwner(member.key, session)
+            value
+        }
+    }
+
     private val flushing = Mutex()
     private val historyLock = Mutex()
 
@@ -178,6 +191,11 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     /** 在应用进程作用域中启动。轮询弥补配对状态没有 WS 事件的问题。 */
     suspend fun run(): Unit = coroutineScope {
         launch { readings() }
+        launch {
+            member.map { it.key.takeIf { _ -> it.writable } }.distinctUntilChanged().collect {
+                cancelMarkerNotification(context)
+            }
+        }
         launch { safely { retryPurges() } }
         launch { safely { scheduled.clearStaging() } }
         launch { safely { archive().clearPresence() } }
@@ -387,6 +405,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         val payload = dao.metadata(key, section)
         if (known && payload == null) return
         val media = payload?.let { codec.decodeFromString<Set<String>>(it) }.orEmpty()
+        cancelMarkerNotification(context)
         notices.emit(ChatNotice.Recall(identity.pair.id, id, media))
         if (payload != null) finishPurge(dao, key, section, media)
     }
@@ -408,7 +427,9 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             if (e.status != 404) throw e
             val seqs = timeline().stars(identity.key).first().map { codec.decodeFromString<ChatStar>(it.reference).seq }
             var end = 0L
-            for (seq in (seqs + timeline().creationSequences(identity.key)).sorted()) {
+            val marks = timeline().markerBook(identity.key)
+            val markers = (marks.pins + marks.snoozes).map { it.seq }
+            for (seq in (seqs + markers + timeline().creationSequences(identity.key)).sorted()) {
                 if (seq <= end) continue
                 if (api.sessions.first()?.sessionId != session || member.value.key != identity.key) return
                 val page = api.scheduledHistory(session, seq - 1)

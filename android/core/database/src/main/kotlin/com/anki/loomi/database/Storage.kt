@@ -125,7 +125,7 @@ interface TimelineDao {
     suspend fun clearCursors(uid: String, keep: String): Unit
     @Query("""DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep
         AND (section GLOB 'chat-star/*' OR section GLOB 'chat-recall/*' OR section GLOB 'receipt.*'
-        OR section GLOB 'chat-create/*' OR section GLOB 'chat-purge/*' OR section IN ('chat.media.jobs', 'chat.read.progress'))""")
+        OR section GLOB 'chat-create/*' OR section GLOB 'chat-purge/*' OR section IN ('chat.media.jobs', 'chat.read.progress', 'chat.markers'))""")
     suspend fun clearChatMetadata(uid: String, keep: String): Unit
 
     /** 已在线确认的归档才允许原文、索引、撤回标记与待发送记录一并销毁。 */
@@ -147,6 +147,18 @@ interface TimelineDao {
 
     @Query("SELECT payload FROM Snapshot WHERE owner=:owner AND section=:section")
     suspend fun metadata(owner: String, section: String): String?
+
+    /** 只观察本账号配对的加密引用，原文另行读取。 */
+    @Query("SELECT payload FROM Snapshot WHERE owner=:owner AND section='chat.markers'")
+    fun observeMarkers(owner: String): Flow<String?>
+
+    /** 事务中重读最新快照，避免刷新覆盖离线修改。 */
+    suspend fun markerBook(owner: String): ChatMarkers =
+        metadata(owner, "chat.markers")?.let { codec.decodeFromString<ChatMarkers>(it) } ?: ChatMarkers()
+
+    /** 在途的共同置顶响应不允许恢复已知撤回。 */
+    @Query("SELECT substr(section,13) FROM Snapshot WHERE owner=:owner AND section GLOB 'chat-recall/*'")
+    suspend fun recalledIDs(owner: String): List<String>
 
     @Upsert suspend fun index(row: Snapshot): Unit
 
@@ -210,6 +222,9 @@ interface TimelineDao {
         if (metadata(owner, "chat-recall/$msgId") != null) return
         index(Snapshot(owner, "chat-recall/$msgId", recalledAt.toString()))
         removeStars(owner, msgId)
+        val markers = markerBook(owner)
+        val remaining = markers.without(msgId)
+        if (remaining != markers) index(Snapshot(owner, "chat.markers", codec.encodeToString(remaining)))
         dropIndex(owner, "chat-create/$msgId")
         dropIndex(owner, "receipt.$msgId")
         unlinkReplies(owner, msgId)

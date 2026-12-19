@@ -182,6 +182,7 @@ func (a *API) Router() *gin.Engine {
 	v.POST("/finance/analysis", route(a.billAnalysis))
 	v.GET("/decisions", route(a.decisions))
 	v.POST("/decisions", route(a.decisions))
+	v.POST("/memories", route(a.memories))
 	v.GET("/profile", route(a.profile))
 	v.PUT("/profile", route(a.profile))
 	v.PUT("/profile/gender", route(a.setGender))

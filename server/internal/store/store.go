@@ -93,6 +93,7 @@ type Group struct {
 	Moments     Moments
 	Desk        Desk
 	Boards      Boards
+	Memories    Memories
 	Scheduled   Scheduled
 	Calendar    Calendar
 	Todos       Todos

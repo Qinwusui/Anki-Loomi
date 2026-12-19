@@ -13,6 +13,46 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** A proposal contains only explicitly previewed fields and a fresh operation ID. */
+    @Test fun memoriesRequireViewerPairAndReceipt(): Unit = runTest {
+        val member = Membership("u", Couple("pair", status = "active"))
+        val q = MemoryRequest("pair", MemoryAction.Propose, "op", MemoryValue(MemoryKind.Avoid, "香菜"))
+        var uid = "u"
+        var rows = "[]"
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/memories", request.url.encodedPath)
+            val body = codec.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+            assertEquals(setOf("couple", "action", "id", "value"), body.keys)
+            assertEquals(setOf("kind", "text"), body.getValue("value").jsonObject.keys)
+            respondOk("""{"couple":"pair","viewer":"$uid","suggestions":[],"shared":$rows}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try { api.memories("old", member, q); fail() } catch (e: RequestFailure) { assertEquals(401, e.status) }
+            try { api.memories("s", member, q); fail() } catch (_: IllegalArgumentException) { }
+            rows = """[{"id":"op","mine":true,"accepted":false,"value":{"kind":"Avoid","text":"香菜"}}]"""
+            assertFalse(api.memories("s", member, q).shared.single().accepted)
+            uid = "other"
+            try { api.memories("s", member, q); fail() } catch (_: IllegalArgumentException) { }
+        }
+    }
+
+    /** A proxy conflict is not evidence that a personal source was withdrawn. */
+    @Test fun memoriesSourceRequiresExplicitConflict(): Unit = runTest {
+        val member = Membership("u", Couple("pair", status = "active"))
+        val q = MemoryRequest("pair", MemoryAction.Verify, "source")
+        var reply = "{}"
+        val engine = MockEngine { respond(reply, HttpStatusCode.Conflict) }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try { api.memories("s", member, q); fail() } catch (_: IllegalArgumentException) { }
+            reply = """{"error":"conflict"}"""
+            try { api.memories("s", member, q); fail() } catch (e: RequestFailure) { assertEquals(409, e.status) }
+            reply = """{"error":"cooling_off"}"""
+            try { api.memories("s", member, q); fail() } catch (e: RequestFailure) { assertEquals(403, e.status) }
+        }
+    }
+
     /** 阻断换号、乱序缺页、旧服和冷静期的伪回执。 */
     @Test fun boardRejectsStaleLoginOrGap(): Unit = runTest {
         var response = """{"couple":"pair","rows":[],"more":false}"""

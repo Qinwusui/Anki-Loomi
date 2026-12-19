@@ -384,6 +384,41 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         catch (e: RequestFailure) { if (e.status == 404) null else throw e }
     suspend fun partner(): Presence? = try { call<Presence>("presence/partner") }
         catch (e: RequestFailure) { if (e.status == 404) null else throw e }
+
+    /** Private recommendations and proposals never enter the life AI, profile or chat APIs. */
+    suspend fun memories(session: String, member: Membership, q: MemoryRequest): MemoryPage = withContext(io) {
+        require(session.isNotBlank() && member.writable && member.pair.id == q.couple && q.couple.isNotBlank())
+        require(sessions.first()?.user?.id == member.uid)
+        require((q.action == MemoryAction.Propose) == (q.value != null))
+        val response = authorized(session) { token ->
+            client.post("$base/api/v1/memories") {
+                bearerAuth(token)
+                contentType(ContentType.Application.Json)
+                setBody(codec.encodeToString(q))
+            }
+        }
+        if (response.status == HttpStatusCode.Conflict) {
+            val reason = codec.decodeFromString<DeskError>(response.bodyAsText()).error
+            if (reason == "cooling_off") throw RequestFailure(403, "配对已进入冷静期")
+            // Only the explicit Verify conflict may invalidate a locally confirmed memory.
+            require(reason == "conflict")
+        }
+        val page = decode<MemoryPage>(response)
+        val login = sessions.first()
+        require(login?.sessionId == session && login.user.id == member.uid)
+        require(page.couple == q.couple && page.viewer == member.uid)
+        require(page.suggestions.all { it.id.isNotBlank() && it.value.kind != MemoryKind.Health })
+        val row = page.shared.singleOrNull { it.id == q.id }
+        when (q.action) {
+            MemoryAction.List -> Unit
+            MemoryAction.Verify -> require(page.suggestions.singleOrNull()?.id == q.id)
+            MemoryAction.Propose -> require(row != null && row.mine && row.value == q.value)
+            MemoryAction.Accept -> require(row != null && !row.mine && row.accepted)
+            MemoryAction.Revoke -> require(page.shared.none { it.id == q.id })
+        }
+        page
+    }
+
     /** 每页都是配对内连续序号，缺页、错配、旧服及未知冲突不作成功确认。 */
     suspend fun board(session: String, q: BoardRequest): BoardPage = withContext(io) {
         require(session.isNotBlank() && q.couple.isNotBlank() && q.after >= 0)

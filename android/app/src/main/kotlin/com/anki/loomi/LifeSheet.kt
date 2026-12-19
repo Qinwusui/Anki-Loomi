@@ -47,6 +47,10 @@ internal fun LifeHost(session: String?, onChatDraft: (String) -> Unit, content: 
     }
     CompositionLocalProvider(LocalLifeAI provides launcher) { content() }
     val start = opening ?: return
+    if (start.feature == "memories") {
+        MemoryRoute(member, start.session) { opening = null }
+        return
+    }
     val vm = koinViewModel<LifeModel>(key = "life:${start.session}:${member.key}")
     val panel by vm.state.collectAsStateWithLifecycle()
     val send = remember(vm) { vm::accept }
@@ -59,7 +63,7 @@ internal fun LifeHost(session: String?, onChatDraft: (String) -> Unit, content: 
         onStopOrDispose { observer.cancel() }
     }
     Notices(vm.effects)
-    if (panel.session == start.session) CompositionLocalProvider(LocalLifeChatDraft provides onChatDraft) {
+    if (panel.session == start.session) CompositionLocalProvider(LocalLifeChatDraft provides onChatDraft, LocalLifeAI provides launcher) {
         LifeSheet(panel, send) { opening = null }
     }
 }
@@ -78,6 +82,11 @@ internal fun LifeSheet(s: LifePanel, send: (LifeIntent) -> Unit, close: () -> Un
     FluentSheet(title, close, Modifier.testTag("life.sheet"), sheetGesturesEnabled = false) {
         key(tool, draft?.id, preview) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
+                // Local memory management also works without a configured AI service.
+                val launcher = LocalLifeAI.current
+                if (tool == null && !preview && draft == null && launcher != null) {
+                    Action("助手记忆", "life.memories") { launcher.open("memories") }
+                }
                 if (s.busy) PillBadge("正在处理，请稍候…", Tone.Primary, Modifier.testTag("life.busy"))
                 s.remote.tasks.forEach { task ->
                     val label = LifeTool.entries.find { it.key == task.feature }?.label ?: "生活助手"

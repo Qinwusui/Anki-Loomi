@@ -84,6 +84,23 @@ class ChatCreationStoreTest {
         catch (_: IllegalArgumentException) {}
     }
 
+    /** 真实 Room 验证记忆撤回、迟到保存、账号隔离与旧配对清理。 */
+    @Test fun memoriesBoundToLoginAndRecall(): Unit = database {
+        val note = PersonalMemory("note", MemoryValue(MemoryKind.Preference, "我喜欢蓝色"), "m", 20)
+        val health = PersonalMemory("health", MemoryValue(MemoryKind.Health, "本人填写"), "", 30)
+        sync.memories(member, "sid") { it.save(note, null).save(health, null) }
+        rejected { sync.memories(member, "other", null) }
+        rejected { sync.memories(member.copy(uid = "other"), "sid", null) }
+        sync.recalled(member, "m", 31)
+        assertEquals(listOf(health), sync.memories(member, "sid", null).rows)
+        rejected { sync.memories(member, "sid") { it.save(note, null) } }
+        `when`(api.couple()).thenReturn(Couple("new", status = "active", partnerId = "third"))
+        val next = sync.refresh()
+        assertTrue(sync.memories(next, "sid", null).rows.isEmpty())
+        assertNull(dao.read(member.key, "assistant-memories"))
+        rejected { sync.memories(member, "sid", null) }
+    }
+
     /** 升级旧的下标键时保留历史顺序与仅本机授权，首次保存后改用操作编号。 */
     @Test fun boardLegacyDraftMigrationKeepsLocalConsent(): Unit = database {
         val create = BoardOp(BoardKind.Create, "z", "z", name = "本机草稿")

@@ -1200,6 +1200,29 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         }
     }
 
+    /** The session gate and the same Room transaction as markRecalled prevent stale saves. */
+    suspend fun memories(member: Membership, session: String,
+        change: ((MemoryBook) -> MemoryBook)?): MemoryBook = withContext(io) {
+        gate.withLock {
+            checkFavoriteOwner(member.key, session)
+            val db = storage.open()
+            db.withTransaction {
+                val timeline = db.timeline()
+                val raw = timeline.metadata(member.key, "assistant-memories")
+                val old = raw?.let { codec.decodeFromString<MemoryBook>(it) } ?: MemoryBook()
+                val next = change?.invoke(old) ?: old
+                if (next != old) {
+                    for (id in next.dismissed - old.dismissed) {
+                        require(timeline.metadata(member.key, "chat-recall/$id") == null)
+                    }
+                    timeline.index(Snapshot(member.key, "assistant-memories", codec.encodeToString(next)))
+                }
+                checkFavoriteOwner(member.key, session)
+                next
+            }
+        }
+    }
+
     private data class DeskAccess(val owner: String, val session: String, val denied: Boolean = false)
     private val deskAccess = MutableStateFlow<DeskAccess?>(null)
 

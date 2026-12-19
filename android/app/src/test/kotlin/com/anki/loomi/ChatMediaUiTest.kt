@@ -112,10 +112,11 @@ class ChatMediaUiTest {
     /** 失败时保留聊天原文，重试、取消都由本人操作，面板遮挡时不标已读。 */
     @Test fun failedTranslationKeepsOriginalAndBlocksReadPosition(): Unit {
         val target = TranslationTarget(member.key, ChatSource("m", 1))
-        val view = TranslationView(target, "Good evening", TranslateDirection.ToChinese, TranslationResult.Failed)
-        state = received("markdown", null, "Good evening").copy(pageReady = true, translation = view)
+        val original = "2*3=6，账号 alice_b\n`x_y`"
+        val view = TranslationView(target, original, TranslateDirection.ToEnglish, TranslationResult.Failed)
+        state = received("markdown", null, original).copy(pageReady = true, translation = view)
         open()
-        node("translation.original").assertExists()
+        node("translation.original").assertTextEquals(original)
         node("translation.retry").performClick()
         ui.runOnIdle {
             assertTrue(Intent.Translate(TranslationAction.Retry(target)) in events)

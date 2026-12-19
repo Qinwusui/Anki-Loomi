@@ -5,10 +5,52 @@ import com.anki.loomi.model.*
 import com.anki.loomi.sync.ChatSource
 import kotlinx.coroutines.*
 
-/** 只读取气泡自己的文字，剥离 Markdown 图片与链接地址，引用预览不拼入原文。 */
+// 先跳过行内代码和围栏代码，防止把 handlers[i](x) 识别成 Markdown 链接。
+private val codeOrLink = Regex("""((?<!`)`++|(?<!~)~{3,}+)[\s\S]*?\1|(!?)\[([^\[\]\r\n]*)]\(""")
+private val webAddress = Regex(
+    """<(?:https?://|loomi://media/)[^\s<>]+>|https?://[^\s<>"`|，。！？；：（）、【】]+""",
+    RegexOption.IGNORE_CASE,
+)
+
+/** 从 [content] 删除内嵌图片，普通链接只留下原样的标签。地址可含转义或嵌套括号。 */
+private fun withoutLinkDestinations(content: String): String = buildString {
+    var cursor = 0
+    for (link in codeOrLink.findAll(content)) {
+        if (link.range.first < cursor || link.groups[1] != null) continue
+        var end = link.range.last + 1
+        var depth = 1
+        while (end < content.length && depth > 0) {
+            when (content[end++]) {
+                '\\' -> if (end < content.length) end++
+                '(' -> depth++
+                ')' -> depth--
+            }
+        }
+        // 未闭合的括号不能导致其余正文被截断。
+        if (depth != 0) break
+        append(content, cursor, link.range.first)
+        if (link.groupValues[2].isEmpty()) append(link.groupValues[3])
+        cursor = end
+    }
+    append(content, cursor, content.length)
+}
+
+/** 裸地址末尾的句读和外层括号属于正文，地址内部的成对括号仍随地址移除。 */
+private fun addressSuffix(match: MatchResult): String {
+    val address = match.value
+    var extra = address.count { it == ')' } - address.count { it == '(' }
+    return address.takeLastWhile { it in ".,!?;:*~" || (it == ')' && extra-- > 0) }
+}
+
+/** 只读取气泡自身文字。摘要会丢失算式、代码和空白，翻译输入与原文显示需逐字一致。 */
 private fun body(type: String, content: String): String? {
     if (type != "text" && type != "markdown" && type != "quote") return null
-    return plainPostExcerpt(content, Int.MAX_VALUE).takeIf { it.isNotBlank() }
+    val text = if ("](" in content) withoutLinkDestinations(content) else content
+    val body = if ("://" in text) {
+        text.replace(webAddress, ::addressSuffix)
+            .replace(mdMediaRegex, "")
+    } else text
+    return body.takeIf { it.isNotBlank() }
 }
 
 /** 菜单与执行阶段共用同一文字准入规则。 */

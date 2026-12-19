@@ -35,14 +35,15 @@ class ChatTranslationTest {
     @Test fun onlyVisibleDeliveredBodyExcludingCardsPreviewsAndAttachments(): Unit {
         val row = msg.copy(contentMd = "**早安** ![照片](loomi://media/photo) [朋友](https://example.org)",
             quotePostId = "other", quotePostExcerpt = "秘密")
-        assertEquals("早安 朋友", target.original(items(row), null))
-        assertTrue(target.matches(row, member, "早安 朋友"))
-        assertFalse(target.matches(row.copy(senderId = "visitor"), member, "早安 朋友"))
-        assertFalse(target.matches(row.copy(contentMd = "替换"), member, "早安 朋友"))
-        assertFalse(target.matches(row.copy(botCard = "unknown"), member, "早安 朋友"))
-        assertFalse(target.matches(row.copy(coupleId = "other"), member, "早安 朋友"))
-        assertFalse(target.matches(row.copy(recalledAt = 42), member, "早安 朋友"))
-        assertFalse(target.matches(row.copy(seq = 1), member, "早安 朋友"))
+        val original = "**早安**  朋友"
+        assertEquals(original, target.original(items(row), null))
+        assertTrue(target.matches(row, member, original))
+        assertFalse(target.matches(row.copy(senderId = "visitor"), member, original))
+        assertFalse(target.matches(row.copy(contentMd = "替换"), member, original))
+        assertFalse(target.matches(row.copy(botCard = "unknown"), member, original))
+        assertFalse(target.matches(row.copy(coupleId = "other"), member, original))
+        assertFalse(target.matches(row.copy(recalledAt = 42), member, original))
+        assertFalse(target.matches(row.copy(seq = 1), member, original))
         for (bad in listOf(msg.copy(msgType = "system"), msg.copy(cycleCard = 1), msg.copy(recalledAt = 42),
             msg.copy(msgType = "file"), msg.copy(contentMd = "![照片](loomi://media/photo)"), msg.copy(seq = 0))) {
             assertNull(target.original(items(bad), null))
@@ -52,6 +53,59 @@ class ChatTranslationTest {
         val bubble = items(msg).filterIsInstance<BubbleItem>().single()
         assertNull(bubble.copy(status = MsgStatus.Failed).translationBody())
         assertNull(bubble.copy(status = MsgStatus.Sending).translationBody())
+    }
+
+    /** 摘要会吞掉运算符、下划线和换行。失败与来回切换都必须保留消息本身。 */
+    @Test fun failureAndTogglePreserveExactBodyIncludingOperatorsCodeAndLineBreaks(): Unit = runTest {
+        val original = "2*3=6，账号 alice_b\n2*3*4=24；~10 | 12 **加粗** _斜体_ ~~删除~~\n\n```kotlin\n    val x_y = a*b\n```\n`a_b`"
+        val row = msg.copy(contentMd = original)
+        var state = State(items = items(row))
+        var failed = true
+        val controller = ChatTranslation({ state }, { state = state.copy(translation = it) },
+            { source, text, _ -> source.matches(row, member, text) }, { true },
+            { _, text ->
+                assertEquals(original, text)
+                if (failed) throw IOException()
+                "Translated"
+            }, { launch(block = it) })
+        fun act(action: TranslationAction) {
+            controller.accept(action, "active")
+            advanceUntilIdle()
+        }
+        act(TranslationAction.Start(target))
+        assertEquals(TranslationResult.Failed, state.translation?.result)
+        assertEquals(original, state.translation?.original)
+        failed = false
+        act(TranslationAction.Retry(target))
+        act(TranslationAction.Toggle(target))
+        assertTrue(state.translation!!.showOriginal)
+        assertEquals(original, state.translation?.original)
+        act(TranslationAction.Toggle(target))
+        assertFalse(state.translation!!.showOriginal)
+        assertEquals(TranslationResult.Found("Translated"), state.translation?.result)
+    }
+
+    /** 只取消息自身，Markdown 链接即使地址带括号也不泄出，附件编号与引用内容不能进入译文。 */
+    @Test fun linksAndMediaAreOmittedWithoutReformattingSurroundingText(): Unit {
+        val row = msg.copy(msgType = "quote", quotePostId = "other", quotePostExcerpt = "引用内容",
+            contentMd = "2*3=6\n[alice_b](https://example.org/a(b)/path)\n![图](loomi://media/secret)\n下一行")
+        assertEquals("2*3=6\nalice_b\n\n下一行", target.original(items(row), null))
+    }
+
+    /** 代码中的函数调用不是链接，裸链接外的括号不是地址的一部分。 */
+    @Test fun codeAndPunctuationAreNotPartOfLinks(): Unit {
+        val code = "`handlers[i](x_y)`\n```kotlin\n    tasks[i](2*3*4)\n```"
+        val row = msg.copy(contentMd = "$code\n(https://example.org/a(b)/path). [a_b](path)")
+        assertEquals("$code\n(). a_b", target.original(items(row), null))
+    }
+
+    /** 裸地址、自动链接和纯附件不提供翻译，保留紧邻的正文、标点和缩进。 */
+    @Test fun bareLinksAndMediaDoNotConsumeAdjacentText(): Unit {
+        val row = msg.copy(msgType = "text", contentMd = "  看 https://example.org/path，明天\r\nloomi://media/secret见！  ")
+        assertEquals("  看 ，明天\r\n见！  ", target.original(items(row), null))
+        assertNull(target.original(items(msg.copy(contentMd = "<https://example.org/private>")), null))
+        assertNull(target.original(items(msg.copy(contentMd = "loomi://media/secret")), null))
+        assertNull(target.original(items(msg.copy(contentMd = "https://example.org/private")), null))
     }
 
     @Test fun downloadRequiresConsentRechecksAvailabilityAndKeepsOriginalOnFailure(): Unit = runTest {

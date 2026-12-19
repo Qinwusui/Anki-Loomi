@@ -230,6 +230,11 @@ internal class ChatCycles(
         val s = state()
         val pending = s.pendingCycle ?: return
         if (pending.token != token || s.cycleSending || s.hasOtherAttachment()) return
+        // 附言单独发往双方可见的卡片接口。无论先写指令还是先附卡，都要在组包前检查当前文字。
+        if (botInput(text) != null) {
+            emit("助手指令不能作为附言发送，请先移除日历卡片。已保留输入。")
+            return
+        }
         val sid = currentSession()
         if (sid == null || !s.cycleReady) {
             emit("请联网并等待卡片核验后再发送")

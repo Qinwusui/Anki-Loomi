@@ -273,4 +273,27 @@ class ChatCyclesTest {
         assertFalse(h.state.cycleLoading)
         assertEquals("原有文字", h.draft)
     }
+
+    /** 先附卡或先写指令都不能把本人输入附到对方可见的卡片上。 */
+    @Test fun commandNeverBecomesACycleCaption(): Unit = runTest {
+        for (first in listOf(false, true)) {
+            val h = Host(backgroundScope)
+            val command = if (first) "/问 私人问题" else "／记账 咖啡 12元"
+            if (first) h.draft = command
+            h.cycles.attach(pending)
+            runCurrent()
+            if (!first) h.draft = command
+            h.cycles.submit(pending.token, h.draft)
+            runCurrent()
+            assertTrue(h.sent.isEmpty())
+            assertEquals(command, h.draft)
+            assertEquals(pending, h.state.pendingCycle)
+            assertFalse(h.state.cycleSending)
+            assertTrue(h.effects.isNotEmpty())
+            h.draft = "普通附言"
+            h.cycles.submit(pending.token, h.draft)
+            runCurrent()
+            assertEquals("普通附言", h.sent.single().contentMd)
+        }
+    }
 }

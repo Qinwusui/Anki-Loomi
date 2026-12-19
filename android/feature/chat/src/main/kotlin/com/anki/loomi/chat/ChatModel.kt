@@ -1535,8 +1535,8 @@ class ChatViewModel(
                 intent is Intent.Quote || intent is Intent.AttachCycle)) return
         if (s.cycleSending && (intent is Intent.Type || intent == Intent.ClearDraft)) return
         // 必须在进入普通消息队列之前分流，禁止离线自动补发机器人指令。
-        if (intent is Intent.Send && intent.sticker.isEmpty() &&
-            bots.intercept(_draft.value)) return
+        val submittedText = _draft.value
+        if (intent is Intent.Send && intent.sticker.isEmpty() && bots.intercept(submittedText)) return
         if (s.pendingCycle != null && intent.conflictsWithCycle()) {
             emit("请先移除或发送日历卡片")
             return
@@ -1691,7 +1691,9 @@ class ChatViewModel(
                         return@perform
                     }
                 }
-                val text = if (isSticker) intent.sticker else expandDraftBlocks(_draft.value, s.draftImages)
+                // 只交接通过指令分流的同一份草稿，防止异步任务读取后续输入。
+                if (!isSticker && _draft.value != submittedText) return@perform
+                val text = if (isSticker) intent.sticker else expandDraftBlocks(submittedText, s.draftImages)
                 val kind = when {
                     isSticker -> "sticker"
                     s.quote != null || s.quoteQuestion != null || s.quotePost != null || s.quoteTx != null -> "quote"

@@ -65,7 +65,7 @@ internal fun botInput(raw: String): BotInput? {
     }
 }
 
-/** 引用、插图、全屏编辑器与经期附言均保持原输入语义。 */
+/** 引用、插图和经期卡片不能和助手指令混发。全屏编辑器也走同一分流。 */
 internal fun State.botComposerEnabled(): Boolean = quote == null && quoteQuestion == null &&
     quotePost == null && quoteTx == null && pendingCycle == null && draftImages.isEmpty() && !preparingImages
 

@@ -36,7 +36,7 @@ internal fun BotDock(ui: BotUi, text: String, member: Membership, pickReceipt: (
         else emptyList()
     }
     val pending = ui.draft
-    if (pending != null && !ui.success || ui.busy != null && pending != null) {
+    if (pending != null && !ui.folded && (!ui.success || ui.busy != null)) {
         DraftCard(pending, ui, send)
     } else if (ui.busy != null || ui.scanning) {
         GlassSurface(Modifier.fillMaxWidth().testTag("bot.working")) {
@@ -75,7 +75,10 @@ internal fun BotDock(ui: BotUi, text: String, member: Membership, pickReceipt: (
                 }
             }
         }
-    } else if (pending != null) DraftCard(pending, ui, send)
+    } else if (pending != null) {
+        if (ui.folded) Action("查看待确认草稿", "bot.unfold") { send(BotEvent.FoldDraft) }
+        else DraftCard(pending, ui, send)
+    }
     ui.page?.let { page ->
         val close = { send(BotEvent.Open(null)) }
         FluentSheet(page.title, close, Modifier.testTag("bot.page.$page")) {
@@ -237,6 +240,9 @@ private fun DraftCard(draft: BotDraft, ui: BotUi, send: (BotEvent) -> Unit) {
                     }
                 }
             }
+            if (ui.unsupported) {
+                Muted("旧服务暂不能确认或取消此草稿。可先收起使用本机功能，服务升级后再处理。")
+            }
             if (!ui.success && !complete && draft.kind == BotKind.Ledger) {
                 Muted("请点编辑，逐笔核对账户、金额和其他必填项。")
             }
@@ -251,6 +257,7 @@ private fun DraftCard(draft: BotDraft, ui: BotUi, send: (BotEvent) -> Unit) {
                 Action("重写", "bot.rewrite", live) { send(BotEvent.Open(BotPage.Rewrite)) }
                 Action("取消", "bot.cancel", live) { send(BotEvent.Write(BotAction.Cancel)) }
                 Action("编辑", "bot.edit", live) { send(BotEvent.Open(BotPage.Edit)) }
+                Action("收起", "bot.fold", live) { send(BotEvent.FoldDraft) }
             }
         }
     }

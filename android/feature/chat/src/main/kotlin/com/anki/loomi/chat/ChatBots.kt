@@ -24,6 +24,9 @@ data class BotUi(
     val local: BotDraft? = null,
     val busy: BotAction? = null,
     val draft: BotDraft? = null,
+    /** 收起只影响本机显示，旧服务端草稿仍需升级后本人处理。 */
+    val folded: Boolean = false,
+    val unsupported: Boolean = false,
     val accounts: List<BotAccount> = emptyList(),
     val success: Boolean = false,
     val receiptCount: Int = 0,
@@ -49,6 +52,7 @@ sealed interface BotEvent {
     data class Write(val action: BotAction, val correction: String = "", val replace: Boolean = false) : BotEvent
     data object DismissSuccess : BotEvent
     data object Refresh : BotEvent
+    data object FoldDraft : BotEvent
     data object RetryLocal : BotEvent
     data object PreviewCloud : BotEvent
     data object Consult : BotEvent
@@ -129,7 +133,8 @@ internal class ChatBots(
                 val restored = submit(id, null)
                 currentCoroutineContext().ensureActive()
                 if (ui.busy == null && (force || ui.draft == null)) {
-                    change { copy(draft = restored.draft, accounts = restored.accounts, duplicates = emptySet(), success = false) }
+                    change { copy(draft = restored.draft, accounts = restored.accounts, duplicates = emptySet(),
+                        success = false, folded = false, unsupported = false) }
                 }
             } catch (_: RequestFailure) {
                 // 旧服务端没有此入口，普通聊天不弹出错误，实际使用时再给出升级提示。
@@ -179,6 +184,9 @@ internal class ChatBots(
     fun event(event: BotEvent): Unit {
         if (!valid) return
         when (event) {
+            BotEvent.FoldDraft -> if (ui.draft != null && !ui.success && ui.busy == null) {
+                change { copy(folded = !folded) }
+            }
             BotEvent.RetryLocal -> if (ui.page == BotPage.Local && ui.busy == null) {
                 val retry = staged ?: return
                 clearPrivate()
@@ -309,8 +317,11 @@ internal class ChatBots(
             clearSent(text)
             return true
         }
-        if (ui.draft != null && !ui.success) {
-            emit("请先处理当前草稿")
+        // 只有另建草稿才争用服务端的单个草稿位。本人表单及搜索与旧草稿相互独立。
+        val plan = input.plan(clock, ui.accounts, images)
+        if (plan is CommandPlan.Stage && ui.draft != null && !ui.success) {
+            change { copy(folded = false) }
+            emit(if (ui.unsupported) "服务升级后再处理已有草稿，本机功能仍可使用" else "请先处理当前草稿")
             return true
         }
         if (ui.success) change { copy(draft = null, success = false) }
@@ -319,7 +330,7 @@ internal class ChatBots(
             send(retry, text)
             return true
         }
-        when (val plan = input.plan(clock, ui.accounts, images)) {
+        when (plan) {
             is CommandPlan.Ask -> change { copy(page = BotPage.Clarify, prompt = text, hint = plan.hint) }
             is CommandPlan.Memory -> memory(plan.keyword)
             is CommandPlan.Edit -> change { copy(form = plan.form, prompt = text) }
@@ -412,13 +423,17 @@ internal class ChatBots(
                     BotStatus.Idle, BotStatus.Answered, BotStatus.Cancelled -> null
                 }
                 change {
-                    copy(draft = updated, accounts = accounts, duplicates = emptySet(), success = showSuccess, correction = "",
+                    copy(draft = updated, accounts = accounts, duplicates = emptySet(), success = showSuccess,
+                        folded = false, unsupported = false, correction = "",
                         page = BotPage.Replace.takeIf { result.status == BotStatus.Replace })
                 }
                 if (result.status == BotStatus.Success && !showSuccess) emit("邀请已发送")
             } catch (error: RequestFailure) {
                 emit(if (operation.action == BotAction.Consult) "云端助手暂不可用，已保留输入，可返回手动修改" else failureText(error))
                 if (operation.action == BotAction.Consult) change { copy(page = BotPage.Clarify) }
+                if (error.status in listOf(404, 405) && ui.draft != null) {
+                    change { copy(unsupported = true) }
+                }
                 if (error.status in listOf(404, 405, 503)) previewLocal(operation, original)
                 if (error.status == 409 && operation.action != BotAction.Share && operation.action != BotAction.Consult) {
                     change { copy(busy = null) }
@@ -443,7 +458,7 @@ internal class ChatBots(
     }
 }
 
-/** 以本地扫描行数为准。模型只补充分组和账户，不能合并金额相同的两笔。 */
+/** 按本机扫描逐行保留商户、交易时间和金额。相同金额也不合并，不调用云端。 */
 internal fun BotDraft.withPayments(rows: List<ScannedPayment>, accounts: List<BotAccount>, stamp: Long): BotDraft {
     if (kind != BotKind.Ledger || rows.isEmpty()) return this
     val merged = rows.matchSuggestions(entries) { it.amountCents }.map { (row, hint) ->

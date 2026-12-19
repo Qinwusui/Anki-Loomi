@@ -275,4 +275,31 @@ class BotChatUiTest {
         click("bot.update")
         ui.runOnIdle { assertEquals(listOf(first), edits.single().entries) }
     }
+
+    /** 本机收起、恢复仅隐藏草稿，不触发旧服务确认或取消。 */
+    @Test fun legacyDraftCanYieldTheCommandPanel(): Unit {
+        val seed = BotDraft("id", 1, BotKind.Decision, title = "晚饭", options = listOf("米饭", "面条"))
+        val state = mutableStateOf(BotUi(draft = seed, unsupported = true))
+        val text = mutableStateOf("")
+        val events = mutableListOf<BotEvent>()
+        ui.setContent {
+            FluentGlassTheme {
+                CompositionLocalProvider(LocalMember provides member) {
+                    ChatScreen(State(bot = state.value), draft = text.value) { event ->
+                        if (event is Intent.Bot) {
+                            events.add(event.event)
+                            if (event.event == BotEvent.FoldDraft) state.value = state.value.copy(folded = !state.value.folded)
+                        }
+                    }
+                }
+            }
+        }
+        ui.onNodeWithTag("bot.fold").performClick()
+        ui.runOnIdle { text.value = "/" }
+        ui.onNodeWithTag("bot.command.Shopping").performScrollTo().assertExists()
+        ui.runOnIdle { text.value = "" }
+        ui.onNodeWithTag("bot.unfold").performClick()
+        ui.onNodeWithTag("bot.draft").assertExists()
+        ui.runOnIdle { assertEquals(listOf(BotEvent.FoldDraft, BotEvent.FoldDraft), events) }
+    }
 }

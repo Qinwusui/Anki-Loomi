@@ -20,6 +20,20 @@ private val dayToken = Regex("""\d{4}-\d{2}-\d{2}|今天|昨天|前天|明天|�
 private val periodToken = Regex("""上个月|这个月|本月|上月|上周|这周|本周|今年|去年""")
 private val timeToken = Regex("""(?<!\d)\d{1,2}:\d{2}(?::\d{2})?(?!\d)""")
 private val accountToken = Regex("""(共同|公共|我的|个人|伴侣|对方)(?:账户|账本|账)?""")
+// 旧问答的固定查询词只走私有确定性读取，不需要模型接管。
+private val relationshipQuery = Regex(
+    "上次的?决定|决定历史|决定了什么|最终选择|确认的决定|以前的决定|决定过|已选|" +
+        "相恋(日|多久|几天|多少天)|相爱多久|谈了多久|恋爱(天数|几天|多久|多少天)|" +
+        "在一起(多久|多少年|几天|第几天|多少天|多长|了多久)|纪念日|周年|下次见面|心愿|愿望清单"
+)
+private val merchantMarker = Regex("""商户(?:\s*:\s*|\s+)""")
+private val ledgerQuery = Regex(
+    "查账|余额|花了多少|花费多少|收入多少|支出多少|消费多少|记了多少|记了几笔|花了几块|" +
+        "账单统计|账本统计|账单|账本|账目|收支|总收入|总支出|开销|支出明细|消费记录"
+)
+private val incoming = Regex("收入|收款|收到|到账|工资")
+private val outgoing = Regex("支出|付款|支付|付了|花了|消费了?")
+private val rangeSeparator = Regex("""\s*[-至到~～]\s*""")
 private val money = Regex("""(.*?)(?:付了|花了|消费了)?\s*[¥￥]?\s*([0-9]{1,9}(?:\.[0-9]{1,2})?)\s*(?:元|块)?""")
 private val decision = Regex("""(.+?)[：:？?](.+)""")
 private val product = Regex("""(.+?)\s+(\d+(?:\.\d{1,3})?)\s*([^\d\s.]+)""")
@@ -57,8 +71,8 @@ internal fun BotInput.plan(clock: Clock, accounts: List<BotAccount>, scans: List
     val intent = when {
         scans.isNotEmpty() -> BotCommand.Ledger
         command != null && command != BotCommand.Ask -> command
-        Regex("查账|余额|花了多少|花费多少|收入多少|支出多少|消费多少|记了几笔|账单|账本|收支|开销").containsMatchIn(content) -> BotCommand.Query
-        Regex("上次决定|决定历史|决定了什么|最终选择|已选|相恋|在一起|纪念日|周年|下次见面|心愿|愿望清单").containsMatchIn(content) -> BotCommand.Ask
+        ledgerQuery.containsMatchIn(content) -> BotCommand.Query
+        relationshipQuery.containsMatchIn(content) -> BotCommand.Ask
         recipient == BotIdentity.Xuan || content.startsWith("发起决定") -> BotCommand.Decide
         recipient == BotIdentity.Zhang || Regex("^(记账|记一笔|帮我记|记个账)").containsMatchIn(content) -> BotCommand.Ledger
         else -> BotCommand.entries.firstOrNull { it.page == null && content.startsWith(it.label + " ") }
@@ -68,7 +82,7 @@ internal fun BotInput.plan(clock: Clock, accounts: List<BotAccount>, scans: List
         ?: "请说明想查什么或做什么。可从助手面板选择，或修改后再试。")
     return try {
         when (intent) {
-            BotCommand.Query -> now.query(value)
+            BotCommand.Query -> now.query(value, direct = command == BotCommand.Query || content.startsWith("查账 "))
             BotCommand.Ledger -> now.entries(value, accounts, scans)
             BotCommand.Decide -> choice(value.removePrefix("发起决定"))
             BotCommand.Memory -> CommandPlan.Memory(value)
@@ -102,6 +116,8 @@ private fun ZonedDateTime.entries(value: String, accounts: List<BotAccount>, sca
             else -> accounts
         }
         val cleaned = line.replace(accountToken, "").replace("记入", "").trim()
+        if (dayToken.findAll(cleaned).count() > 1 || timeToken.findAll(cleaned).count() > 1 ||
+            periodToken.containsMatchIn(cleaned)) return null
         val date = dayToken.find(cleaned)?.value.orEmpty()
         val time = timeToken.find(cleaned)?.value
         val stamp = stamp(day(date), time?.clockTime() ?: toLocalTime())
@@ -109,8 +125,10 @@ private fun ZonedDateTime.entries(value: String, accounts: List<BotAccount>, sca
         val (label, amount) = money.matchEntire(remainder)?.destructured ?: return null
         val cents = amount.botCents()?.takeIf { it <= 99_999_999_999L } ?: return null
         if (label.any { it.isDigit() || it in ".+-−:元块" } || "转账" in label ||
-            ("收入" in label && "支出" in label) || (lines.size > 1 && label.isBlank())) return null
-        val income = label.contains("收入") || label.contains("收款")
+            (lines.size > 1 && label.isBlank())) return null
+        // 先检查完整描述，金额前的“花了”等词随后会从商户字段中移除。
+        val income = incoming.containsMatchIn(remainder)
+        if (income && outgoing.containsMatchIn(remainder)) return null
         val note = label.replace(Regex("收入|支出|收款"), "").trim()
         if (note.length > 200 || stamp !in 1..toEpochSecond()+86400) return null
         BotEntry(allowed.singleOrNull()?.id.orEmpty(), cents, if (income) "income" else "expense", "其他", note, stamp)
@@ -126,8 +144,36 @@ private fun choice(value: String): CommandPlan? {
     return if (draft.validForConfirm(emptySet())) CommandPlan.Stage(draft) else null
 }
 
+/** 必须是两个相邻时刻组成的明确范围，不能把“或”、空格及标题内容解释为分隔符。 */
+private fun String.withoutClockRange(): String? {
+    val tokens = timeToken.findAll(this).toList()
+    if (tokens.size != 2) return null
+    val (first, last) = tokens
+    val separator = substring(first.range.last + 1, last.range.first)
+    if (!rangeSeparator.matches(separator)) return null
+    return removeRange(first.range.first..last.range.last)
+}
+
+/** 只有明确指定商户或问句中“在…花了多少”一类词组才作为口语商户条件。
+ * 未知残词改为追问，避免查出误导性的零笔。直接查账仍接受任意商户名。 */
+private fun String.queryMerchant(direct: Boolean): String? {
+    val text = trim().trimEnd('?', '？', '。')
+    if (direct && !ledgerQuery.containsMatchIn(text)) return text
+    val rest = text.replace(ledgerQuery, "").trim()
+        .replace(Regex("""^(?:请问|帮我查一下|帮我查|请查|我们俩|我们|咱们|我|的|一共|总共|累计|\s)+"""), "")
+        .replace(Regex("""(?:多少钱|多少|钱|呢|了|吗|呀|啊|的|\s)+$"""), "")
+    if (rest.isEmpty()) return ""
+    if (rest.startsWith("在") && rest.length > 1) return rest.drop(1).trim()
+    return null
+}
+
 /** 常用自然周期、单日、精确时间段。缺省查本月，单独时间段按今天。 */
-private fun ZonedDateTime.query(value: String): CommandPlan? {
+private fun ZonedDateTime.query(input: String, direct: Boolean): CommandPlan? {
+    // 显式商户名按字面使用，避免把店名里的“我的”、日期或账本关键词当条件。
+    val marker = merchantMarker.find(input)
+    val literal = marker?.let { input.substring(it.range.last + 1).trim() }
+    if (literal != null && literal.length !in 1..80) return null
+    val value = if (marker == null) input else input.substring(0, marker.range.first)
     val periods = periodToken.findAll(value).toList()
     val days = dayToken.findAll(value).toList()
     val times = timeToken.findAll(value).map { it.value }.toList()
@@ -163,15 +209,12 @@ private fun ZonedDateTime.query(value: String): CommandPlan? {
         else -> stamp(first, times.last().clockTime())
     }
     if (start <= 0 || end <= start) return null
-    var rest = value.replace(dayToken, "").replace(periodToken, "").replace(accountToken, "")
-    if (times.size == 2) {
-        val range = Regex("""\d{1,2}:\d{2}(?::\d{2})?\s*[-至到~]\s*\d{1,2}:\d{2}(?::\d{2})?""")
-        if (!range.containsMatchIn(rest)) return null
-        rest = rest.replace(range, "")
-    } else rest = rest.replace(timeToken, "")
-    val merchant = rest.replace(Regex("商户[:：]?|查账|花了多少|花费多少|收入多少|支出多少|消费多少|记了几笔|余额|账单|账本|总收入|总支出|收支|开销|[？?]"), "").trim()
-    if (merchant.length > 80 || merchant.any { it in ":/" } || Regex("""\d+(?:-|月|日|点|年)|最近|上星期|本季度""").containsMatchIn(merchant)) return null
-    return CommandPlan.Query(LedgerFilter(start, end, merchant, scope, zone.id))
+    val withoutTimes = if (times.size == 2) value.withoutClockRange() ?: return null else value.replace(timeToken, "")
+    val rest = withoutTimes.replace(dayToken, "").replace(periodToken, "").replace(accountToken, "")
+    val merchant = rest.queryMerchant(direct) ?: return null
+    if (merchant.length > 80 || merchant.any { it in ":/" } || literal != null && merchant.isNotEmpty() ||
+        Regex("""\d+(?:-|月|日|点|年)|最近|上星期|本季度|还是|或者""").containsMatchIn(merchant)) return null
+    return CommandPlan.Query(LedgerFilter(start, end, literal ?: merchant, scope, zone.id))
 }
 
 /** 日程和约会先填入私人日历。提醒由本人再核对提前分钟。 */
@@ -183,7 +226,9 @@ private fun ZonedDateTime.event(value: String, command: BotCommand): CommandPlan
     val begin = times.first().clockTime()
     val finish = times.getOrNull(1)?.clockTime() ?: begin.plusHours(1)
     stamp(date, begin)
-    val title = value.replace(dayToken, "").replace(timeToken, "").trim(' ', '-', '至', '到', '~')
+    stamp(if (finish <= begin) date.plusDays(1) else date, finish)
+    val withoutTimes = if (times.size == 2) value.withoutClockRange() ?: return null else value.replace(timeToken, "")
+    val title = withoutTimes.replace(dayToken, "").trim()
     if (title.isBlank()) return null
     val plan = Plan(if (command == BotCommand.Date) "约会 · $title" else title, date.toString(), begin.toString(), finish.toString(), zone.id)
     return if (plan.valid()) CommandPlan.Edit(CommandForm.Calendar(plan, command == BotCommand.Reminder)) else null

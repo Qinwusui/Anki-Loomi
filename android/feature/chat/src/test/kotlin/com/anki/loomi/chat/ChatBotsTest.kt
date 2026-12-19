@@ -55,6 +55,8 @@ class ChatBotsTest {
     }
 
     private inner class Fixture(scope: CoroutineScope) {
+        var restored = BotResult(BotStatus.Idle)
+        val searches = mutableListOf<String>()
         var state = State(online = true)
         var text = question
         val sent = mutableListOf<BotRequest>()
@@ -65,7 +67,7 @@ class ChatBotsTest {
         val bots = ChatBots(
             member, { state }, { state = it(state) }, { scope.launch(block = it) }, { notices += it },
             { _, req ->
-                if (req == null) BotResult(BotStatus.Idle)
+                if (req == null) restored
                 else {
                     sent += req
                     failure?.let { throw RequestFailure(it, "失败") }
@@ -76,7 +78,8 @@ class ChatBotsTest {
                 if (edit != null) edits++
                 listOf(BotTrait("a", member.uid, "我的"), BotTrait("b", "other", "伴侣"))
             },
-            { emptyList() }, { ReceiptScan("sanitized", emptyList()) }, { emptyList() }, { text = it }, { if (it == text) text = "" }
+            { emptyList() }, { ReceiptScan("sanitized", emptyList()) }, { emptyList() }, { text = it }, { if (it == text) text = "" },
+            memory = { searches += it },
         )
         init { bots.bind("session", member) }
     }
@@ -352,5 +355,38 @@ class ChatBotsTest {
         assertEquals(BotPage.Clarify, f.state.bot.page)
         assertEquals("/问 怎么做比较好", f.text)
         assertNull(f.state.bot.draft)
+    }
+
+    /** 旧服务仍能读到已有草稿，私有确认和取消均不支持时保留该草稿并允许本机操作。 */
+    @Test fun unsupportedRecoveredDraftDoesNotBlockLocalCommands(): Unit = runTest {
+        val f = Fixture(this)
+        f.restored = BotResult(BotStatus.Draft, accounts, ledger)
+        testScheduler.advanceUntilIdle()
+        assertEquals(ledger, f.state.bot.draft)
+        f.failure = 404
+        for (action in listOf(BotAction.Confirm, BotAction.Cancel)) {
+            f.bots.event(BotEvent.Write(action))
+            testScheduler.advanceUntilIdle()
+            assertEquals(ledger, f.state.bot.draft)
+            assertFalse(f.state.bot.success)
+        }
+        assertEquals(listOf(BotAction.Confirm, BotAction.Cancel), f.sent.map { it.action })
+        assertTrue(f.state.bot.unsupported)
+        f.bots.event(BotEvent.FoldDraft)
+        assertTrue(f.state.bot.folded)
+        f.state = f.state.copy(online = false)
+        for (text in listOf("/购物 牛奶", "/日程 明天 10:00 开会", "/预算 200")) {
+            f.text = text
+            assertTrue(f.bots.intercept(text))
+            assertNotNull(f.state.bot.form)
+            f.bots.event(BotEvent.FinishForm(false))
+            assertEquals(ledger, f.state.bot.draft)
+        }
+        f.bots.intercept("/回忆 海边")
+        assertEquals(listOf("海边"), f.searches)
+        f.bots.event(BotEvent.FoldDraft)
+        assertFalse(f.state.bot.folded)
+        assertEquals(ledger, f.state.bot.draft)
+        assertEquals(2, f.sent.size)
     }
 }

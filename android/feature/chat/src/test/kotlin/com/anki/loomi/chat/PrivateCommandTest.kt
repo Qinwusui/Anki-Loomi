@@ -55,4 +55,52 @@ class PrivateCommandTest {
         assertTrue(parse("/日程 今天 18:00-20:00 吃饭") is CommandPlan.Edit)
         assertEquals(CommandPlan.Memory("海边"), parse("/回忆 海边"))
     }
+
+    /** 恢复旧查询词，并把问题中的角色和语气词从商户过滤条件里移除。 */
+    @Test fun conversationalQuestionsAreNotMerchantNames(): Unit {
+        for (text in listOf("/问 我们本周共同账本花了多少", "＠小账 我们这周共同账户花了多少钱？",
+            "/查账 我们本周共同账本花了多少", "/问 请问我们本周的共同账本支出多少呢")) {
+            val query = (parse(text) as CommandPlan.Query).filter!!
+            assertEquals(text, "shared", query.scope)
+            assertEquals(text, "", query.merchant)
+        }
+        for (word in listOf("总收入", "支出明细", "消费记录", "记了多少", "账目", "花了几块", "账本统计")) {
+            val query = (parse("/问 $word") as CommandPlan.Query).filter!!
+            assertEquals(word, "", query.merchant)
+        }
+        for (word in listOf("恋爱天数","恋爱几天","谈了多久","相爱多久","恋爱多久","上次的决定","以前的决定","确认的决定")) {
+            assertEquals(word, CommandPlan.Query(), parse("/问 $word"))
+        }
+        val query = (parse("/问 我们今天在星巴克花了多少钱？") as CommandPlan.Query).filter!!
+        assertEquals("星巴克", query.merchant)
+        assertEquals("我们咖啡", (parse("/查账 今天 商户：我们咖啡") as CommandPlan.Query).filter!!.merchant)
+        val literal = (parse("/查账 今天 商户：我的咖啡") as CommandPlan.Query).filter!!
+        assertEquals("我的咖啡", literal.merchant)
+        assertEquals("all", literal.scope)
+        assertEquals("星巴克", (parse("@小账 查账 今天 星巴克") as CommandPlan.Query).filter!!.merchant)
+        assertTrue(parse("/问 我们本周咖啡还是茶花了多少") is CommandPlan.Ask)
+        assertTrue(parse("/查账 今天 09:00到明天10:00") is CommandPlan.Ask)
+    }
+
+    /** 单行时间或方向冲突，整批必须追问，不能把工资记成支出。 */
+    @Test fun conflictingDateAndDirectionStopWholeBatch(): Unit {
+        for (line in listOf("昨天 今天 咖啡 15元", "09:00 10:00 咖啡 15元",
+            "支出 收入 13元", "工资到账 支出 5000元", "收到 花了 10元")) {
+            assertTrue(line, parse("/记账 早餐10元，$line") is CommandPlan.Ask)
+        }
+        val draft = (parse("/记账 工资到账 5000元，收到 红包30元，午饭10元") as CommandPlan.Stage).draft
+        assertEquals(listOf("income","income","expense"), draft.entries.map { it.type })
+    }
+
+    /** 只把明确范围当作起止时间，跨午夜校验次日，夏令时重叠和跳时不自动决定。 */
+    @Test fun ambiguousTimesAndDaylightSavingAreQuestions(): Unit {
+        for (raw in listOf("/提醒 明天 09:00 或 10:00 取件", "/日程 周一 09:00 10:00 会议",
+            "/查账 明天 09:00 或 10:00 咖啡", "/查账 今天 01:00-02:30 咖啡",
+            "/日程 今天 01:00-02:30 开车", "/约会 昨天 22:00-02:30 夜游",
+            "/日程 2026-11-01 00:15-01:30 会议", "/查账 2026-11-01 00:15-01:30 会议")) {
+            assertTrue(raw, parse(raw) is CommandPlan.Ask)
+        }
+        val valid = parse("/日程 明天 09:00 到 10:00 取件") as CommandPlan.Edit
+        assertEquals("取件", (valid.form as CommandForm.Calendar).plan.title)
+    }
 }

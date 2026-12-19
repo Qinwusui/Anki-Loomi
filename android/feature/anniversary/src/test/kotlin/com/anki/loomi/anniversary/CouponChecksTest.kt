@@ -12,6 +12,20 @@ class CouponChecksTest {
     private val change = HabitChange("pair", "t", 3, HabitAction.Coupon, coupon = buy)
     private val ticket = Coupon("t", "r", "me", 5, 1, false, CouponState.Ready)
 
+    /** 首次提交尚未可见时，同内容重试沿用编号，新内容不能占用旧编号。 */
+    @Test fun editedProposalCannotReuseAnUnresolvedOperation(): Unit {
+        val draft = CouponDrafts()
+        draft.title = "早餐"
+        val old = draft.submitProposal()
+        assertEquals(old, draft.submitProposal())
+        draft.cost = "8"
+        val changed = draft.submitProposal()
+        assertNotEquals(old, changed)
+        draft.reconcile(CouponWallet("me", listOf(CouponRule(old, "me", "早餐", 5))))
+        assertEquals("8", draft.cost)
+        assertEquals(changed, draft.submitProposal())
+    }
+
     @Test fun receiptRequiresCorrectPurchaseAndCost(): Unit {
         assertFalse(offer.permits("t", buy, 4))
         assertTrue(offer.permits("t", buy, 5))

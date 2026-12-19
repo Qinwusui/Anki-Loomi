@@ -676,6 +676,58 @@ class FluentHostTest {
         node("coupon.refresh").assertExists()
     }
 
+    /** 丢回执后离线修改，重连收到旧提议不能覆盖本次编辑或重用编号。 */
+    @Test fun couponOfflineEditsSurviveDelayedProposal(): Unit {
+        val wallet = CouponWallet("mine")
+        val initial = HabitBook("", 1, emptyList(), 8, 0, 8, 0, coupons = wallet)
+        var book by mutableStateOf<HabitBook?>(initial)
+        val actions = mutableListOf<LifeAction>()
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), habits = HabitState(ready = true, book = book)),
+            { actions.add(it) }, {}, {}, {}) }
+        fun propose(): HabitIntent.Exchange {
+            node("coupon.propose").performScrollTo().performClick()
+            return ui.runOnIdle { (actions.last() as LifeAction.CheckIn).intent as HabitIntent.Exchange }
+        }
+        node("life.all").performScrollTo().performClick()
+        node("life.open.Coupon").performScrollTo().performClick()
+        node("coupon.title").performScrollTo().performTextReplacement("早餐")
+        val first = propose()
+        ui.runOnIdle { book = null }
+        node("coupon.title").performScrollTo().performTextReplacement("晚餐")
+        node("coupon.cost").performScrollTo().performTextReplacement("7")
+        val previous = CouponRule(first.id, "mine", "早餐", 5)
+        ui.runOnIdle { book = initial.copy(revision = 2, coupons = wallet.copy(rules = listOf(previous))) }
+        node("coupon.title").assertTextContains("晚餐")
+        node("coupon.cost").assertTextContains("7")
+        val second = propose()
+        assertNotEquals(first.id, second.id)
+        assertEquals(CouponOrder(CouponAction.Propose, title = "晚餐", cost = 7), second.order)
+        val now = CouponRule(second.id, "mine", "晚餐", 7)
+        ui.runOnIdle { book = initial.copy(revision = 3, coupons = wallet.copy(rules = listOf(previous, now))) }
+        node("coupon.new").performScrollTo().performClick()
+        node("coupon.cost").assertTextContains("5")
+    }
+
+    /** 旧账本只可查看，直接刷新并收到新账本后恢复兑换。 */
+    @Test fun couponRefreshRecoversFromStaleBook(): Unit {
+        val wallet = CouponWallet("mine", listOf(CouponRule("r", "partner", "早餐", 5, approved = true)))
+        val old = HabitBook("", 1, emptyList(), 8, 0, 8, 0, coupons = wallet)
+        var state by mutableStateOf(HabitState(ready = true, book = old, failure = "未能核对"))
+        var seen: LifeAction? = null
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), habits = state), { seen = it }, {}, {}, {}) }
+        node("life.all").performScrollTo().performClick()
+        node("life.open.Coupon").performScrollTo().performClick()
+        node("coupon.buy.r").assertIsNotEnabled()
+        node("coupon.stale").assertExists()
+        node("coupon.refresh").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(LifeAction.CheckIn(HabitIntent.Refresh), seen)
+            state = state.copy(book = old.copy(revision = 2), failure = "")
+        }
+        node("coupon.stale").assertDoesNotExist()
+        node("coupon.buy.r").assertIsEnabled()
+    }
+
     /** 待处理可达。本人确认购买，断线保留操作号，赠送后不能单方退款或使用。 */
     @Test fun couponConsentBuyGiftAndConfirm(): Unit {
         val rule = CouponRule("r", "partner", "周末早餐", 5)

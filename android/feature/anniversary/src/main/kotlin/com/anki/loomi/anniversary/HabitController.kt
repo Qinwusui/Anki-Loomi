@@ -214,7 +214,8 @@ internal class HabitController(
             }
         }
         if (cmd != null && (s.book == null || !connected)) return
-        update { copy(busy = true, failure = "") }
+        // 本机刷新可能失败并留下旧账本。必须等服务端新快照到达后才清除其过期提示。
+        update { copy(busy = true, failure = if (book == null) "" else failure) }
         remote = cmd != null
         work = task {
             try {

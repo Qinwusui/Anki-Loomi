@@ -17,14 +17,28 @@ import java.time.ZoneId
 internal class CouponDrafts {
     var title by mutableStateOf("")
     var cost by mutableStateOf("5")
-    var proposal by mutableStateOf(messageKey())
+    var composing by mutableStateOf(false)
+    private var proposal = messageKey()
+    private var submitted: Pair<String, String>? = null
     val purchases = mutableStateMapOf<String, String>()
 
-    /** 丢回执时，看到该操作的服务端记录才释放操作号。 */
+    /** 保存提交时的原始输入，避免重连回执覆盖后来编辑的内容。 */
+    fun submitProposal(): String {
+        val input = title to cost
+        if (submitted != null && submitted != input) proposal = messageKey()
+        submitted = input
+        return proposal
+    }
+
+    /** 发现已提交的提议时释放操作号。只有原始输入仍一致时才清空。 */
     fun reconcile(wallet: CouponWallet): Unit {
         if (wallet.rules.any { it.id == proposal && it.author == wallet.viewer }) {
-            title = ""
-            cost = "5"
+            composing = submitted != (title to cost)
+            if (!composing) {
+                title = ""
+                cost = "5"
+            }
+            submitted = null
             proposal = messageKey()
         }
         val seen = wallet.tickets.map { it.id }.toSet()
@@ -44,7 +58,6 @@ internal fun CouponPanel(s: HabitState, wallet: CouponWallet?, drafts: CouponDra
     val titles = remember(wallet) { wallet?.rules.orEmpty().associate { it.id to it.title } }
     val history = remember(tickets) { tickets.partition { it.state == CouponState.Used || it.state == CouponState.Refunded } }
     var showHistory by remember { mutableStateOf(false) }
-    var composing by remember(drafts.proposal) { mutableStateOf(false) }
     LaunchedEffect(book) { if (online) habitDrafts.reconcile(book) }
     fun submit(id: String, order: CouponOrder) {
         if (book != null && wallet != null && enabled) {
@@ -53,18 +66,22 @@ internal fun CouponPanel(s: HabitState, wallet: CouponWallet?, drafts: CouponDra
     }
     Muted("积分仅用于两人互动，不涉及真实货币。兑换、赠送和兑现记录双方可见。")
     if (s.issue.isNotBlank()) Muted(s.issue)
-    if (s.problem.isNotEmpty() && online) {
+    if (s.problem.isNotEmpty() && s.failure.isEmpty() && online) {
         LifeButton("已核对最新记录", "coupon.reviewed", enabled = !s.busy) { send(HabitIntent.Reviewed) }
     }
     if (!online) {
         Muted(if (book == null) "仅本机预览 · 联网并核对配对后才能分享和兑换，离开生活页后清除。"
             else "当前服务不支持兑换券 · 仅本机预览，离开生活页后清除。")
-        LifeButton("刷新", "coupon.refresh", enabled = !s.busy) { send(HabitIntent.Refresh) }
+    } else if (s.failure.isNotEmpty()) {
+        Muted("以下是上次同步的记录，刷新后才能操作。", Modifier.testTag("coupon.stale"))
     } else {
         Muted("已同步 · 兑换只扣我的积分，赠送不转移扣分。")
-        Pool(book, enabled, habitDrafts, send)
     }
-    if (rules.isEmpty() || composing) {
+    if (!online || s.failure.isNotEmpty()) {
+        LifeButton("刷新", "coupon.refresh", enabled = !s.busy) { send(HabitIntent.Refresh) }
+    }
+    if (online) Pool(book, enabled, habitDrafts, send)
+    if (rules.isEmpty() || drafts.composing) {
         LifeEditorInput(!s.busy, "券名和约定 · 如周末做早餐一次", drafts.title,
             Modifier.testTag("coupon.title")) { drafts.title = it }
         LifeEditorInput(!s.busy, "每张所需积分", drafts.cost, Modifier.testTag("coupon.cost")) { drafts.cost = it }
@@ -74,10 +91,10 @@ internal fun CouponPanel(s: HabitState, wallet: CouponWallet?, drafts: CouponDra
         if (valid) Text("「$title」每张 $cost 分 · 对方同意后，双方均可用个人积分兑换。")
         else Muted("请输入 1 至 80 字的约定和正整数积分。")
         if (online) LifeButton("发给伴侣确认规则", "coupon.propose", enabled = enabled && valid) {
-            if (cost != null) submit(drafts.proposal, CouponOrder(CouponAction.Propose, title = title, cost = cost))
+            if (cost != null) submit(drafts.submitProposal(), CouponOrder(CouponAction.Propose, title = title, cost = cost))
         }
-        if (rules.isNotEmpty()) LifeButton("收起", "coupon.fold") { composing = false }
-    } else LifeButton("提议新规则", "coupon.new") { composing = true }
+        if (rules.isNotEmpty()) LifeButton("收起", "coupon.fold") { drafts.composing = false }
+    } else LifeButton("提议新规则", "coupon.new") { drafts.composing = true }
     if (book == null || wallet == null) return
     val uid = wallet.viewer
     rules.forEach { rule ->

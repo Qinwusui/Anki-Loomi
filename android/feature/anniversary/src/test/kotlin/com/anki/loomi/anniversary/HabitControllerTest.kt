@@ -171,5 +171,36 @@ class HabitControllerTest {
         controller.stop()
     }
 
+    /** 本机读取失败时保留已核对过的旧快照，重试期间不得提前标为已同步。 */
+    @Test fun couponRefreshKeepsWarningUntilServerRead(): Unit = runTest {
+        val me = Membership("me", Couple("pair", status = "active", partnerId = "other"))
+        val api = mock(Api::class.java)
+        val sync = mock(Sync::class.java)
+        val old = HabitBook("pair", 1, emptyList(), 8, 0, 8, 0, coupons = CouponWallet("me"))
+        val next = old.copy(revision = 2, available = 5)
+        `when`(sync.member).thenReturn(MutableStateFlow(me))
+        `when`(sync.editHabits(eq(me.key) ?: "", eq("sid") ?: "", edit()))
+            .thenReturn(emptyList()).thenThrow(IllegalStateException()).thenReturn(emptyList())
+        `when`(api.events).thenReturn(MutableSharedFlow<Envelope>())
+        `when`(api.cardOnline).thenReturn(MutableStateFlow(true))
+        `when`(api.habits("sid")).thenReturn(old, next)
+        var state = HabitState()
+        val controller = HabitController(api, sync, { state }, { state = state.it() }, { fail("false success") },
+            { backgroundScope.launch(block = it) })
+        controller.start("sid")
+        runCurrent()
+        controller.dispatch(HabitIntent.Refresh)
+        runCurrent()
+        assertEquals(old, state.book)
+        assertTrue(state.failure.isNotEmpty())
+        controller.dispatch(HabitIntent.Refresh)
+        assertTrue(state.busy)
+        assertTrue(state.failure.isNotEmpty())
+        runCurrent()
+        assertEquals(next, state.book)
+        assertTrue(state.issue.isEmpty())
+        controller.stop()
+    }
+
     private fun edit(): (List<Habit>) -> List<Habit> = any<(List<Habit>) -> List<Habit>>() ?: { it }
 }

@@ -30,13 +30,17 @@ private val merchantMarker = Regex("""商户(?:\s*:\s*|\s+)""")
 // 只有与店名分开的日期或时刻才开始新的条件，保留“我的 今天咖啡”一类完整店名。
 private val clockHint = Regex("""\d+[:点]""")
 private val merchantSuffix = Regex(
-    """\s+(?:(?:$dayToken|$periodToken)(?=$|\s|或|还是|至|到|\d)|$clockHint)"""
+    """(?:\s+|[，,]\s*)(?:(?:$dayToken|$periodToken)""" +
+        """(?=$|\s|\p{P}|或|还是|至|到|\d|上午|下午|早上|晚上|中午|凌晨|傍晚|呢|吗|呀|啊)|$clockHint)"""
 )
 private val ledgerQuery = Regex(
     "查账|余额|花了多少|花费多少|收入多少|支出多少|消费多少|记了多少|记了几笔|花了几块|" +
         "账单统计|账本统计|账单|账本|账目|收支|总收入|总支出|开销|支出明细|消费记录"
 )
 private val incoming = Regex("收入|收款|收到|到账")
+// “买家”是交易对方，“收到买家付款”也是收款。其余动作仍需逐一检查。
+private const val buyerNoun = "买(?:家|方|主|手|受人)"
+private val buyerPhrase = Regex("""收到\s*$buyerNoun\s*的?\s*(?:付款|支付)|$buyerNoun""")
 private val outgoing = Regex("支出|付款|支付|付了|花了|消费了?|买")
 private val rangeSeparator = Regex("""\s*[-至到~～]\s*""")
 private val money = Regex("""(.*?)(?:付了|花了|消费了)?\s*[¥￥]?\s*([0-9]{1,9}(?:\.[0-9]{1,2})?)\s*(?:元|块)?""")
@@ -134,7 +138,7 @@ private fun ZonedDateTime.entries(value: String, accounts: List<BotAccount>, sca
         // 先检查完整描述，金额前的“花了”等词随后会从商户字段中移除。
         // “工资”单列可记收入，工资卡或工资账户只是描述，方向要看收付动作。
         val income = label.trim() == "工资" || incoming.containsMatchIn(remainder)
-        val expense = outgoing.containsMatchIn(remainder)
+        val expense = outgoing.containsMatchIn(remainder.replace(buyerPhrase, " "))
         if (income && expense) return null
         if (!income && !expense && "工资" in label) return null
         val note = label.replace(Regex("收入|支出|收款"), "").trim()
@@ -165,7 +169,7 @@ private fun String.withoutClockRange(): String? {
 /** 只有明确指定商户或问句中“在…花了多少”一类词组才作为口语商户条件。
  * 未知残词改为追问，避免查出误导性的零笔。直接查账仍接受任意商户名。 */
 private fun String.queryMerchant(direct: Boolean): String? {
-    val text = trim().trimEnd('?', '？', '。')
+    val text = trim()
     if (direct && !ledgerQuery.containsMatchIn(text)) return text
     val rest = text.replace(ledgerQuery, "").trim()
         .replace(Regex("""^(?:请问|帮我查一下|帮我查|请查|我们俩|我们|咱们|我|的|一共|总共|累计|\s)+"""), "")
@@ -176,7 +180,10 @@ private fun String.queryMerchant(direct: Boolean): String? {
 }
 
 /** 常用自然周期、单日、精确时间段。缺省查本月，单独时间段按今天。 */
-private fun ZonedDateTime.query(input: String, direct: Boolean): CommandPlan? {
+private fun ZonedDateTime.query(raw: String, direct: Boolean): CommandPlan? {
+    // 先处理句末标点，以免“昨天？”被当成店名。句中的分隔符保留给日期和时段校验。
+    val input = raw.trimEnd { it.isWhitespace() || it in "，,。.!！?？…;；" }
+    if (input.isEmpty() && raw.isNotBlank()) return null
     // 显式商户名按字面使用，避免把店名里的“我的”、日期或账本关键词当条件。
     val (value, literal) = merchantMarker.find(input)?.let {
         val tail = input.substring(it.range.last + 1).trim()
@@ -185,7 +192,7 @@ private fun ZonedDateTime.query(input: String, direct: Boolean): CommandPlan? {
         if (name.length !in 1..80 || clockHint.containsMatchIn(name)) return null
         // 两侧的时刻不能跨商户名拼成范围。后缀保留原分隔词，交给同一套歧义检查。
         val before = input.take(it.range.first)
-        val after = tail.drop(split)
+        val after = tail.drop(split).trimStart('，', ',')
         if (timeToken.containsMatchIn(before) && timeToken.containsMatchIn(after)) return null
         (before + after) to name
     } ?: (input to null)

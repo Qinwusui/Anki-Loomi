@@ -92,6 +92,41 @@ class PrivateCommandTest {
         }
     }
 
+    @Test fun buyerNounsAreNotPurchases(): Unit {
+        for (line in listOf("收到买家货款 50元", "收款 买方尾款 50元", "收到买主定金 50元",
+            "买受人货款到账 50元", "收到买家付款 50元", "收到买方支付的定金 50元")) {
+            val entry = (parse("/记账 $line") as CommandPlan.Stage).draft.entries.single()
+            assertEquals(line, "income", entry.type)
+            assertEquals(line, 5000L, entry.amountCents)
+        }
+        for (line in listOf("收到买家货款后买菜 50元", "收到买家付款 支出 50元", "工资卡到账后买菜 50元")) {
+            assertTrue(line, parse("/记账 $line") is CommandPlan.Ask)
+        }
+    }
+
+    @Test fun punctuationAfterMerchantDateOrTimeDoesNotChangeFilter(): Unit {
+        val yesterday = (parse("/查账 昨天 大米先生") as CommandPlan.Query).filter!!
+        for (ending in listOf("？", "?", "！", "!", "。", ".", "……", "？！", " ？ ", "，", "；")) {
+            val text = "/查账 商户：大米先生 昨天$ending"
+            assertEquals(text, yesterday, (parse(text) as CommandPlan.Query).filter)
+        }
+        for (date in listOf("昨天", "上周", "2026-02-28", "昨天 09:00-12:00", "今天 09:10:15")) {
+            val expected = (parse("/查账 $date 大米先生") as CommandPlan.Query).filter
+            for (text in listOf("/查账 商户：大米先生 $date！", "/查账 $date 商户：大米先生？",
+                "/查账 商户：大米先生，$date。", "/查账 $date 大米先生！")) {
+                assertEquals(text, expected, (parse(text) as CommandPlan.Query).filter)
+            }
+        }
+    }
+
+    @Test fun punctuationCannotHideConflictingDatesOrTimes(): Unit {
+        for (text in listOf("今天 商户：咖啡 昨天？", "商户：咖啡 昨天、今天？", "商户：咖啡 昨天，还是今天？",
+            "商户：咖啡 昨天上午？", "商户：咖啡 2026-02-29！", "商户：咖啡 昨天 09:00 或 10:00？",
+            "商户：咖啡 今天 09:00？10:00！", "商户：咖啡 今天 02:30！", "商户：咖啡 09:00-？")) {
+            assertTrue(text, parse("/查账 $text") is CommandPlan.Ask)
+        }
+    }
+
     @Test fun formsAreLocalAndReminderIsExplicit(): Unit {
         val shop = parse("/购物 牛奶 2瓶") as CommandPlan.Edit
         assertEquals(CommandForm.Product("牛奶","2","瓶"), shop.form)

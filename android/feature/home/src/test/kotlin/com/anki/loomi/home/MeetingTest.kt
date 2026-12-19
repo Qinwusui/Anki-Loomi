@@ -6,6 +6,15 @@ import org.junit.Test
 
 /** 从服务响应到位置卡的授权、精度、撤回与过期边界。 */
 class MeetingTest {
+    @Test fun meetingCameraAndDraftShareOnlyTheCurrentFixAuthorization() {
+        val identity = state.meetingMapScope()
+        assertEquals(identity, state.copy(meetingBusy = true).meetingMapScope())
+        assertNotEquals(identity, state.copy(finePermission = false).meetingMapScope())
+        assertNotEquals(identity, state.copy(revision = 3).meetingMapScope())
+        assertNotEquals(identity, state.copy(memberKey = "b/ab").meetingMapScope())
+        assertNotEquals(identity, state.copy(sharing = SharingMode.City).meetingMapScope())
+        assertNotEquals(identity, state.copy(myPresence = null).meetingMapScope())
+    }
     @Test fun staleWriteAfterInvalidationCannotRepopulateEitherPlaceOrHistory() {
         val active = agreed.copy(trend = true, trendMine = true, trendPeer = true,
             round = "r1", samples = listOf(DistanceSample(1000, 800)))

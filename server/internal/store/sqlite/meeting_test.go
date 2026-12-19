@@ -39,6 +39,7 @@ func TestMeetingTrend(t *testing.T) {
 		return r
 	}
 	aRevision := int64(1)
+	skew := int64(0)
 	save := func(uid string, lat, accuracy float64) {
 		revision := int64(1)
 		if uid == "a" {
@@ -47,7 +48,7 @@ func TestMeetingTrend(t *testing.T) {
 		t.Helper()
 		lon := 0.0
 		must(t, d.Within(ctx, uid, true, func(g store.Group) error {
-			_, e := g.Location.SaveFix(ctx, store.LocationFix{CoupleID: p.ID, Revision: revision, SampledAt: now.Unix(), Latitude: &lat, Longitude: &lon, Accuracy: accuracy}, "")
+			_, e := g.Location.SaveFix(ctx, store.LocationFix{CoupleID: p.ID, Revision: revision, SampledAt: now.Unix() + skew, Latitude: &lat, Longitude: &lon, Accuracy: accuracy}, "")
 			return e
 		}))
 	}
@@ -62,7 +63,10 @@ func TestMeetingTrend(t *testing.T) {
 	a, e := changeMeeting("a", "enable", read("a").Version)
 	must(t, e)
 	save("a", 0, 10)
+	// Received before mutual consent, even though the partner device clock leads by 11s.
+	skew = 11
 	save("b", 0.01, 10)
+	skew = 0
 	count(0)
 	if !a.TrendMine || a.Trend {
 		t.Fatal("single consent enabled")
@@ -73,7 +77,7 @@ func TestMeetingTrend(t *testing.T) {
 	if !b.Trend {
 		t.Fatal("both consented")
 	}
-	now = now.Add(time.Second)
+	now = now.Add(11 * time.Second)
 	save("a", 0, 10)
 	count(0)
 	now = now.Add(120 * time.Second)

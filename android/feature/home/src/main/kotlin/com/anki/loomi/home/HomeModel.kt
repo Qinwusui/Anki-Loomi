@@ -35,6 +35,7 @@ data class State(val partner: Presence? = null, val distance: String = "", val d
     /** 只保存当前授权版本，绝不把围栏中心带入 UI。 */
     val sharing: SharingMode = SharingMode.Off, val revision: Long = 0,
     val memberKey: String = "", val locationNotice: String = "",
+    val withdrawal: WithdrawalPhase? = null,
     val meeting: MeetingState? = null, val myArrival: Arrival? = null, val peerArrival: Arrival? = null,
     val finePermission: Boolean = false, val meetingBusy: Boolean = false, val meetingError: String = "",
     val myStale: Boolean = false, val partnerStale: Boolean = false, val locating: Boolean = false)
@@ -66,6 +67,7 @@ sealed interface Intent {
 class HomeViewModel(private val api: Api, private val sync: Sync, private val reporter: Reporter,
     private val io: CoroutineDispatcher, private val prefs: PreferencesStore, private val context: Application) : ScreenModel<State, Intent>(State()) {
     private var meetingJob: Job? = null
+    private var meetingSession = ""
     private var meetingVisible = false
     private var meetingDirty = false
     private var loading: Job? = null
@@ -81,6 +83,17 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
             api.sessions.map { it?.sessionId }.distinctUntilChanged().collect {
                 clearMeeting()
                 loadMeeting()
+            }
+        }
+        // 撤回归登录会话所有。页面即使在执行期间销毁，重开后也能看到未核实状态。
+        perform {
+            combine(sync.member, api.sessions, reporter.withdrawal.status) { member, login, pending ->
+                pending?.takeIf { it.matches(member, login) }?.phase
+            }.distinctUntilChanged().collect { phase ->
+                val previous = state.value.withdrawal
+                reduce { copy(withdrawal = phase) }
+                if (phase == WithdrawalPhase.Sending) clearMeeting()
+                else if (previous == WithdrawalPhase.Sending) loadMeeting()
             }
         }
         // 离线期间也在每条样本的七日期限清掉内存中的距离。
@@ -164,6 +177,7 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
     private fun clearMeeting() {
         meetingJob?.cancel()
         meetingJob = null
+        meetingSession = ""
         meetingDirty = false
         reduce { copy(meeting = null, meetingBusy = false, meetingError = "", finePermission = false).projectMeeting(now()) }
     }
@@ -172,6 +186,7 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
     private fun loadMeeting(command: MeetingRequest? = null) {
         val member = sync.member.value
         if (!meetingVisible || !member.writable || member.key != state.value.memberKey) return
+        if (state.value.withdrawal == WithdrawalPhase.Sending) return
         if (state.value.meetingBusy) {
             if (command == null) meetingDirty = true
             return
@@ -180,14 +195,20 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
             val current = state.value.meeting ?: return
             if (command.action == MeetingAction.Disable) {
                 if (!current.trendMine || command.round.isBlank() || command.round != current.round) return
-            } else if (command.version != current.version) return
+                // 应用负责实际撤回，页面只等结果并重读。不把任务交给 clearMeeting 取消。
+                val task = reporter.withdrawal.stop(meetingSession, command) ?: return
+                clearMeeting()
+                perform {
+                    task.join()
+                    if (sync.member.value.key == member.key && state.value.meeting == null) loadMeeting()
+                }
+                return
+            }
+            if (command.version != current.version) return
         }
         meetingJob?.cancel()
         val fine = context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        reduce {
-            copy(finePermission = fine, meetingBusy = command != null,
-                meeting = if (command?.action == MeetingAction.Disable) null else meeting).projectMeeting(now())
-        }
+        reduce { copy(finePermission = fine, meetingBusy = command != null).projectMeeting(now()) }
         meetingJob = perform {
             try {
                 val session = api.sessions.first()?.takeIf { it.user.id == member.uid } ?: throw RequestFailure(401, "会话已失效")
@@ -196,6 +217,10 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
                 ensureActive()
                 if (!meetingVisible || !sync.member.value.writable || sync.member.value.key != member.key ||
                     login?.sessionId != session.sessionId) return@perform
+                if (!meetingDirty) {
+                    meetingSession = session.sessionId
+                    reporter.withdrawal.checked(meetingSession, result)
+                }
                 reduce { acceptMeeting(result, meetingDirty, now()) }
             } catch (e: CancellationException) {
                 throw e
@@ -205,11 +230,7 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
                 val message = when ((e as? RequestFailure)?.status) {
                     404 -> "当前服务器尚未支持到达与趋势，可继续查看两人位置和见面倒计时。"
                     409 -> "约定或位置授权已变化，请刷新后重新确认。"
-                    else -> when {
-                        command == null -> "暂时无法同步，请重试。"
-                        command.action == MeetingAction.Disable -> "未确认停记和清除，可能仍在记录。请联网刷新后重试。"
-                        else -> "操作未确认，请联网刷新后重试。"
-                    }
+                    else -> if (command == null) "暂时无法同步，请重试。" else "操作未确认，请联网刷新后重试。"
                 }
                 reduce { copy(meeting = null, meetingBusy = false, meetingError = message).projectMeeting(now()) }
             } finally {

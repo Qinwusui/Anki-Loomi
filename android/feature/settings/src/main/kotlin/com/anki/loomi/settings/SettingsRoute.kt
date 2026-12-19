@@ -61,6 +61,28 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
         }
         requested = SharingMode.Off
     }
+    // 其他设备也可能已开启精确共享。仅本人主动关闭或切换城市时确认，不拦截系统撤权。
+    var pending by remember(member.key, member.writable, p.sharingRevision) { mutableStateOf<SharingMode?>(null) }
+    fun choose(mode: SharingMode) {
+        denied = false
+        requested = mode
+        when (mode) {
+            SharingMode.Off -> send(Intent.LocationMode(mode))
+            SharingMode.City -> permission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION))
+            SharingMode.Precise -> permission.launch(arrayOf(
+                Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+        }
+    }
+    pending?.let { mode ->
+        FluentSheet("确认更改位置共享", { pending = null }, Modifier.testTag("location.confirm")) {
+            val label = if (mode == SharingMode.Off) "关闭位置共享" else "改为仅城市"
+            Muted("$label 将停止记录距离趋势，并清除双方全部历史距离。再次开启需要双方重新同意。")
+            Actions {
+                Action("保留现状", "location.keep") { pending = null }
+                Action("确认更改并清除", "location.erase") { pending = null; choose(mode) }
+            }
+        }
+    }
     val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) send(Intent.Share(p.copy(keepAlive = true)))
     }
@@ -112,14 +134,7 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
                         tags = remember { SharingMode.entries.map { "location." + it.wire } },
                     ) { index ->
                         val mode = SharingMode.entries[index]
-                        denied = false
-                        requested = mode
-                        when (mode) {
-                            SharingMode.Off -> send(Intent.LocationMode(mode))
-                            SharingMode.City -> permission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION))
-                            SharingMode.Precise -> permission.launch(arrayOf(
-                                Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
-                        }
+                        if (mode == SharingMode.Precise) choose(mode) else pending = mode
                     }
                     Muted("选择关闭会撤回所有设备的位置。重新配对后需再次授权。")
                     Muted("关闭或改为仅城市会停记距离趋势并清除双方历史距离，再次开启须双方重新同意。")
@@ -128,7 +143,7 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
                 if (denied) Muted("未获相应权限，请在系统设置中授权或选择仅城市。")
                 if (p.pendingRevoke) {
                     Muted("本机已停止，全部设备撤回待同步")
-                    Action("重试撤回", "location.retry") { send(Intent.LocationMode(SharingMode.Off)) }
+                    Action("重试撤回", "location.retry", member.writable) { pending = SharingMode.Off }
                 } else if (s.locationNotice.isNotBlank()) {
                     Muted(s.locationNotice, Modifier.testTag("location.notice"))
                 }
@@ -177,7 +192,7 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
         item {
             GlassCard("配对与冷静期", "couple") {
                 if (member.writable) {
-                    if (s.confirm) Muted("解除生效后，本机将清除这段配对的账单导入批次和未完成记录。")
+                    if (s.confirm) Muted("确认解除会立即清除双方历史距离和见面地点。解除生效后，本机将清除这段配对的账单导入批次和未完成记录。")
                     Text("解除后进入 24 小时只读冷静期。期满将归档，无法继续访问。")
                     Actions {
                         FluentButton(if (s.confirm) "确认解除" else "解除配对", ButtonStyle.Danger, Modifier.testTag("unbind")) { send(Intent.Unbind) }

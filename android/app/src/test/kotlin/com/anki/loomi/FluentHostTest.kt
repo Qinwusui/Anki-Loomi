@@ -74,6 +74,7 @@ import com.anki.loomi.plaza.State as Plaza
 import com.anki.loomi.plaza.Intent as PlazaIntent
 import com.anki.loomi.plaza.Thread as PostThread
 import com.anki.loomi.settings.SettingsScreen
+import com.anki.loomi.settings.Intent as SettingsIntent
 import com.anki.loomi.settings.MyScreen
 import com.anki.loomi.settings.MyState
 import com.anki.loomi.settings.State as Settings
@@ -88,6 +89,31 @@ import org.mockito.Mockito
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class, qualifiers = "w390dp-h844dp")
 class FluentHostTest {
+    /** 主动关闭、降级、手动重试均须确认清除，取消不触发授权或请求。 */
+    @Test fun trendSharingChangesRequireConfirmation() {
+        val sent = mutableListOf<SharingMode>()
+        var privacy by mutableStateOf(Privacy(sharing = SharingMode.Precise))
+        paired {
+            SettingsScreen(Settings(privacy = privacy), {}) {
+                if (it is SettingsIntent.LocationMode) sent.add(it.mode)
+            }
+        }
+        node("settings.list").performScrollToNode(hasTestTag("privacy"))
+        for (tag in listOf("location.city", "location.off")) {
+            node(tag).performScrollTo().performClick()
+            node("location.keep").performClick()
+            ui.runOnIdle { assertTrue(sent.isEmpty()) }
+        }
+        node("location.off").performClick()
+        node("location.erase").performClick()
+        ui.runOnIdle {
+            assertEquals(listOf(SharingMode.Off), sent)
+            privacy = Privacy(pendingRevoke = true)
+        }
+        node("location.retry").performScrollTo().performClick()
+        node("location.keep").performClick()
+        ui.runOnIdle { assertEquals(1, sent.size) }
+    }
     /** 预填后撤销精确权限，不能继续提交上一授权下的坐标。 */
     @Test fun meetingDraftDropsPreviousFixWhenPermissionIsRevoked() {
         val point = Presence(userId = "mine", coupleId = "ab", locationMode = "precise", locationRevision = 5,

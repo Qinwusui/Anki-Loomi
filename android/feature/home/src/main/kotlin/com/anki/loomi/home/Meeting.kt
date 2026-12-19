@@ -82,3 +82,11 @@ internal fun State.freshMeetingPoint(at: Long): Presence? = myPresence?.takeIf {
 /** 写回执与另一端失效通知交错时，先清空衍生信息，再由一次新读取恢复。 */
 internal fun State.acceptMeeting(result: MeetingState, superseded: Boolean, at: Long): State =
     copy(meeting = result.takeUnless { superseded }, meetingBusy = false, meetingError = "").projectMeeting(at)
+
+/** 编辑地图的授权边界；仅更新坐标时保留镜头，授权撤回或切换身份时销毁原实例。 */
+internal data class MeetingMapScope(
+    val member: String, val mode: SharingMode, val revision: Long, val fine: Boolean, val sourceRevision: Long?,
+)
+
+internal fun State.meetingMapScope(): MeetingMapScope =
+    MeetingMapScope(memberKey, sharing, revision, finePermission, myPresence?.locationRevision)

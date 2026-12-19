@@ -7,6 +7,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.tooling.preview.Preview
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.*
+import com.anki.loomi.sync.WithdrawalPhase
 
 /** 到达摘要保留在位置卡，完整地点预览和两组授权在同一个抽屉。 */
 @Composable
@@ -33,14 +34,23 @@ internal fun MeetingPanel(s: State, send: (MeetingRequest?) -> Unit): Unit {
         shared?.trendPeer == true && !shared.trendMine -> "查看距离趋势邀请"
         else -> "到达与距离"
     }
+    val withdrawal = when (s.withdrawal) {
+        WithdrawalPhase.Sending -> "正在确认停记和清除…"
+        WithdrawalPhase.Unconfirmed -> "未确认停记和清除，可能仍在记录。请联网刷新后重试。"
+        null -> null
+    }
+    if (withdrawal != null) Muted(withdrawal, Modifier.testTag("meeting.withdrawal"))
     Action(label, "meeting.open") { open = true }
     if (open) {
         FluentSheet("到达与距离", { open = false }, Modifier.testTag("meeting.sheet")) {
             Muted("$countdown · 两分钟内的前台精确位置才参与判断，离开前台可能漏报。")
+            if (withdrawal != null) Muted(withdrawal, Modifier.testTag("meeting.withdrawal.detail"))
             if (s.meetingError.isNotBlank()) {
                 Muted(s.meetingError)
                 Action("刷新状态", "meeting.retry") { send(null) }
-            } else if (shared == null) Muted("正在同步…")
+            } else if (s.withdrawal == WithdrawalPhase.Unconfirmed) {
+                Action("刷新状态", "meeting.retry") { send(null) }
+            } else if (shared == null && withdrawal == null) Muted("正在同步…")
             if (shared != null) {
                 PlaceDetails(shared, s.meetingBusy, send)
                 TrendDetails(shared, s.meetingBusy, s.finePermission && s.sharing == SharingMode.Precise, send)
@@ -78,7 +88,8 @@ private fun PlaceDetails(shared: MeetingState, busy: Boolean, send: (MeetingRequ
 private fun PlaceEditor(s: State, send: (MeetingRequest?) -> Unit): Unit {
     var editing by remember(s.memberKey) { mutableStateOf(false) }
     // 前台位置填入后不跨授权保留，普通网络失败仍保留本次草稿。
-    var draft by remember(s.memberKey, s.sharing, s.revision, s.finePermission) { mutableStateOf(PlaceDraft()) }
+    val mapScope = s.meetingMapScope()
+    var draft by remember(mapScope) { mutableStateOf(PlaceDraft()) }
     var manual by remember(s.memberKey) { mutableStateOf(false) }
     val value = remember(draft) { draft.value() }
     val current = s.meeting
@@ -96,9 +107,12 @@ private fun PlaceEditor(s: State, send: (MeetingRequest?) -> Unit): Unit {
         }
     }
     Muted("缩放并点按底图选点，可再点一次更换。")
-    MeetingMap(draft.latitude.toDoubleOrNull(), draft.longitude.toDoubleOrNull(),
-        draft.radius.toIntOrNull()?.coerceIn(50, 1000) ?: 100) { lat, lon ->
-        draft = draft.copy(latitude = lat.toString(), longitude = lon.toString())
+    // 只清空草稿无法重置原生地图镜头，授权失效必须销毁整个地图子树。
+    key(mapScope) {
+        MeetingMap(draft.latitude.toDoubleOrNull(), draft.longitude.toDoubleOrNull(),
+            draft.radius.toIntOrNull()?.coerceIn(50, 1000) ?: 100) { lat, lon ->
+            draft = draft.copy(latitude = lat.toString(), longitude = lon.toString())
+        }
     }
     FluentInput("地点名（最多 60 字）", draft.name, Modifier.testTag("meeting.name")) { draft = draft.copy(name = it) }
     FluentInput("半径（50 至 1000 米）", draft.radius, Modifier.testTag("meeting.radius")) { draft = draft.copy(radius = it) }

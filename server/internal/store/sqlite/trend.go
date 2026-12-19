@@ -33,7 +33,12 @@ func (s *scope) enableTrend(ctx context.Context) error {
 	case started > 0 || initiator == s.uid:
 		return store.Conflict
 	default:
-		started = s.now
+		// A previously accepted device timestamp can lead the server by maxClockSkew.
+		// Both future fixes must pass the upper bound captured in this consent transaction.
+		if err = s.t.QueryRowContext(ctx, `SELECT max(?,coalesce(max(sampled_at),0))
+           FROM partner_presence WHERE couple_id=?`, s.now, s.cid).Scan(&started); err != nil {
+			return fmt.Errorf("fence pre-consent samples: %w", err)
+		}
 	}
 	generation := id()
 	if err = exec(ctx, s.t, "DELETE FROM trend.consents WHERE couple=?", s.cid); err != nil {

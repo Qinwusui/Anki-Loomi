@@ -12,6 +12,21 @@ import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** Only the authenticated cooling response invalidates a 409. */
+    @Test fun deskCoolingIsNotAnOrdinaryConflict(): Unit = runTest {
+        var cooling = true
+        val engine = MockEngine {
+            respond(if (cooling) """{"error":"cooling_off"}""" else """{"error":"conflict"}""", HttpStatusCode.Conflict)
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            val change = DeskRequest("pair", DeskOp.Remove, "id")
+            try { api.desk("s", change); fail() } catch (e: RequestFailure) { assertEquals(403, e.status) }
+            cooling = false
+            try { api.desk("s", change); fail() } catch (e: RequestFailure) { assertEquals(409, e.status) }
+        }
+    }
+
     /** Desk requests must never fall back to an unscoped nudge on a legacy server. */
     @Test fun deskSessionAndPair(): Unit = runTest {
         var count = 0
@@ -30,10 +45,10 @@ class TransportTest {
             val api = Api(storage, StandardTestDispatcher(testScheduler), client)
             val q = DeskRequest("pair", DeskOp.List)
             try { api.desk("wrong", q); fail() } catch (e: RequestFailure) { assertEquals(401, e.status) }
-            try { api.desk("s", q.copy(action = DeskOp.Nudge)); fail() } catch (e: RequestFailure) { assertEquals(404, e.status) }
+            try { api.desk("s", q.copy(action = DeskOp.Nudge, id = "attempt")); fail() } catch (e: RequestFailure) { assertEquals(404, e.status) }
             try { api.desk("s", q); fail() } catch (_: IllegalArgumentException) { }
             assertEquals(listOf(listOf(123)), api.desk("s", q).rows.single().ink)
-            api.desk("s", q.copy(action = DeskOp.Nudge))
+            api.desk("s", q.copy(action = DeskOp.Nudge, id = "attempt"))
             assertEquals(4, count)
         }
     }

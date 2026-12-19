@@ -252,7 +252,7 @@ func (a *API) data(c *gin.Context) (any, error) {
 	case "presence/me":
 		op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.OwnPresence(ctx) }
 	case "ldr/nudge":
-		return a.sendNudge(ctx, uid, "")
+		return a.sendNudge(ctx, uid, "", "")
 	case "plaza/posts":
 		x, e := body[store.Post](c, write)
 		if e != nil {
@@ -527,7 +527,8 @@ func (a *API) data(c *gin.Context) (any, error) {
 }
 
 // sendNudge preserves the original chat message and events for both entry points.
-func (a *API) sendNudge(ctx context.Context, uid, expected string) (any, error) {
+func (a *API) sendNudge(ctx context.Context, uid, expected, requestID string) (any, error) {
+	fresh := true
 	var nudgeRow store.Row
 	var nudgePair store.Pair
 	e := a.Pairs.Within(ctx, uid, true, func(g store.Group) error {
@@ -536,13 +537,25 @@ func (a *API) sendNudge(ctx context.Context, uid, expected string) (any, error) 
 		}
 		nudgePair = g.Pair
 		var err error
-		nudgeRow, err = g.Chat.NudgeMessage(ctx)
+		if expected == "" {
+			nudgeRow, err = g.Chat.NudgeMessage(ctx)
+			return err
+		}
+		// Desktop retries use the chat transaction's UUIDv7 reservation and unique client_msg_id.
+		// Never acknowledge a different message or resurrect a recall with the same key.
+		const text = "[[loomi:nudge]]"
+		nudgeRow, fresh, err = g.Chat.Send(ctx, store.Message{ClientMsgID: requestID, MsgType: "text", ContentMD: text})
+		if err == nil && !fresh && (nudgeRow["msg_type"] != "text" || nudgeRow["content_md"] != text || nudgeRow["recalled_at"] != nil) {
+			return store.Conflict
+		}
 		return err
 	})
 	if e != nil {
 		return nil, e
 	}
-	a.Hub.Publish(nudgePair, uid, "chat.message", nudgeRow)
-	a.Hub.Publish(nudgePair, uid, "ldr.nudge", gin.H{"ok": true})
+	if fresh {
+		a.Hub.Publish(nudgePair, uid, "chat.message", nudgeRow)
+		a.Hub.Publish(nudgePair, uid, "ldr.nudge", gin.H{"ok": true})
+	}
 	return gin.H{"ok": true, "id": nudgeRow["id"], "seq": nudgeRow["seq"]}, nil
 }

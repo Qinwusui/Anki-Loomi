@@ -472,6 +472,7 @@ private fun Connecting(logout: suspend () -> Unit) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator()
             Text("正在同步配对信息…")
+            Muted("联网核实配对后，可在传情页恢复本机草稿", Modifier.testTag("connecting.desk"))
             Action("退出登录", "connecting.logout") { scope.launch { safely { logout() } } }
         }
     }

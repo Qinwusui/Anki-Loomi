@@ -14,7 +14,7 @@ func (a *API) desk(c *gin.Context) (any, error) {
 	}
 	ctx, uid := c.Request.Context(), user(c).ID
 	if q.Action == store.DeskNudge {
-		return a.sendNudge(ctx, uid, q.Couple)
+		return a.sendNudge(ctx, uid, q.Couple, q.ID)
 	}
 	var result store.DeskResult
 	var pair store.Pair

@@ -76,4 +76,6 @@ data class DeskRotation(val slot: Long = -1, val before: Long = 0, val current: 
 /** 不落盘远端便签。桌面刷新与手动草稿共用配对锁原子更新。 */
 @Serializable
 data class DeskLocal(val settings: DeskSettings = DeskSettings(), val draft: DeskDraft = DeskDraft(),
-    val rotation: DeskRotation = DeskRotation())
+    val rotation: DeskRotation = DeskRotation(),
+    /** 只有用户再次确认后才复用待确认的想你编号，不排入自动发送队列。 */
+    val pendingNudge: String = "")

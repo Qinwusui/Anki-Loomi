@@ -164,7 +164,11 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
 
     private var lastArchiveScope: Pair<String, String>? = null
 
-    suspend fun refresh(): Membership = gate.withLock {
+    /** 只有重新核实当前登录和配对后才允许读取传情分区。 */
+    suspend fun refresh(): Membership = refreshMembership(recoverDesk = true)
+
+    private suspend fun refreshMembership(recoverDesk: Boolean): Membership = gate.withLock {
+        val permit = deskAccess.value
         val session = api.sessions.first()
         val next = if (session?.user?.hasGender != true) Membership() else Membership(session.user.id, api.couple())
         // 老服务、代理或不存在的路由都可能返回同样的 404。只有当前登录的二次证明可清档。
@@ -182,6 +186,10 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                 receiveLock.withLock { markers.retainNotice(timeline(), session?.user?.id, verified) }
             }
             current.value = next
+            val verified = if (next.writable && session != null) DeskAccess(next.key, session.sessionId) else null
+            // 权限错误触发的立即复核不得自动重试同一笔被拒请求。仅在后续常规核实后恢复。
+            if (permit != verified && (recoverDesk || permit?.copy(denied = false) != verified) &&
+                deskAccess.compareAndSet(permit, verified)) deskChanged()
 
             safely { retryPurges() }
             val keep = next.financeRetention(confirmedAbsent = absent)
@@ -200,6 +208,12 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     /** 在应用进程作用域中启动。轮询弥补配对状态没有 WS 事件的问题。 */
     suspend fun run(): Unit = coroutineScope {
         safely { clearLegacyWidget() }
+        // 宿主处理复核，避免失效事件取消发起请求的页面或桌面协程时连带取消复核。
+        launch {
+            deskAccess.collect { access ->
+                if (access?.denied == true) safely { refreshMembership(recoverDesk = false) }
+            }
+        }
         launch { readings() }
         launch { safely { retryPurges() } }
         launch { safely { scheduled.clearStaging() } }
@@ -216,6 +230,8 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             // 同一会话补选成功后立即启动配对查询；补选前不启动位置、通话或情侣连接。
             api.sessions.map { it?.takeIf { s -> s.user.hasGender }?.sessionId }.distinctUntilChanged().collectLatest { sid ->
                 current.value = Membership()
+                deskAccess.value = null
+                deskChanged()
                 // 退出和换号不依赖服务端在线。暂未核实配对时仅比对登录账号。
                 safely {
                     receiveLock.withLock {
@@ -1053,16 +1069,42 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         context.getSharedPreferences("loomi_widget", Context.MODE_PRIVATE).edit { clear() }
     }
 
+    /** 只授予当前会话，拒绝事件不能阻断换号后的新关系。 */
+    private data class DeskAccess(val owner: String, val session: String, val denied: Boolean = false)
+    private val deskAccess = MutableStateFlow<DeskAccess?>(null)
+
+    /** 桌面与页面共用同一权限屏障，阻止迟到的列表响应重新显示正文。 */
+    fun deskAllowed(member: Membership, session: String): Boolean =
+        member.writable && member.key == current.value.key && current.value.writable &&
+            deskAccess.value == DeskAccess(member.key, session)
+
+    /** 冷静期已由网络层与普通 409 冲突分开。失效时先清投影，再由同步宿主核实。 */
+    suspend fun deskRequest(member: Membership, session: String, request: DeskRequest): DeskPage {
+        require(request.couple == member.pair.id)
+        deskLocal(member, session)
+        val result = try { api.desk(session, request) } catch (e: RequestFailure) {
+            val expected = DeskAccess(member.key, session)
+            if ((e.status == 401 || e.status == 403) && deskAccess.compareAndSet(expected, expected.copy(denied = true))) {
+                deskChanged()
+            }
+            throw e
+        }
+        deskLocal(member, session)
+        return result
+    }
+
     /** 配对切换和草稿写入共用同一把锁，网络请求始终在锁外执行。 */
     suspend fun deskLocal(member: Membership, session: String,
         change: ((DeskLocal) -> DeskLocal)? = null): DeskLocal = withContext(io) {
         gate.withLock {
+            require(deskAllowed(member, session))
             checkFavoriteOwner(member.key, session)
             val dao = archive()
             val raw = dao.read(member.key, "desk")
             val old = raw?.let { codec.decodeFromString<DeskLocal>(it) } ?: DeskLocal()
             val next = change?.invoke(old) ?: old
             checkFavoriteOwner(member.key, session)
+            require(deskAllowed(member, session))
             if (next != old) dao.put(Snapshot(member.key, "desk", codec.encodeToString(next)))
             if (next.settings != old.settings) deskChanged()
             next

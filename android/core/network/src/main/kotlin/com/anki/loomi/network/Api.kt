@@ -33,6 +33,9 @@ enum class DriveService {
         val configured: DriveService get() = if (BuildConfig.TRAVEL_OSRM) Osrm else Offline
     }
 }
+/** 409 还可能只是请求编号冲突，只有冷静期响应应立即撤销传情访问。 */
+@Serializable private data class DeskError(val error: String = "")
+
 @Serializable private data class DriveResponse(val code: String, val routes: List<DriveDuration> = emptyList())
 @Serializable private data class DriveDuration(val duration: Double)
 
@@ -347,13 +350,25 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     /** 独立端点防止旧服务静默忽略配对校验。只有明确回执才能清空编辑器。 */
     suspend fun desk(session: String, request: DeskRequest): DeskPage = withContext(io) {
         require(session.isNotEmpty() && request.couple.isNotEmpty())
-        val body = codec.encodeToString(request)
+        require(request.action != DeskOp.Nudge || request.id.isNotBlank())
+        val response = authorized(session) { token ->
+            client.post("$base/api/v1/ldr/notes") {
+                bearerAuth(token)
+                contentType(ContentType.Application.Json)
+                setBody(codec.encodeToString(request))
+            }
+        }
+        if (response.status == HttpStatusCode.Conflict) {
+            val error = try { codec.decodeFromString<DeskError>(response.bodyAsText()).error }
+            catch (_: IllegalArgumentException) { null }
+            if (error == "cooling_off") throw RequestFailure(403, "配对已进入冷静期")
+        }
         if (request.action == DeskOp.Nudge) {
-            val receipt = call<Accepted>("ldr/notes", body, expectedSessionId = session)
+            val receipt = decode<Accepted>(response)
             require(receipt.ok && receipt.id.isNotBlank() && receipt.seq > 0)
             DeskPage(request.couple, emptyList(), false)
         } else {
-            val page = call<DeskPage>("ldr/notes", body, expectedSessionId = session)
+            val page = decode<DeskPage>(response)
             require(page.couple == request.couple && page.rows.size <= 20)
             require(page.rows.all { DeskDraft(text = it.text, ink = it.ink).valid && it.seq > 0 })
             page

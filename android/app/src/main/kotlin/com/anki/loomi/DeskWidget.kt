@@ -110,7 +110,7 @@ internal class DeskWidgets(
     private suspend fun refresh(trigger: DeskTrigger): Unit {
         val (member, sid, online, version, slot) = trigger
         val target = deskTarget(member, sid)
-        if (target.isBlank()) return
+        if (target.isBlank() || !sync.deskAllowed(member, sid)) return
         val local = sync.deskLocal(member, sid)
         val prefs = local.settings
         val zone = ZoneId.systemDefault()
@@ -120,13 +120,14 @@ internal class DeskWidgets(
         show(DeskFrame(target, if (online) "恋屿 · 传情" else "离线 · 打开草稿"))
         if (!online) return
         val before = local.rotation.cursor(slot)
-        val result = api.desk(sid, DeskRequest(member.pair.id, DeskOp.Rotate, before = before))
+        val result = sync.deskRequest(member, sid, DeskRequest(member.pair.id, DeskOp.Rotate, before = before))
         val row = result.rows.singleOrNull()?.takeIf { it.active } ?: return
         val latest = sync.deskLocal(member, sid) {
             if (it.settings == prefs && version == sync.deskChanges.value)
                 it.copy(rotation = DeskRotation(slot, before, row.seq)) else it
         }
-        if (version != sync.deskChanges.value || latest.settings != prefs || !api.cardOnline.first()) return
+        if (!api.cardOnline.first() || version != sync.deskChanges.value || latest.settings != prefs ||
+            !sync.deskAllowed(member, sid)) return
         val visible = prefs.preview(target, sync.member.value, sid, true, now(), ZoneId.systemDefault(), row)
         show(DeskFrame(target, if (visible == null) "有便签 · 正文已隐藏" else "恋屿 · 传情", visible))
     }

@@ -6,17 +6,18 @@ import com.anki.loomi.network.Api
 import com.anki.loomi.sync.FocusView
 import com.anki.loomi.sync.Sync
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 
 /** 计时在同步层维护。当前会话只保留本人打开的习惯预览。 */
 @Immutable
 data class DuoPanel(
     val view: FocusView = FocusView(), val busy: Boolean = false, val targets: List<FocusTarget>? = null,
-    val hidden: String = "", val error: String = "",
+    val hidden: String = "", val error: String = "", val receiptPending: Boolean = false,
 ) {
     /** 不让旧完成提示遮挡新邀请。 */
     val visible: Boolean get() = view.state?.let {
         it.invite != null || it.mine.isNotBlank() ||
-            (it.finished?.let { done -> done.id != hidden && !done.marked } == true && it.active.isEmpty())
+            (!receiptPending && it.finished?.let { done -> done.id != hidden && !done.marked } == true && it.active.isEmpty())
     } == true
 }
 
@@ -51,16 +52,34 @@ internal class DuoController(
                 if (latest != null && latest.couple != member.pair.id) return@collect
                 val done = latest?.finished
                 // 首次绑定先查回执，避免重新进入聊天时闪现已处理的提示。
-                val receipt = if (done != null && !done.marked && done.id != state().hidden)
-                    sync.focusReceipt(member.key, session) else ""
+                val receipt = if (done != null && !done.marked && done.id != state().hidden) {
+                    try {
+                        sync.focusReceipt(member.key, session)
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) {
+                        // 回执仅决定是否提示完成。暂缓提示，保留计时和退出选择，下一次投影重试。
+                        if (!stillBound(session)) return@collect
+                        null
+                    }
+                } else ""
                 currentCoroutineContext().ensureActive()
                 reduce {
                     val keep = value.online && latest?.finished == view.state?.finished
                     copy(view = value, targets = if (keep) targets else null,
-                        hidden = if (receipt == done?.id) receipt else hidden)
+                        hidden = if (receipt != null && receipt == done?.id) receipt else hidden, receiptPending = receipt == null)
                 }
             }
         }
+    }
+
+    /** 回执读取失败也可能源于会话撤销，未能确认原身份时忽略本次投影。 */
+    private suspend fun stillBound(session: String): Boolean {
+        val login = try { api.sessions.first() }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { return false }
+        val current = sync.member.value
+        return login?.sessionId == session && login.user.id == member.uid &&
+            current.writable && current.key == member.key
     }
 
     private suspend fun read(session: String): DuoState? =

@@ -31,6 +31,8 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
+private const val FOCUS_RECEIPT = "receipt.focus-completion"
+
 /** 新消息与已读、撤回事件共用一个有序流，避免先撤销再补发通知。 */
 sealed interface ChatNotice {
     data class Incoming(val message: Message) : ChatNotice
@@ -282,7 +284,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                         }
                         while (isActive) {
                             try {
-                                timers.submit(session, DuoRequest(identity.pair.id, DuoAction.Read))
+                                timers.refreshLive(session, identity.pair.id)
                             } catch (e: CancellationException) { throw e }
                             catch (_: Exception) { timers.offline() }
                             val interval = if (duo.value.online) 60_000L else 5_000L
@@ -762,8 +764,32 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             }
         }
 
+    /** 完成提示沿用加密聊天回执分区，解绑时与其他 receipt.* 一并清除。 */
+    suspend fun focusReceipt(key: String, session: String, hide: String? = null): String = withContext(io) {
+        gate.withLock {
+            checkFavoriteOwner(key, session)
+            val dao = archive()
+            if (hide != null) {
+                require(hide.isNotBlank())
+                dao.put(Snapshot(key, FOCUS_RECEIPT, hide))
+            }
+            val result = hide ?: dao.read(key, FOCUS_RECEIPT).orEmpty()
+            checkFavoriteOwner(key, session)
+            result
+        }
+    }
+
+    /** 本机确认与收起完成提示同一笔落盘，保留手动复查入口。 */
+    suspend fun markFocusHabit(key: String, session: String, target: FocusTarget, at: Long): Unit {
+        editHabitRows(key, session, target.timer) { target.markLocal(it, current.value.uid, at) }
+    }
+
     /** 仅本机打卡与解绑共用配对锁，拒绝跨登录或带积分的快照。 */
     suspend fun editHabits(key: String, session: String, edit: (List<Habit>) -> List<Habit>): List<Habit> =
+        editHabitRows(key, session, null, edit)
+
+    private suspend fun editHabitRows(key: String, session: String, timer: String?,
+        edit: (List<Habit>) -> List<Habit>): List<Habit> =
         withContext(io) {
             gate.withLock {
                 val identity = current.value
@@ -773,7 +799,11 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                 val next = edit(old)
                 require(next.distinctBy { it.id }.size == next.size && next.all { it.privateFor(identity.uid) })
                 require(current.value.key == key && api.sessions.first()?.sessionId == session)
-                if (next != old) dao.put(lifeSnapshot(key, "habits", codec.encodeToString(next)))
+                val changes = buildList {
+                    if (next != old) add(lifeSnapshot(key, "habits", codec.encodeToString(next)))
+                    if (timer != null) add(Snapshot(key, FOCUS_RECEIPT, timer))
+                }
+                if (changes.isNotEmpty()) dao.saveBillImports(changes)
                 next
             }
         }
@@ -1100,9 +1130,9 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         val state = duo.value.state
         when {
             duo.value.missing -> legacyFocus(who, session, value)
-            value != null -> {
-                api.personalFocus(session, value)
-                timers.submit(session, DuoRequest(who.pair.id, DuoAction.Read))
+            value != null && state != null -> {
+                val minutes = ((value.endsAt - now() + 30) / 60).toInt()
+                timers.submit(session, DuoRequest(who.pair.id, DuoAction.Start, state.key, minutes, value.title))
             }
             state != null && state.mine.isNotBlank() ->
                 timers.submit(session, DuoRequest(who.pair.id, DuoAction.Stop, state.mine))

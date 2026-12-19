@@ -49,9 +49,15 @@ internal class DuoController(
             sync.duo.collect { value ->
                 val latest = value.state
                 if (latest != null && latest.couple != member.pair.id) return@collect
+                val done = latest?.finished
+                // 首次绑定先查回执，避免重新进入聊天时闪现已处理的提示。
+                val receipt = if (done != null && !done.marked && done.id != state().hidden)
+                    sync.focusReceipt(member.key, session) else ""
+                currentCoroutineContext().ensureActive()
                 reduce {
                     val keep = value.online && latest?.finished == view.state?.finished
-                    copy(view = value, targets = if (keep) targets else null)
+                    copy(view = value, targets = if (keep) targets else null,
+                        hidden = if (receipt == done?.id) receipt else hidden)
                 }
             }
         }
@@ -67,7 +73,7 @@ internal class DuoController(
         require(done.id == target.timer)
         if (target.habit.local) {
             require(done.local == target.binding && !done.marked)
-            sync.editHabits(member.key, session) { target.markLocal(it, member.uid, saved.now) }
+            sync.markFocusHabit(member.key, session, target, saved.now)
         } else require(done.marked)
         currentCoroutineContext().ensureActive()
         reduce { copy(targets = null, hidden = done.id) }
@@ -94,8 +100,8 @@ internal class DuoController(
     /** 失败不重放用户动作。丢回执时仅刷新权威状态供本人复核。 */
     fun accept(action: FocusAction, session: String): Unit {
         val before = state()
-        if (action == FocusAction.Close || action == FocusAction.Hide) {
-            reduce { copy(targets = null, hidden = if (action == FocusAction.Hide) view.state?.finished?.id.orEmpty() else hidden) }
+        if (action == FocusAction.Close) {
+            reduce { copy(targets = null) }
             return
         }
         if (before.busy || !sync.member.value.writable || sync.member.value.key != member.key) return
@@ -104,7 +110,12 @@ internal class DuoController(
         work = task {
             try {
                 when (action) {
-                    FocusAction.Close, FocusAction.Hide -> return@task
+                    FocusAction.Close -> return@task
+                    FocusAction.Hide -> {
+                        val timer = before.view.state?.finished?.id ?: return@task
+                        sync.focusReceipt(member.key, session, timer)
+                        reduce { copy(hidden = timer, targets = null) }
+                    }
                     FocusAction.Refresh -> read(session)
                     is FocusAction.Preview -> preview(session, action.id)
                     is FocusAction.Mark -> mark(session, action.target)

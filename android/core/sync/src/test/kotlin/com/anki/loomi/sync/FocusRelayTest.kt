@@ -19,7 +19,7 @@ class FocusRelayTest {
         var remote = running
         val relay = FocusRelay({ _, _ -> remote }, { _, _ -> true }, { stamp })
         relay.reset(who, "s")
-        relay.submit("s", read)
+        relay.refreshLive("s", "pair")
         assertEquals(2, relay.focus.value.size)
         relay.offline()
         stamp = 300
@@ -65,7 +65,7 @@ class FocusRelayTest {
             running
         }, { _, _ -> true }, { 10L })
         relay.reset(who, "s")
-        relay.submit("s", read)
+        relay.refreshLive("s", "pair")
         relay.legacy(listOf(clock.copy(endsAt = Long.MAX_VALUE)))
         assertEquals(running.active, relay.focus.value)
         relay.offline()
@@ -73,5 +73,28 @@ class FocusRelayTest {
         catch (_: IllegalStateException) { }
         relay.submit("s", read)
         assertEquals(0, writes)
+    }
+
+    /** A successful manual HTTP read does not subscribe the device to future exits. */
+    @Test fun manualReadWhileDisconnectedKeepsWritesClosedUntilReconnect(): Unit = runTest {
+        var remote = running
+        val relay = FocusRelay({ _, _ -> remote }, { _, _ -> true }, { 100L })
+        relay.reset(who, "s")
+        relay.refreshLive("s", "pair")
+        relay.offline()
+        relay.submit("s", read)
+        assertFalse(relay.view.value.online)
+        remote = running.copy(now = 1100, active = listOf(clock), mode = DuoMode.Choice)
+        relay.submit("s", read)
+        assertEquals(DuoMode.Choice, relay.view.value.state?.mode)
+        assertFalse(relay.view.value.online)
+        try { relay.submit("s", DuoRequest("pair", DuoAction.Continue, "mine")); fail() }
+        catch (_: IllegalStateException) { }
+        relay.refreshLive("s", "pair")
+        assertTrue(relay.view.value.online)
+        assertEquals(DuoMode.Choice, relay.view.value.state?.mode)
+        remote = remote.copy(mode = DuoMode.Solo)
+        relay.submit("s", DuoRequest("pair", DuoAction.Continue, "mine"))
+        assertEquals(DuoMode.Solo, relay.view.value.state?.mode)
     }
 }

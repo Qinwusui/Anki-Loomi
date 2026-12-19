@@ -58,7 +58,7 @@ func (s *scope) focusState(ctx context.Context) (state store.DuoState, resultErr
 	}
 	var done store.FocusFinish
 	err = s.t.QueryRowContext(ctx, `SELECT id,ends_at,local,marked FROM focus_sessions JOIN focus_members ON id=timer
- WHERE couple_id=? AND user_id=? AND active=1 AND ends_at<=? AND mode IN ('Together','Solo')
+ WHERE couple_id=? AND user_id=? AND active=1 AND ends_at<=? AND run<>'' AND mode IN ('Together','Solo')
  ORDER BY ends_at DESC LIMIT 1`, s.cid, s.uid, s.now).Scan(&done.ID, &done.End, &done.Local, &done.Marked)
 	if err == nil {
 		r.Finished = &done
@@ -106,7 +106,7 @@ func (s *scope) startTimer(ctx context.Context, timer, user, title string, end i
 // legacyFocus preserves the original array response, including its field names.
 func (s *scope) legacyFocus(ctx context.Context, start bool, x *store.Entry) (store.Rows, error) {
 	// No timer ID is supplied by older clients. Only allow them to change a plain
-	// personal timer, never one created by mutual consent (even if now continued solo).
+	// legacy personal timer. New timers always carry a focus_members guard.
 	var guarded bool
 	if err := s.t.QueryRowContext(ctx, `SELECT EXISTS(
  SELECT 1 FROM focus_sessions JOIN focus_members ON timer=id
@@ -232,7 +232,15 @@ func (s duoScope) applyFocus(ctx context.Context, q store.DuoRequest, r store.Du
 			return store.Bad
 		}
 		if q.Action == store.DuoStart {
-			return s.personalFocus(ctx, true, &store.Entry{Title: q.Title, EndsAt: s.now + int64(q.Minutes)*60})
+			// A guarded personal timer has no shared run and never qualifies for a duo credit.
+			if err := s.offer(ctx, nil); err != nil {
+				return err
+			}
+			timer := id()
+			if err := s.startTimer(ctx, timer, s.uid, q.Title, s.now+int64(q.Minutes)*60); err != nil {
+				return err
+			}
+			return exec(ctx, s.t, "INSERT INTO focus_members(timer,run,mode) VALUES(?,'','Solo')", timer)
 		}
 		if len(r.Active) != 0 || r.Invite != nil {
 			return store.Conflict

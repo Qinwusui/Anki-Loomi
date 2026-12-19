@@ -36,6 +36,11 @@ func TestDuoFocusRace(t *testing.T) {
 	act := func(user, action, key string) store.DuoState { v, e := apply(user, action, key); must(t, e); return v }
 	read := func(user string) store.DuoState { return act(user, "Read", "") }
 	invite := func() string { return act("a", "Invite", read("a").Key).Key }
+	act("b", "Start", read("b").Key)
+	now = now.Add(901 * time.Second)
+	if read("b").Finished != nil {
+		t.Fatal("personal timer cannot grant a duo reward")
+	}
 	expired := invite()
 	now = now.Add(6 * time.Minute)
 	if _, e := apply("b", "Accept", expired); e == nil || read("b").Invite != nil {

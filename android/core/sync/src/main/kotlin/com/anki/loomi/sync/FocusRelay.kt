@@ -73,7 +73,14 @@ internal class FocusRelay(
     }
 
     /** 接口缺失只在只读探测时确认，写入失败绝不改投旧接口。 */
-    suspend fun submit(session: String, command: DuoRequest): DuoState? {
+    suspend fun submit(session: String, command: DuoRequest): DuoState? =
+        exchange(session, command, false)
+
+    /** 仅连接作用域的首次读取和持续轮询能恢复在线写入。单次 HTTP 刷新只核对快照。 */
+    suspend fun refreshLive(session: String, pair: String): DuoState? =
+        exchange(session, DuoRequest(pair, DuoAction.Read), true)
+
+    private suspend fun exchange(session: String, command: DuoRequest, live: Boolean): DuoState? {
         val expected = owner ?: throw CancellationException()
         return gate.withLock {
             checkOwner(expected, session, command.couple)
@@ -87,15 +94,16 @@ internal class FocusRelay(
             checkOwner(expected, session, command.couple)
             synchronized(this) {
                 if (owner !== expected) throw CancellationException()
+                val online = live || current.value.online
                 if (result == null) {
                     if (!current.value.missing) active.value = emptyList()
-                    current.value = FocusView(online = true, missing = true)
+                    current.value = FocusView(online = online, missing = true)
                 } else {
                     require(result.couple == command.couple)
                     val mine = result.active.singleOrNull { it.userId == expected.who.uid }
                     require(result.mine == mine?.id.orEmpty() && (mine == null) == (result.mode == DuoMode.Idle))
                     active.value = result.active
-                    current.value = FocusView(result, online = true, stamp = elapsed())
+                    current.value = FocusView(result, online = online, stamp = elapsed())
                 }
             }
             result

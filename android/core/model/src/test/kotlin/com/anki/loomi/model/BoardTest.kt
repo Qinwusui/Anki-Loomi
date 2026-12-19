@@ -133,4 +133,20 @@ class BoardTest {
         assertEquals(3, fork.view("fork").ink.size)
         assertEquals(3L, fork.next()?.base)
     }
+
+    /** 等待保存时本人前一笔收到回执、对方又擦除它，副本仍需包含当时的全部本机前缀。 */
+    @Test fun delayedLocalCopyKeepsTheReviewedPrefixAndNewerLiveEdits() {
+        val later = offline.copy(id = "later", points = listOf(7))
+        val shown = book.enqueue(offline, "me").enqueue(later, "me")
+        val selected = shown.pending("a").last().row
+        val erase = BoardRow(4, "other", BoardOp(BoardKind.Erase, "e", "a", target = offline.id))
+        val live = shown.merge(listOf(BoardRow(3, "me", offline), erase), "me")
+        val saved = shown.copyLocal("a", selected, "副本", "me", "b", destination = live)
+        assertEquals(listOf(line, later), saved.view("a").ink.map { it.op })
+        assertEquals(2L, saved.pending("b").first().row.op.base)
+        assertEquals(listOf(line.points, offline.points, later.points), saved.view("b").ink.map { it.op.points })
+        assertEquals(live.rows, saved.rows)
+        assertEquals(live.pending("a"), saved.pending("a"))
+        assertTrue(saved.pending("b").all { it.local })
+    }
 }

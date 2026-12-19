@@ -123,7 +123,8 @@ internal fun BoardSheet(book: BoardBook, uid: String, online: Boolean, notice: S
                             selected = target
                         } else if (action == BoardPrompt.Copy && history?.seq == 0L) {
                             val target = messageKey()
-                            edit { it.copyLocal(board, history, name, uid, target) }
+                            // 另存依据当前预览；排队期间的新回执和对方操作只更新写入目标。
+                            edit { latest -> book.copyLocal(board, history, name, uid, target, destination = latest) }
                             selected = target
                         } else {
                             val id = messageKey()

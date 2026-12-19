@@ -138,13 +138,14 @@ data class BoardBook(
         return copy(rows = rows.takeWhile { it.seq <= anchor }, drafts = same).view(board)
     }
 
-    /** 本机历史另存仅重放所选操作之前的内容，不携带之后的笔画。 */
-    fun copyLocal(board: String, row: BoardRow, name: String, uid: String, id: String): BoardBook {
+    /** 从点击时的快照取共享版本和本机前缀，只将副本加入写盘时的 [destination]，保留并发编辑。 */
+    fun copyLocal(board: String, row: BoardRow, name: String, uid: String, id: String,
+        destination: BoardBook = this): BoardBook {
         val batch = through(board, row)
         val first = batch.first().row.op
         val create = if (first.kind == BoardKind.Create) first.copy(id = id, board = id, name = name)
             else BoardOp(BoardKind.Create, id, id, name = name, source = board, base = view(board).version)
-        return fork(create, batch, uid, localOnly = true)
+        return destination.fork(create, batch, uid, localOnly = true)
     }
 
     /** 主动另存时新建编号，旧笔画与擦除在副本上按原顺序重放，绝不回写旧板。 */

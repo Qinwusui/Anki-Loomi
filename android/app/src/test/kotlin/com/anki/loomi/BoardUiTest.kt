@@ -175,4 +175,30 @@ class BoardUiTest {
             assertTrue(next.pending("fork").all { it.local })
         }
     }
+
+    /** 点击另存后暂缓入库，让对方先擦除预览里的共享笔画，再执行原来的保存操作。 */
+    @Test fun copyingLocalHistoryPinsSharedVersionBeforeDelayedSave() {
+        val mine = line.op.copy(id = "mine", points = listOf(250))
+        val original = BoardBook(listOf(create, line), supported = false, example = false)
+            .enqueue(mine, "me").merge(emptyList(), "me")
+        var save: ((BoardBook) -> BoardBook)? = null
+        ui.setContent {
+            FluentGlassTheme { BoardSheet(original,"me",true,"", {}, { save = it }, {}, {}) }
+        }
+        node("history").performScrollTo().performClick()
+        node("copy").performScrollTo().performClick()
+        node("create").performScrollTo().performClick()
+        ui.runOnIdle {
+            val erase = BoardRow(3, "peer", BoardOp(BoardKind.Erase, "erase", "id", target = "line"))
+            val newer = original.merge(listOf(erase), "me")
+            val saved = requireNotNull(save).invoke(newer)
+            val fork = saved.boards.single { it.id != "id" }
+            assertEquals(listOf("peer", "me"), saved.view(fork.id).ink.map { it.actor })
+            assertEquals(2L, fork.base)
+            assertEquals(listOf(mine), saved.view("id").ink.map { it.op })
+            assertEquals(erase, saved.rows.last())
+            assertTrue(saved.pending(fork.id).all { it.local })
+            assertNull(saved.next())
+        }
+    }
 }

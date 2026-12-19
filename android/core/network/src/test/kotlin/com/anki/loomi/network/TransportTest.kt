@@ -27,6 +27,24 @@ class TransportTest {
         }
     }
 
+    /** A bare proxy 409 must not be interpreted as a definitive rejection of an earlier nudge. */
+    @Test fun onlyExplicitNudgeConflictIsTerminal(): Unit = runTest {
+        var reply = "{}"
+        val engine = MockEngine { respond(reply, HttpStatusCode.Conflict) }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            val q = DeskRequest("pair", DeskOp.Nudge, messageKey())
+            for (body in listOf("<html>", "{}", """{"error":"unknown"}""")) {
+                reply = body
+                try { api.desk("s", q); fail() } catch (_: IllegalArgumentException) { }
+            }
+            reply = """{"error":"cooling_off"}"""
+            try { api.desk("s", q); fail() } catch (e: RequestFailure) { assertEquals(403, e.status) }
+            reply = """{"error":"conflict"}"""
+            try { api.desk("s", q); fail() } catch (e: RequestFailure) { assertEquals(409, e.status) }
+        }
+    }
+
     /** Desk requests must never fall back to an unscoped nudge on a legacy server. */
     @Test fun deskSessionAndPair(): Unit = runTest {
         var count = 0

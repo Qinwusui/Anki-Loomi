@@ -143,12 +143,20 @@ internal class DeskController(
     }
 
     /** 先持久化请求编号。超时、页面关闭或重启均不代发，用户确认重试时复用同一个编号。 */
-    private suspend fun nudge(): Unit {
+    private suspend fun nudge(): String {
         val id = sync.deskLocal(who, session) {
             if (it.pendingNudge.isBlank()) it.copy(pendingNudge = messageKey()) else it
         }.pendingNudge
-        request(DeskRequest(who.pair.id, DeskOp.Nudge, id))
+        val result = try {
+            request(DeskRequest(who.pair.id, DeskOp.Nudge, id))
+            "已发送到聊天"
+        } catch (e: RequestFailure) {
+            // 上次消息已撤回等终态冲突不能继续重放。其余失败仍需保留编号，防止重复发送。
+            if (e.status != 409) throw e
+            "上一次想你已无法继续。如需重新发送，请再点一次「发送想你」。"
+        }
         sync.deskLocal(who, session) { if (it.pendingNudge == id) it.copy(pendingNudge = "") else it }
+        return result
     }
 
     /** 重要修改只有用户触发时才执行，重入期间冻结编辑器。 */
@@ -186,7 +194,6 @@ internal class DeskController(
                 if (!api.cardOnline.first()) return@perform "仅本机 · 请联网后重试"
                 if (view.mode == DeskMode.Nudge) {
                     nudge()
-                    "已发送到聊天"
                 } else {
                     val value = view.draft
                     require(value.valid && value.id.isNotEmpty())

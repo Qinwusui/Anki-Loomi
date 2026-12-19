@@ -140,6 +140,54 @@ class DeskReviewTest {
         }
     }
 
+    /** 服务已投递、客户端丢回执，聊天撤回后重放得到终态冲突。仅下次手动点击才能换号。 */
+    @Test fun recalledNudgeConflictRetiresOnlyTheOldAttempt(): Unit = runTest {
+        exercise {
+            failSend = IOException()
+            runPage { act(DeskAction.Mode(DeskMode.Nudge)); act(DeskAction.Send) }
+            val old = nudges.single()
+            assertEquals(old, sync.deskLocal(member, "s").pendingNudge)
+            val chat = Message("mid", pair.id, member.uid, old, 1, "text", "[[loomi:nudge]]")
+            db.timeline().receive(member.key, listOf(chat))
+            sync.recalled(member, chat.id, now())
+            assertTrue(chat.id in db.timeline().recalledIDs(member.key))
+            sync = fresh()
+            sync.refresh()
+            failSend = RequestFailure(409, "conflict")
+            runPage {
+                act(DeskAction.Mode(DeskMode.Nudge))
+                act(DeskAction.Send)
+                assertEquals(listOf(old, old), nudges)
+                assertTrue(sync.deskLocal(member, "s").pendingNudge.isEmpty())
+                assertTrue(state.value.result.contains("上一次"))
+            }
+            failSend = null
+            sync = fresh()
+            sync.refresh()
+            runPage {
+                act(DeskAction.Mode(DeskMode.Nudge))
+                assertEquals(2, nudges.size)
+                act(DeskAction.Send)
+                assertEquals(3, nudges.size)
+                assertNotEquals(old, nudges.last())
+                assertTrue(sync.deskLocal(member, "s").pendingNudge.isEmpty())
+            }
+        }
+    }
+
+    /** 授权失效、冷静期与暂时不可用没有终态回执，重开后必须继续沿用原编号。 */
+    @Test fun nudgeDenialDoesNotRetireTheAttempt(): Unit = runTest {
+        exercise {
+            for (status in listOf(503, 401, 403)) {
+                failSend = RequestFailure(status, "unavailable")
+                runPage { act(DeskAction.Mode(DeskMode.Nudge)); act(DeskAction.Send) }
+                sync.refresh()
+                assertEquals(nudges.first(), sync.deskLocal(member, "s").pendingNudge)
+            }
+            assertEquals(1, nudges.distinct().size)
+        }
+    }
+
     @Test fun rejectedMutationClearsBothProjectionsButConflictDoesNot(): Unit = runTest {
         exercise {
             rows = listOf(entry)

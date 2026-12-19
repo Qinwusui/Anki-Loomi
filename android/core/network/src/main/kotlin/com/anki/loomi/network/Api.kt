@@ -362,6 +362,8 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
             val error = try { codec.decodeFromString<DeskError>(response.bodyAsText()).error }
             catch (_: IllegalArgumentException) { null }
             if (error == "cooling_off") throw RequestFailure(403, "配对已进入冷静期")
+            // 只有服务端明确的 conflict 才能结束上次想你；代理或未知回执仍按结果未确认处理。
+            require(request.action != DeskOp.Nudge || error == "conflict")
         }
         if (request.action == DeskOp.Nudge) {
             val receipt = decode<Accepted>(response)

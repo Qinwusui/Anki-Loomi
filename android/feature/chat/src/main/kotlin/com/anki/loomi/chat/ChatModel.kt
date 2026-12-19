@@ -66,6 +66,8 @@ data class BubbleItem(
     /** 只由服务端信封标志确定，不从文字推断。 */
     val isCycleCard: Boolean = false,
     val chatCard: ChatCard? = null,
+    /** 未识别的服务端卡片仍可展示兼容摘要，但不能作为普通文字翻译。 */
+    val unknownCard: Boolean = false,
     /** 服务端确认的原件与缩略图配对，撤回后为空。 */
     val attachments: List<ChatAttachment> = emptyList(),
     /** 本地待发任务，收到相同 clientMsgId 后移除。 */
@@ -191,11 +193,14 @@ data class State(
     val imageText: ImageTextView? = null,
     /** 普通话转写只停留于当前会话，关闭面板即清除。 */
     val voiceText: VoiceTextView? = null,
+    /** 只在当前页面展示，不进入可恢复状态或聊天记录。 */
+    val translation: TranslationView? = null,
 )
 
 sealed interface Intent {
     data class Image(val action: ImageAction) : Intent
     data class Voice(val action: VoiceAction) : Intent
+    data class Translate(val action: TranslationAction) : Intent
     data class Create(val action: CreationAction) : Intent
     data class Stars(val action: StarAction) : Intent
     data class Schedule(val action: ScheduleAction) : Intent
@@ -538,6 +543,7 @@ fun buildChatItems(
                 contentMd = if (file == null) m.cycleCaption() else "",
                 attachments = attachments,
                 chatCard = chatCard,
+                unknownCard = m.botCard != null && chatCard == null,
                 isCycleCard = m.cycleCard == 1 && m.recalledAt == null,
                 mediaId = file?.mediaId ?: m.mediaId,
                 quoteMsgId = m.quoteMsgId,
@@ -611,6 +617,9 @@ class ChatViewModel(
         { next -> reduce { copy(creation = next) } }, ::perform)
     private val imageText = ChatImageText({ state.value.imageText }, { next -> reduce { copy(imageText = next) } },
         ::canReadImage, ::readImage, ::copyImageText, creation::reviewImage, ::perform)
+    private val translator = LocalTranslation(io)
+    private val translation = ChatTranslation({ state.value }, { next -> reduce { copy(translation = next) } },
+        ::canTranslate, translator::prepare, translator::translate, ::perform)
     private val voiceModel by lazy { VoiceModel(File(context.noBackupFilesDir, "speech")) }
     private val voiceText = ChatVoiceText({ state.value.voiceText }, { next -> reduce { copy(voiceText = next) } },
         ::canReadVoice, { consent -> withContext(io) { voiceModel.prepare(consent) } }, ::readVoice, ::perform)
@@ -703,6 +712,7 @@ class ChatViewModel(
                     scheduleSession = active
                     imageText.clear()
                     voiceText.clear()
+                    translation.clear()
                     creation.clear()
                     stars.clear()
                     schedulePreviewJob?.cancel()
@@ -720,6 +730,10 @@ class ChatViewModel(
                 if (image != null && (image.source.message == notice.id || image.id in notice.media)) imageText.clear()
                 val voice = state.value.voiceText?.target
                 if (voice != null && (voice.source.message == notice.id || voice.id in notice.media)) voiceText.clear()
+                val translated = state.value.translation?.target
+                if (translated != null && (translated.source.message == notice.id || translated.voiceId in notice.media)) {
+                    translation.clear()
+                }
                 stars.recalled(notice.id)
                 cycles.forget(notice.id)
                 expiredMedia.addAll(notice.media)
@@ -902,6 +916,9 @@ class ChatViewModel(
                             it.seq == target.source.seq && it.imageChoices().any { option -> option.value == target.id } }) imageText.clear()
                 }
                 if (state.value.voiceText?.target?.visible(items) == false) voiceText.clear()
+                state.value.translation?.let { view ->
+                    if (view.target.original(items, state.value.voiceText) != view.original) translation.clear()
+                }
                 val previews = pendingPreviews(items)
                 reduce { copy(items = items, hasMore = page.hasMore, media = media - pendingUris + previews,
                     pageReady = true) }
@@ -1033,7 +1050,7 @@ class ChatViewModel(
 
     /** 除了可见气泡，还要核对原配对的持久化撤回标记、原件和登录会话。 */
     private suspend fun canReadOriginal(
-        owner: String, source: ChatSource, id: String, session: String, matches: (Message, Membership) -> Boolean,
+        owner: String, source: ChatSource, id: String?, session: String, matches: (Message, Membership) -> Boolean,
     ): Boolean {
         if (member.key != owner || session != scheduleSession || currentSession() != session) return false
         val timeline = sync.timeline()
@@ -1043,6 +1060,12 @@ class ChatViewModel(
         return currentSession() == session && session == scheduleSession && id !in expiredMedia &&
             matches(row, sync.member.value)
     }
+
+    /** 文字或原语音必须仍在当前会话可读，翻译器不接触消息附件与账户信息。 */
+    private suspend fun canTranslate(target: TranslationTarget, original: String, session: String): Boolean =
+        canReadOriginal(target.owner, target.source, target.voiceId, session) { row, active ->
+            target.matches(row, active, original)
+        }
 
     /** 限制到页面仍能选中的原图。 */
     private suspend fun canReadImage(target: ChatImage, session: String): Boolean =
@@ -1327,6 +1350,7 @@ class ChatViewModel(
     /** 聊天窗口退出后不阻塞已经离屏的预览。 */
     internal fun mediaWindow(active: Boolean) {
         transfers.chatActive(active)
+        translation.setVisible(active)
         if (!active) {
             imageText.clear()
             voiceText.clear()
@@ -1478,7 +1502,11 @@ class ChatViewModel(
             return
         }
         when (intent) {
-            is Intent.Voice -> voiceText.accept(intent.action, scheduleSession ?: return)
+            is Intent.Translate -> translation.accept(intent.action, scheduleSession ?: return)
+            is Intent.Voice -> {
+                translation.clear()
+                voiceText.accept(intent.action, scheduleSession ?: return)
+            }
             is Intent.Image -> imageText.accept(intent.action, scheduleSession ?: return)
             is Intent.Create -> creation.accept(intent.action, scheduleSession ?: return)
             is Intent.Stars -> stars.accept(intent.action, scheduleSession ?: return)

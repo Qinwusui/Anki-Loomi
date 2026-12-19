@@ -226,7 +226,13 @@ fun ChatScreen(
     val member = LocalMember.current
     var sheet by rememberSaveable { mutableStateOf<Sheet?>(null) }
     val voice = s.voiceText
-    if (voice != null && voice.target.owner == member.key && member.writable && !LocalCycleHidden.current) {
+    val translated = s.translation
+    val visible = member.writable && !LocalCycleHidden.current
+    if (translated != null && translated.target.owner == member.key && visible &&
+        translated.target.source.message !in LocalDecisions.current?.invitations.orEmpty() &&
+        remember(translated, s.items, voice) { translated.target.original(s.items, voice) == translated.original }) {
+        TranslationSheet(translated, send)
+    } else if (voice != null && voice.target.owner == member.key && visible) {
         VoiceTextSheet(voice, send)
     }
     val image = s.imageText
@@ -535,7 +541,7 @@ fun ChatScreen(
                                     pageReady = s.pageReady,
                                     initialUnread = s.initialUnread,
                                     canRead = member.writable && sheet == null && s.bot.page == null && !confirm && !moreOpen &&
-                                        !fullEditorOpen && s.imageText == null && s.voiceText == null && s.creation.source == null && !s.stars.open && previewPhoto == null && s.openedMedia == null &&
+                                        !fullEditorOpen && s.imageText == null && s.voiceText == null && s.translation == null && s.creation.source == null && !s.stars.open && previewPhoto == null && s.openedMedia == null &&
                                         reactPickerTarget == null && selection.uris.isEmpty() &&
                                         s.receipt == null && !LocalChatCovered.current && !requestCall &&
                                         !s.searching && s.targetSeq == 0L && LocalNoticeJump.current == null,
@@ -1721,6 +1727,11 @@ private fun ChatBubbleRow(
                             },
                             imageChoices = if (pressedImage == null) images else
                                 listOfNotNull(images.firstOrNull { it.value == pressedImage }),
+                            onTranslate = {
+                                menuOpen = false
+                                val target = TranslationTarget(owner, ChatSource(item.messageId, item.seq))
+                                onMediaAction(Intent.Translate(TranslationAction.Start(target)))
+                            },
                             onReadVoice = { id ->
                                 menuOpen = false
                                 val target = ChatVoice(owner, ChatSource(item.messageId, item.seq), id)
@@ -2275,6 +2286,7 @@ private fun MessageGlassMenuPopup(
     imageChoices: List<IndexedValue<String>>,
     onReadImage: (String) -> Unit,
     onReadVoice: (String) -> Unit,
+    onTranslate: () -> Unit,
     onCreate: () -> Unit,
     onStar: () -> Unit,
     onCopy: () -> Unit,
@@ -2374,6 +2386,12 @@ private fun MessageGlassMenuPopup(
                         if (showQuote && item.seq > 0 && writable && !item.recalled) {
                             if (!LocalCycleHidden.current && !item.isCycleCard && item.chatCard == null &&
                                 item.msgType != "system") {
+                                if (item.messageId !in LocalDecisions.current?.invitations.orEmpty()) {
+                                    val direction = remember(item) { item.translationBody()?.suggestTranslation() }
+                                    if (direction != null) {
+                                        TranslateButton(direction, "chat.translate.${item.messageId}", onTranslate)
+                                    }
+                                }
                                 item.voiceId()?.let { id ->
                                     MessageGlassActionItem(
                                         icon = Icons.Rounded.Mic,

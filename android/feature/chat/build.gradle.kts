@@ -23,6 +23,7 @@ dependencies {
     implementation(project(":core:sync"))
     implementation(project(":core:network"))
     implementation(libs.vosk)
+    implementation(libs.mlkit.translate)
     implementation(libs.okhttp)
     implementation(libs.media)
     implementation(libs.player)

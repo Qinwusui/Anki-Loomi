@@ -49,6 +49,87 @@ class ChatMediaUiTest {
         return State(items = buildChatItems(listOf(row), emptyList(), "me"))
     }
 
+    /** 长按普通文字只展示有署名的入口，不读取模型。 */
+    @Test fun translationMenuNeedsExplicitTap(): Unit {
+        state = received("markdown", null, "Good evening")
+        open()
+        node("message.m").performSemanticsAction(SemanticsActions.OnLongClick)
+        node("chat.translate.m").assertExists()
+        ui.onNodeWithContentDescription("Google Translate", useUnmergedTree = true).assertExists()
+        node("translation.sheet").assertDoesNotExist()
+        node("chat.translate.m").performSemanticsAction(SemanticsActions.OnClick)
+        ui.runOnIdle {
+            val target = TranslationTarget(member.key, ChatSource("m", 1))
+            assertEquals(Intent.Translate(TranslationAction.Start(target)), events.filterIsInstance<Intent.Translate>().single())
+        }
+    }
+
+    /** 仅在有本机转写时翻译，面板关闭或失去身份后不展示先前译文。 */
+    @Test fun translateVoiceAndReturnWithoutRetranscribing(): Unit {
+        val source = ChatSource("m", 1)
+        val target = TranslationTarget(member.key, source, "raw")
+        val voice = VoiceTextView(ChatVoice(member.key, source, "raw"), VoiceText.Found("晚上好"))
+        state = received("voice", null).copy(pageReady = true, voiceText = voice)
+        open()
+        node("voiceText.translate").performClick()
+        val view = TranslationView(target, "晚上好", TranslateDirection.ToEnglish, TranslationResult.NeedsModel)
+        ui.runOnIdle {
+            assertTrue(Intent.Translate(TranslationAction.Start(target)) in events)
+            state = state.copy(translation = view)
+        }
+        ui.onNodeWithText("30 MB", substring = true).assertExists()
+        node("translation.download").performClick()
+        val found = view.copy(result = TranslationResult.Found("Good evening"))
+        ui.runOnIdle {
+            assertTrue(Intent.Translate(TranslationAction.Download(target)) in events)
+            state = state.copy(translation = found)
+        }
+        ui.onNodeWithContentDescription("Google Translate", useUnmergedTree = true).assertExists()
+        ui.onNodeWithText("Good evening").assertExists()
+        ui.onNodeWithText("晚上好").assertDoesNotExist()
+        node("translation.toggle").performClick()
+        ui.runOnIdle {
+            assertTrue(Intent.Translate(TranslationAction.Toggle(target)) in events)
+            state = state.copy(translation = found.copy(showOriginal = true))
+        }
+        ui.onNodeWithText("晚上好").assertExists()
+        ui.onNodeWithText("Good evening").assertDoesNotExist()
+        node("translation.reverse").performClick()
+        node("translation.close").performClick()
+        ui.runOnIdle {
+            assertTrue(Intent.Translate(TranslationAction.Reverse(target)) in events)
+            assertTrue(Intent.Translate(TranslationAction.Close) in events)
+            state = state.copy(translation = null)
+        }
+        node("voiceText.result").assertExists()
+        ui.runOnIdle {
+            assertTrue(events.none { it is Intent.Voice || it is Intent.Viewed })
+            state = state.copy(translation = found.copy(target = target.copy(owner = "other/pair")))
+        }
+        ui.onNodeWithText("Good evening").assertDoesNotExist()
+    }
+
+    /** 失败时保留聊天原文，重试、取消都由本人操作，面板遮挡时不标已读。 */
+    @Test fun failedTranslationKeepsOriginalAndBlocksReadPosition(): Unit {
+        val target = TranslationTarget(member.key, ChatSource("m", 1))
+        val view = TranslationView(target, "Good evening", TranslateDirection.ToChinese, TranslationResult.Failed)
+        state = received("markdown", null, "Good evening").copy(pageReady = true, translation = view)
+        open()
+        node("translation.original").assertExists()
+        node("translation.retry").performClick()
+        ui.runOnIdle {
+            assertTrue(Intent.Translate(TranslationAction.Retry(target)) in events)
+            assertTrue(events.none { it is Intent.Viewed })
+            state = state.copy(translation = view.copy(result = TranslationResult.Translating))
+        }
+        node("translation.close").performClick()
+        ui.runOnIdle {
+            assertTrue(Intent.Translate(TranslationAction.Close) in events)
+            state = state.copy(translation = null)
+        }
+        ui.runOnIdle { assertTrue(Intent.Viewed(1) in events) }
+    }
+
     /** 仅长按已送达语音打开菜单，仍需主动点击才进入本机转写。 */
     @Test fun voiceMenuOffersTranscriptionWithoutOpeningIt(): Unit {
         state = received("voice", null)

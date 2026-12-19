@@ -31,7 +31,14 @@ internal fun VoiceTextSheet(view: VoiceTextView, send: (Intent) -> Unit): Unit {
             VoiceText.Unavailable -> Text("无法读取语音，请检查网络后重试。")
             VoiceText.Engine -> Text("本机语音识别引擎暂不可用。")
             VoiceText.Empty -> Text("没有听清普通话。")
-            is VoiceText.Found -> Text(result.text, Modifier.testTag("voiceText.result"))
+            is VoiceText.Found -> {
+                Text(result.text, Modifier.testTag("voiceText.result"))
+                TranslateButton(TranslateDirection.ToEnglish, "voiceText.translate") {
+                    val voice = view.target
+                    val target = TranslationTarget(voice.owner, voice.source, voice.id)
+                    send(Intent.Translate(TranslationAction.Start(target)))
+                }
+            }
         }
         if (result is VoiceText.Failure) {
             Action("重试", "voiceText.retry") { send(Intent.Voice(VoiceAction.Read(view.target))) }

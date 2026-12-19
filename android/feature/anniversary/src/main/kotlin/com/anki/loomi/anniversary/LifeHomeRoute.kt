@@ -46,7 +46,7 @@ fun LifeHomeRoute(anniversary: () -> Unit, chat: () -> Unit, finance: () -> Unit
     }
 }
 
-private enum class Panel { Coupons, Collection, Travel, Habits, Chores, Shopping, Tasks, Exchange, Calendar, All, Pending, Device }
+private enum class Panel { Cottage, Coupons, Collection, Travel, Habits, Chores, Shopping, Tasks, Exchange, Calendar, All, Pending, Device }
 
 /** 首页保留常驻纪念和待处理，手机单栏、平板双栏复用同一内容。 */
 @Composable
@@ -126,6 +126,7 @@ fun LifeHomeScreen(
             LifeShortcut.Todo -> panel = Panel.Tasks
             LifeShortcut.Shopping -> panel = Panel.Shopping
             LifeShortcut.Chores -> panel = Panel.Chores
+            LifeShortcut.Cottage -> panel = Panel.Cottage
             LifeShortcut.Coupon -> panel = Panel.Coupons
             LifeShortcut.Habit -> panel = Panel.Habits
             LifeShortcut.Travel -> panel = Panel.Travel
@@ -213,6 +214,9 @@ fun LifeHomeScreen(
                 send(LifeAction.Travel(it))
             }
         }
+        Panel.Cottage -> FluentSheet("小屋", ::close, Modifier.imePadding().testTag("life.cottage")) {
+            CottagePanel(habits, coupons?.viewer, habitDrafts) { send(LifeAction.CheckIn(it)) }
+        }
         Panel.Coupons -> FluentSheet("兑换券", ::close, Modifier.imePadding().testTag("life.coupons")) {
             CouponPanel(habits, coupons, couponDrafts, habitDrafts) { send(LifeAction.CheckIn(it)) }
         }
@@ -259,7 +263,10 @@ fun LifeHomeScreen(
                 LifeButton("家务 · ${chores.problem}", "life.chore.issue") { panel = Panel.Chores }
             }
             if (habits.issue.isNotEmpty()) {
-                LifeButton("打卡与积分 · ${habits.issue}", "life.habit.issue") { panel = Panel.Habits }
+                val label = if (habits.cottageReview) "小屋" else "打卡与积分"
+                LifeButton("$label · ${habits.issue}", "life.habit.issue") {
+                    panel = if (habits.cottageReview) Panel.Cottage else Panel.Habits
+                }
             }
             if (couponPending > 0) {
                 LifeButton("兑换券 · $couponPending 项待确认", "life.coupon.pending") { panel = Panel.Coupons }

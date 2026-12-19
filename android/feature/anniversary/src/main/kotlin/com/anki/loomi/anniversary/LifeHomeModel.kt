@@ -23,7 +23,7 @@ import java.time.Instant
 enum class LifeShortcut(val label: String, val available: Boolean = true) {
     Calendar("日历"), Chat("聊天"), Decision("一起决定"), Finance("账本"),
     Todo("待办"), Shopping("购物"), Chores("家务"),
-    Habit("打卡"), Travel("旅行"), Collection("收藏"), Coupon("兑换券")
+    Habit("打卡"), Travel("旅行"), Collection("收藏"), Coupon("兑换券"), Cottage("小屋")
 }
 
 /** 生活首页的宿主事件、刷新及偏好操作。 */

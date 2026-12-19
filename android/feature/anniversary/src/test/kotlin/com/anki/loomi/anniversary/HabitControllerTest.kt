@@ -202,5 +202,60 @@ class HabitControllerTest {
         controller.stop()
     }
 
+    /** 旧确认与跨账号请求无效，回执缺失只刷新，不能重发或提示成功。 */
+    @Test fun cottageLostReceiptAndStaleQuote(): Unit = runTest {
+        val me = Membership("me", Couple("pair", status = "active", partnerId = "other"))
+        val api = mock(Api::class.java)
+        val sync = mock(Sync::class.java)
+        val members = MutableStateFlow(me)
+        val old = HabitBook("pair", 4, emptyList(), 0, 3, 0, 0, coupons = CouponWallet("me"))
+        val room = Cottage("2026-12-20", listOf(Decoration("Lantern", 3)))
+        val book = old.copy(cottage = room)
+        val order = CottageOrder(CottageAction.Buy, item = "Lantern", price = 3, pool = 3)
+        val buy = HabitIntent.Visit("pair", "me", 4, "op", order)
+        val cmd = HabitChange("pair", "op", 4, HabitAction.Cottage, cottage = order)
+        val paid = book.copy(revision = 5, pool = 0, cottage = room.copy(
+            purchases = listOf(DecorationReceipt("op", "me", "Lantern", 3, 123))))
+        `when`(sync.member).thenReturn(members)
+        `when`(sync.editHabits(eq(me.key) ?: "", eq("sid") ?: "", edit())).thenReturn(emptyList())
+        `when`(api.events).thenReturn(MutableSharedFlow<Envelope>())
+        `when`(api.cardOnline).thenReturn(MutableStateFlow(true))
+        `when`(api.habits("sid")).thenReturn(old, book, paid, paid.copy(coupons = null))
+        `when`(api.changeHabit(cmd, "sid")).thenAnswer { throw RequestFailure(503, "") }
+        var state = HabitState()
+        val controller = HabitController(api, sync, { state }, { state = state.it() }, { fail("false success") },
+            { backgroundScope.launch(block = it) })
+        controller.start("sid")
+        runCurrent()
+        controller.dispatch(buy)
+        controller.dispatch(HabitIntent.Refresh)
+        runCurrent()
+        assertEquals(book, state.book)
+        controller.dispatch(buy.copy(viewer = "other"))
+        controller.dispatch(buy.copy(couple = "other"))
+        controller.dispatch(buy.copy(revision = 3))
+        controller.dispatch(buy.copy(order = order.copy(price = 2)))
+        members.value = me.copy(uid = "other")
+        controller.dispatch(buy)
+        runCurrent()
+        assertEquals(book, state.book)
+        members.value = me
+        controller.dispatch(buy)
+        controller.dispatch(buy)
+        runCurrent()
+        assertNull(state.book)
+        assertTrue(state.issue.isNotEmpty())
+        controller.dispatch(HabitIntent.Refresh)
+        runCurrent()
+        assertEquals(paid, state.book)
+        controller.dispatch(buy)
+        runCurrent()
+        verify(api, times(1)).changeHabit(cmd, "sid")
+        controller.dispatch(HabitIntent.Refresh)
+        runCurrent()
+        assertNull(state.book)
+        controller.stop()
+    }
+
     private fun edit(): (List<Habit>) -> List<Habit> = any<(List<Habit>) -> List<Habit>>() ?: { it }
 }

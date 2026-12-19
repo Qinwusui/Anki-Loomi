@@ -34,7 +34,7 @@ func TestCouponMigration(t *testing.T) {
 	defer func() { must(t, restored.Close()) }()
 	var v int
 	must(t, restored.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v))
-	if v != 35 {
+	if v != 36 {
 		t.Fatal("old server could discard debits", v)
 	}
 	must(t, restored.Within(ctx, "a", false, func(g store.Group) error {

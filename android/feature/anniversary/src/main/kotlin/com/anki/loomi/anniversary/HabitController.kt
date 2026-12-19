@@ -19,6 +19,8 @@ sealed interface HabitIntent {
     data class Change(val row: Habit, val action: HabitAction, val date: LocalDate? = null) : HabitIntent
     /** 绑定当前确认页的双方身份、积分版本和唯一操作号。 */
     data class Exchange(val couple: String, val viewer: String, val revision: Long, val id: String, val order: CouponOrder) : HabitIntent
+    /** 锁定养护日或购买报价，切换登录或配对后不能提交。 */
+    data class Visit(val couple: String, val viewer: String, val revision: Long, val id: String, val order: CottageOrder) : HabitIntent
     data class Give(val id: String, val revision: Long, val amount: Long) : HabitIntent
 }
 
@@ -27,7 +29,7 @@ sealed interface HabitIntent {
 data class HabitState(
     val ready: Boolean = false, val busy: Boolean = false, val local: List<Habit> = emptyList(),
     val book: HabitBook? = null, val problem: String = "", val now: Instant = Instant.now(),
-    val saved: Long = 0, val failure: String = "",
+    val saved: Long = 0, val failure: String = "", val cottageReview: Boolean = false,
 ) {
     /** 冲突等待本人核对，网络错误可在重新读取后单独消除。 */
     val issue: String get() = problem.ifEmpty { failure }
@@ -59,9 +61,16 @@ internal class HabitController(
     // 前台切换只保留同一登录下的待核对标记，不保留积分或共享内容。
     private var reviewSession: String? = null
 
-    private fun requireReview(): Unit {
+    private var reviewCottage = false
+
+    /** 回执不明时从待处理回原页核对，不自动重发或重新确认。 */
+    private fun requireReview(cottage: Boolean): Unit {
         reviewSession = session
-        update { copy(problem = "记录或积分已变化，请核对最新明细") }
+        reviewCottage = cottage
+        update {
+            copy(cottageReview = cottage, problem = if (cottage) "请刷新并核对养护和购买明细，变更后需重新确认"
+                else "记录或积分已变化，请核对最新明细")
+        }
     }
 
     private fun active(): Boolean = session.isNotBlank() && sync.member.value.key == member.key && sync.member.value.writable
@@ -71,7 +80,7 @@ internal class HabitController(
         stop()
         session = id
         if (!active()) return
-        if (reviewSession == id) requireReview() else reviewSession = null
+        if (reviewSession == id) requireReview(reviewCottage) else reviewSession = null
         watcher = task {
             launch {
                 api.events.collect {
@@ -129,7 +138,7 @@ internal class HabitController(
                     val next = intent.row.localChange(intent.action, intent.date ?: today, today, now.epochSecond)
                     old.map { if (it == intent.row) next else it }
                 }
-                HabitIntent.Reviewed, is HabitIntent.Exchange, is HabitIntent.Give, is HabitIntent.Invite -> error("不支持本机写入")
+                HabitIntent.Reviewed, is HabitIntent.Visit, is HabitIntent.Exchange, is HabitIntent.Give, is HabitIntent.Invite -> error("不支持本机写入")
             }
         }
         currentCoroutineContext().ensureActive()
@@ -148,13 +157,17 @@ internal class HabitController(
             if (change == null || e.status != 409) throw e
             currentCoroutineContext().ensureActive()
             conflict = true
-            requireReview()
+            requireReview(change.action == HabitAction.Cottage)
             api.habits(session)
         }
         currentCoroutineContext().ensureActive()
         require(active() && connected && result.couple == member.pair.id && result.items.none { it.local })
         val wallet = result.coupons
         require(wallet == null || wallet.viewer == member.uid)
+        require(result.cottage == null || wallet != null)
+        if (!conflict && change?.action == HabitAction.Cottage) {
+            require(result.confirmsCottage(change))
+        }
         if (!conflict && change?.action == HabitAction.Coupon) {
             require(result.revision == change.revision + 1 && wallet != null && wallet.confirms(change))
         }
@@ -181,11 +194,18 @@ internal class HabitController(
             HabitIntent.Reviewed -> {
                 if (s.book != null && connected) {
                     reviewSession = null
-                    update { copy(problem = "") }
+                    update { copy(problem = "", cottageReview = false) }
                 }
                 return
             }
             HabitIntent.Refresh, is HabitIntent.Add -> null
+            is HabitIntent.Visit -> {
+                val book = s.book ?: return
+                if (s.issue.isNotEmpty() || intent.couple != pair || intent.viewer != member.uid ||
+                    book.coupons?.viewer != member.uid || intent.revision != book.revision ||
+                    !book.permitsCottage(intent.id, intent.order)) return
+                HabitChange(pair, intent.id, intent.revision, HabitAction.Cottage, cottage = intent.order)
+            }
             is HabitIntent.Exchange -> {
                 val book = s.book ?: return
                 val wallet = book.coupons ?: return
@@ -224,6 +244,7 @@ internal class HabitController(
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
+                if (intent is HabitIntent.Visit) requireReview(true)
                 val missing = e is RequestFailure && e.status == 404 && intent == HabitIntent.Refresh
                 update {
                     copy(book = if (remote) null else book, failure = if (missing) "" else "未能核对打卡和积分，请刷新并查看记录")

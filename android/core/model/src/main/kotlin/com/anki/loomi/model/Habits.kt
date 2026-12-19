@@ -11,7 +11,7 @@ import java.time.ZoneId
 
 /** 共享邀请须由另一人接受，所有记录和投入只针对当前登录人。 */
 @Serializable
-enum class HabitAction { Invite, Join, Decline, Cancel, Mark, Pause, Resume, Give, Coupon }
+enum class HabitAction { Invite, Join, Decline, Cancel, Mark, Pause, Resume, Give, Coupon, Cottage }
 
 /** 固定时区下的三种互斥频率。分值只在接受邀请后生效。 */
 @Serializable @Immutable
@@ -95,7 +95,7 @@ data class Habit(
                 require(paused(owner) && pauses.last().from <= today.toString())
                 copy(pauses = pauses.dropLast(1) + pauses.last().copy(until = today.toString()))
             }
-            HabitAction.Join, HabitAction.Invite, HabitAction.Decline, HabitAction.Cancel, HabitAction.Give, HabitAction.Coupon ->
+            HabitAction.Join, HabitAction.Invite, HabitAction.Decline, HabitAction.Cancel, HabitAction.Give, HabitAction.Coupon, HabitAction.Cottage ->
                 throw IllegalArgumentException()
         }
     }
@@ -147,7 +147,7 @@ data class Habit(
 data class HabitBook(
     val couple: String, val revision: Long, val items: List<Habit>, val available: Long,
     val pool: Long, val chorePoints: Long, val habitPoints: Long, val gifts: List<HabitGift> = emptyList(),
-    val coupons: CouponWallet? = null,
+    val coupons: CouponWallet? = null, val cottage: Cottage? = null,
 )
 
 /** 无操作者、历史或余额字段，服务端按配对事务核算。 */
@@ -155,5 +155,5 @@ data class HabitBook(
 data class HabitChange(
     val couple: String, val id: String, val revision: Long, val action: HabitAction, val date: String = "",
     val amount: Long = 0, val rule: HabitRule? = null,
-    val coupon: CouponOrder? = null,
+    val coupon: CouponOrder? = null, val cottage: CottageOrder? = null,
 )

@@ -662,6 +662,71 @@ class FluentHostTest {
         ui.runOnIdle { assertEquals(1, chat) }
     }
 
+    /** 由待处理核对回执。在服务端重读成功前保留过期提示，拒绝旧报价。 */
+    @Test fun cottagePendingOpensReadOnlyUntilReviewed(): Unit {
+        val room = Cottage("2026-12-20", listOf(Decoration("Lantern", 3)))
+        val old = HabitBook("", 3, emptyList(), 0, 4, 0, 0, coupons = CouponWallet("mine"), cottage = room)
+        var state by mutableStateOf(HabitState(ready = true, book = old, problem = "待核对",
+            failure = "刷新失败", cottageReview = true))
+        var seen: LifeAction? = null
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), habits = state), { seen = it }, {}, {}, {}) }
+        node("life.pending").performScrollTo().performClick()
+        node("life.habit.issue").performScrollTo().performClick()
+        node("cottage.buy.Lantern").assertIsNotEnabled()
+        node("cottage.reviewed").assertDoesNotExist()
+        node("cottage.refresh").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(LifeAction.CheckIn(HabitIntent.Refresh), seen)
+            state = state.copy(failure = "")
+        }
+        node("cottage.reviewed").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(LifeAction.CheckIn(HabitIntent.Reviewed), seen) }
+    }
+
+    /** 从生活页进入小屋，旧服只试养，最新报价绑定确认，失效后不能扣款。 */
+    @Test fun cottagePreviewCareAndPurchase(): Unit {
+        val old = HabitBook("", 1, emptyList(), 100, 4, 100, 0, coupons = CouponWallet("mine"))
+        val room = Cottage("2026-12-20", listOf(Decoration("Lantern", 3), Decoration("Pond", 6)))
+        var book by mutableStateOf(old)
+        val actions = mutableListOf<LifeAction>()
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), habits = HabitState(ready = true, book = book)),
+            { actions.add(it) }, {}, {}, {}) }
+        node("life.all").performScrollTo().performClick()
+        node("life.open.Cottage").performScrollTo().performClick()
+        node("cottage.demo").performScrollTo().performClick()
+        node("cottage.buy.Lantern").assertDoesNotExist()
+        node("habit.pool").assertDoesNotExist()
+        ui.runOnIdle {
+            assertTrue(actions.filterIsInstance<LifeAction.CheckIn>().isEmpty())
+            book = old.copy(cottage = room)
+        }
+        node("cottage.Feed").performScrollTo().performClick()
+        ui.runOnIdle {
+            val feed = (actions.last() as LifeAction.CheckIn).intent as HabitIntent.Visit
+            assertEquals(CottageOrder(CottageAction.Feed, room.today), feed.order)
+        }
+        node("cottage.buy.Pond").assertIsNotEnabled()
+        node("cottage.buy.Lantern").performScrollTo().performClick()
+        node("cottage.quote").assertTextContains("价格 3 分 · 共同池可用 4 分 · 购买后剩余 1 分")
+        ui.runOnIdle { book = book.copy(cottage = room.copy(catalog = listOf(Decoration("Lantern", 4)))) }
+        node("cottage.confirm").assertDoesNotExist()
+        node("cottage.buy.Lantern").performScrollTo().performClick()
+        ui.runOnIdle { book = book.copy(revision = 2, pool = 5) }
+        node("cottage.confirm").assertDoesNotExist()
+        node("cottage.buy.Lantern").performScrollTo().performClick()
+        node("cottage.confirm").performScrollTo().performClick()
+        ui.runOnIdle {
+            val buy = (actions.last() as LifeAction.CheckIn).intent as HabitIntent.Visit
+            assertEquals(CottageOrder(CottageAction.Buy, item = "Lantern", price = 4, pool = 5), buy.order)
+            assertEquals(2L, buy.revision)
+            book = book.copy(revision = 3, pool = 1, cottage = room.copy(
+                purchases = listOf(DecorationReceipt(buy.id, "partner", "Lantern", 4, 123))))
+        }
+        node("cottage.buy.Lantern").assertDoesNotExist()
+        node("habit.pool").performScrollTo().performClick()
+        ui.onNodeWithText("伴侣 购买暖光庭灯 · 共同池 −4 分").performScrollTo().assertExists()
+    }
+
     /** 旧服和断线允许本机预览规则，不能发起兑换或共享。 */
     @Test fun couponOldServerOnlyPreviews(): Unit {
         var state by mutableStateOf(HabitState(ready = true))

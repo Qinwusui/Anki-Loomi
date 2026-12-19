@@ -333,6 +333,26 @@ class TransportTest {
         }
     }
 
+    /** 只发送预览过的报价，无操作者与已购记录。旧会话不得发出请求。 */
+    @Test fun cottageOrderBindsQuoteAndSession(): Unit = runTest {
+        val order = CottageOrder(CottageAction.Buy, item = "Lantern", price = 3, pool = 4)
+        val cmd = HabitChange("pair", "op", 3, HabitAction.Cottage, cottage = order)
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/habits", request.url.encodedPath)
+            val body = codec.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+            assertEquals(setOf("couple", "id", "revision", "action", "cottage"), body.keys)
+            assertEquals(setOf("kind", "item", "price", "pool"), body.getValue("cottage").jsonObject.keys)
+            respondOk("""{"couple":"pair","revision":4,"items":[],"pool":1,"available":2,"habitPoints":7,"chorePoints":0,
+                "coupons":{"viewer":"u"},"cottage":{"today":"2026-12-20","catalog":[{"item":"Lantern","price":3}],
+                "purchases":[{"id":"op","actor":"u","item":"Lantern","price":3,"at":123}]}}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try { api.changeHabit(cmd, "old"); fail() } catch (e: RequestFailure) { assertEquals(401, e.status) }
+            assertTrue(api.changeHabit(cmd, "s").confirmsCottage(cmd))
+        }
+    }
+
     /** 购买只上送规则引用，实际分值和持有人取服务端回执。 */
     @Test fun couponWireUsesServerAuthoredDebits(): Unit = runTest {
         val change = codec.decodeFromString<HabitChange>(

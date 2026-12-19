@@ -7,16 +7,17 @@ type Habits interface {
 	Habits(context.Context, *HabitChange) (HabitBook, bool, error)
 }
 
-// HabitChange never accepts an actor, award or balance. Give uses a distinct operation ID.
+// HabitChange never grants an actor or balance. A quoted pool only guards against a stale purchase.
 type HabitChange struct {
-	Coupon   *CouponOrder `json:"coupon,omitempty"`
-	ID       string       `json:"id"`
-	Couple   string       `json:"couple"`
-	Revision int64        `json:"revision"`
-	Action   string       `json:"action"`
-	Rule     HabitRule    `json:"rule"`
-	Date     string       `json:"date"`
-	Amount   int64        `json:"amount"`
+	Cottage  *CottageOrder `json:"cottage,omitempty"`
+	Coupon   *CouponOrder  `json:"coupon,omitempty"`
+	ID       string        `json:"id"`
+	Couple   string        `json:"couple"`
+	Revision int64         `json:"revision"`
+	Action   string        `json:"action"`
+	Rule     HabitRule     `json:"rule"`
+	Date     string        `json:"date"`
+	Amount   int64         `json:"amount"`
 }
 
 // HabitRule fixes the civil zone and exactly one schedule for both participants.
@@ -66,6 +67,7 @@ type HabitGift struct {
 
 // HabitBook reports the caller's available points only. Totals are projections, never persisted.
 type HabitBook struct {
+	Cottage     Cottage      `json:"cottage"`
 	Coupons     CouponWallet `json:"coupons"`
 	Couple      string       `json:"couple"`
 	Revision    int64        `json:"revision"`
@@ -93,6 +95,9 @@ func (b *HabitBook) Balance(uid string, chores ChoreBook) {
 		if ticket.Buyer == uid && ticket.State != CouponRefunded {
 			b.Available -= ticket.Cost
 		}
+	}
+	for _, purchase := range b.Cottage.Purchases {
+		b.Pool -= purchase.Price
 	}
 	for _, gift := range b.Gifts {
 		b.Pool += gift.Amount

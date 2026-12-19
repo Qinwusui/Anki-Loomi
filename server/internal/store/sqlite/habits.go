@@ -184,6 +184,12 @@ func (s *scope) mutateHabits(b *habitLedger, in *store.HabitChange) error {
 	if err != nil || id.String() != in.ID {
 		return store.Bad
 	}
+	if in.Action == "Cottage" {
+		return b.ChangeCottage(s.uid, s.now, in)
+	}
+	if in.Cottage != nil {
+		return store.Bad
+	}
 	if in.Action == "Coupon" {
 		return b.ChangeCoupon(s.uid, s.now, in)
 	}
@@ -250,6 +256,8 @@ func (s *scope) Habits(ctx context.Context, in *store.HabitChange) (store.HabitB
 		}
 		b.Balance(s.uid, chores)
 	}
+	view := store.CottageView(s.now)
+	b.Cottage.Today, b.Cottage.Catalog = view.Today, view.Catalog
 	b.Coupons.Viewer = s.uid
 	return b.HabitBook, in != nil, nil
 }

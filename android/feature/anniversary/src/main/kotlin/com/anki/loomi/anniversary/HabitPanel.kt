@@ -155,7 +155,7 @@ internal fun Pool(book: HabitBook, enabled: Boolean, drafts: HabitDrafts, send: 
                 at to "${titles[ticket.ruleId].orEmpty()} · $action$delta 分"
             }
         }
-        purchases + book.gifts.map { gift ->
+        purchases + book.cottage?.purchases.orEmpty().map { it.at to it.detail(uid) } + book.gifts.map { gift ->
             val who = if (gift.actor == uid) "我" else "伴侣"
             gift.at to "$who 投入 ${gift.amount} 分"
         } + book.items.flatMap { row ->

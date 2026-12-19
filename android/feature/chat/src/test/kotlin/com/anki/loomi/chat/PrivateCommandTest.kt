@@ -41,6 +41,57 @@ class PrivateCommandTest {
         assertEquals("周末去哪", choice.draft.title)
     }
 
+    @Test fun restaurantWithKuaiKeepsNoteAndCurrentEpochSecond(): Unit {
+        val entry = (parse("/记账 大米先生 18块") as CommandPlan.Stage).draft.entries.single()
+        assertEquals("大米先生", entry.note)
+        assertEquals(1800L, entry.amountCents)
+        assertEquals("expense", entry.type)
+        assertEquals(clock.instant().epochSecond, entry.occurredAt)
+    }
+
+    @Test fun salaryAccountDoesNotImplyIncome(): Unit {
+        for (line in listOf("工资卡买菜 50元", "用工资账户支付 50元", "工资卡花了 50元", "工资卡 支出 50元")) {
+            val entry = (parse("/记账 $line") as CommandPlan.Stage).draft.entries.single()
+            assertEquals(line, "expense", entry.type)
+        }
+        for (line in listOf("工资到账 5000元", "收到工资 5000元", "工资卡收到工资 5000元", "工资 5000元")) {
+            val entry = (parse("/记账 $line") as CommandPlan.Stage).draft.entries.single()
+            assertEquals(line, "income", entry.type)
+        }
+    }
+
+    @Test fun unclearSalaryDirectionStopsBatch(): Unit {
+        for (line in listOf("工资卡 50元", "工资账户 50元", "工资卡到账后买菜 50元", "工资到账 付款 50元")) {
+            assertTrue(line, parse("/记账 早餐 10元，$line") is CommandPlan.Ask)
+        }
+    }
+
+    @Test fun merchantBeforeOrAfterTimeKeepsExactRange(): Unit {
+        val range = (parse("/查账 今天 商户：大米先生 09:00-12:00") as CommandPlan.Query).filter!!
+        assertEquals("大米先生", range.merchant)
+        assertEquals(Instant.parse("2026-03-08T13:00:00Z").epochSecond, range.start)
+        assertEquals(Instant.parse("2026-03-08T16:00:00Z").epochSecond, range.end)
+        assertEquals(range, (parse("/查账 今天 09:00-12:00 商户：大米先生") as CommandPlan.Query).filter)
+        val second = (parse("/查账 商户：我的 今天咖啡 昨天 09:10:15") as CommandPlan.Query).filter!!
+        assertEquals("我的 今天咖啡", second.merchant)
+        assertEquals("all", second.scope)
+        assertEquals(Instant.parse("2026-03-07T14:10:15Z").epochSecond, second.start)
+        assertEquals(1L, second.end - second.start)
+        val week = (parse("/查账 共同 商户：咖啡 上周") as CommandPlan.Query).filter!!
+        assertEquals("咖啡", week.merchant)
+        assertEquals("shared", week.scope)
+        assertEquals(7 * 86400L, week.end - week.start)
+    }
+
+    @Test fun merchantDoesNotHideConflictingDatesOrClocks(): Unit {
+        for (text in listOf("今天 商户：咖啡 09:00 或 10:00", "今天 商户：咖啡 昨天", "商户：咖啡 今天或昨天",
+            "今天 商户：咖啡 02:30", "昨天 商户：咖啡 24:01", "今天 商户：咖啡 9:0-12:00",
+            "商户：咖啡 09:00 10:00", "商户：咖啡 本周 09:00", "今天 商户：09:00-12:00",
+            "今天 09:00- 商户：咖啡 10:00", "商户：咖啡09:00或10:00")) {
+            assertTrue(text, parse("/查账 $text") is CommandPlan.Ask)
+        }
+    }
+
     @Test fun formsAreLocalAndReminderIsExplicit(): Unit {
         val shop = parse("/购物 牛奶 2瓶") as CommandPlan.Edit
         assertEquals(CommandForm.Product("牛奶","2","瓶"), shop.form)

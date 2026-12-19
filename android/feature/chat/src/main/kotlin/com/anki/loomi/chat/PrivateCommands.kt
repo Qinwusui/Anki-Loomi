@@ -27,12 +27,17 @@ private val relationshipQuery = Regex(
         "在一起(多久|多少年|几天|第几天|多少天|多长|了多久)|纪念日|周年|下次见面|心愿|愿望清单"
 )
 private val merchantMarker = Regex("""商户(?:\s*:\s*|\s+)""")
+// 只有与店名分开的日期或时刻才开始新的条件，保留“我的 今天咖啡”一类完整店名。
+private val clockHint = Regex("""\d+[:点]""")
+private val merchantSuffix = Regex(
+    """\s+(?:(?:$dayToken|$periodToken)(?=$|\s|或|还是|至|到|\d)|$clockHint)"""
+)
 private val ledgerQuery = Regex(
     "查账|余额|花了多少|花费多少|收入多少|支出多少|消费多少|记了多少|记了几笔|花了几块|" +
         "账单统计|账本统计|账单|账本|账目|收支|总收入|总支出|开销|支出明细|消费记录"
 )
-private val incoming = Regex("收入|收款|收到|到账|工资")
-private val outgoing = Regex("支出|付款|支付|付了|花了|消费了?")
+private val incoming = Regex("收入|收款|收到|到账")
+private val outgoing = Regex("支出|付款|支付|付了|花了|消费了?|买")
 private val rangeSeparator = Regex("""\s*[-至到~～]\s*""")
 private val money = Regex("""(.*?)(?:付了|花了|消费了)?\s*[¥￥]?\s*([0-9]{1,9}(?:\.[0-9]{1,2})?)\s*(?:元|块)?""")
 private val decision = Regex("""(.+?)[：:？?](.+)""")
@@ -127,8 +132,11 @@ private fun ZonedDateTime.entries(value: String, accounts: List<BotAccount>, sca
         if (label.any { it.isDigit() || it in ".+-−:元块" } || "转账" in label ||
             (lines.size > 1 && label.isBlank())) return null
         // 先检查完整描述，金额前的“花了”等词随后会从商户字段中移除。
-        val income = incoming.containsMatchIn(remainder)
-        if (income && outgoing.containsMatchIn(remainder)) return null
+        // “工资”单列可记收入，工资卡或工资账户只是描述，方向要看收付动作。
+        val income = label.trim() == "工资" || incoming.containsMatchIn(remainder)
+        val expense = outgoing.containsMatchIn(remainder)
+        if (income && expense) return null
+        if (!income && !expense && "工资" in label) return null
         val note = label.replace(Regex("收入|支出|收款"), "").trim()
         if (note.length > 200 || stamp !in 1..toEpochSecond()+86400) return null
         BotEntry(allowed.singleOrNull()?.id.orEmpty(), cents, if (income) "income" else "expense", "其他", note, stamp)
@@ -170,10 +178,17 @@ private fun String.queryMerchant(direct: Boolean): String? {
 /** 常用自然周期、单日、精确时间段。缺省查本月，单独时间段按今天。 */
 private fun ZonedDateTime.query(input: String, direct: Boolean): CommandPlan? {
     // 显式商户名按字面使用，避免把店名里的“我的”、日期或账本关键词当条件。
-    val marker = merchantMarker.find(input)
-    val literal = marker?.let { input.substring(it.range.last + 1).trim() }
-    if (literal != null && literal.length !in 1..80) return null
-    val value = if (marker == null) input else input.substring(0, marker.range.first)
+    val (value, literal) = merchantMarker.find(input)?.let {
+        val tail = input.substring(it.range.last + 1).trim()
+        val split = merchantSuffix.find(tail)?.range?.first ?: tail.length
+        val name = tail.take(split)
+        if (name.length !in 1..80 || clockHint.containsMatchIn(name)) return null
+        // 两侧的时刻不能跨商户名拼成范围。后缀保留原分隔词，交给同一套歧义检查。
+        val before = input.take(it.range.first)
+        val after = tail.drop(split)
+        if (timeToken.containsMatchIn(before) && timeToken.containsMatchIn(after)) return null
+        (before + after) to name
+    } ?: (input to null)
     val periods = periodToken.findAll(value).toList()
     val days = dayToken.findAll(value).toList()
     val times = timeToken.findAll(value).map { it.value }.toList()

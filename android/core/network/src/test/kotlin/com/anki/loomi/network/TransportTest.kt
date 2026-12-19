@@ -333,6 +333,30 @@ class TransportTest {
         }
     }
 
+    /** 购买只上送规则引用，实际分值和持有人取服务端回执。 */
+    @Test fun couponWireUsesServerAuthoredDebits(): Unit = runTest {
+        val change = codec.decodeFromString<HabitChange>(
+            """{"couple":"pair","id":"op","revision":4,"action":"Coupon","coupon":{"kind":"Buy","ruleId":"rule"}}""")
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/habits", request.url.encodedPath)
+            val body = codec.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+            assertEquals(setOf("couple", "id", "revision", "action", "coupon"), body.keys)
+            assertEquals(setOf("kind", "ruleId"), body.getValue("coupon").jsonObject.keys)
+            respondOk("""{"couple":"pair","revision":5,"items":[],"pool":0,"available":2,"habitPoints":7,"chorePoints":0,
+                "coupons":{"viewer":"u","rules":[{"id":"rule","title":"电影","author":"u","cost":5,"approved":true,"closed":false}],
+                "tickets":[{"id":"op","ruleId":"rule","buyer":"u","cost":5,"at":123,"gifted":false,
+                "state":"Ready","requestedBy":"","endedAt":0}]}}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try { api.changeHabit(change, "old"); fail() } catch (e: RequestFailure) { assertEquals(401, e.status) }
+            val book = api.changeHabit(change, "s")
+            val wallet = codec.encodeToJsonElement(book).jsonObject.getValue("coupons").jsonObject
+            assertEquals("u", wallet.getValue("tickets").jsonArray.single().jsonObject.getValue("buyer").jsonPrimitive.content)
+            assertEquals(2L, book.available)
+        }
+    }
+
     /** 打卡写入不得上送完成者、分值快照或本机历史。 */
     @Test fun habitsAreBoundToSessionAndUnsupportedIsExplicit(): Unit = runTest {
         val change = HabitChange("pair", "id", 2, HabitAction.Mark, date = "2026-12-18")

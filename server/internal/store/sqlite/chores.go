@@ -265,7 +265,7 @@ func (s *scope) Chores(ctx context.Context, in *store.ChoreChange) (book store.C
 		book.Items = append(book.Items, v)
 	}
 	if in != nil && (in.Action == "Undo" || in.Action == "Done") {
-		// A contribution is final. Reversing income cannot leave the caller overdrawn.
+		// Contributions and unrefunded purchases both reserve earned points.
 		ledger, e := s.loadHabits(ctx)
 		if e != nil {
 			return book, false, e

@@ -96,5 +96,80 @@ class HabitControllerTest {
         controller.stop()
     }
 
+    /** 同一配对的另一人快照也不能当作本人余额使用。 */
+    @Test fun couponRejectsOtherViewer(): Unit = runTest {
+        val me = Membership("me", Couple("pair", status = "active", partnerId = "other"))
+        val api = mock(Api::class.java)
+        val sync = mock(Sync::class.java)
+        val book = HabitBook("pair", 1, emptyList(), 8, 0, 8, 0, coupons = CouponWallet("other"))
+        `when`(sync.member).thenReturn(MutableStateFlow(me))
+        `when`(sync.editHabits(eq(me.key) ?: "", eq("sid") ?: "", edit())).thenReturn(emptyList())
+        `when`(api.events).thenReturn(MutableSharedFlow<Envelope>())
+        `when`(api.cardOnline).thenReturn(MutableStateFlow(true))
+        `when`(api.habits("sid")).thenReturn(book)
+        var state = HabitState()
+        val controller = HabitController(api, sync, { state }, { state = state.it() }, { fail("false success") },
+            { backgroundScope.launch(block = it) })
+        controller.start("sid")
+        runCurrent()
+        assertNull(state.book)
+        assertTrue(state.issue.isNotEmpty())
+        controller.stop()
+    }
+
+    /** 旧服、断线、换号和过期操作拒绝提交，丢回执重连只读，不重复扣分。 */
+    @Test fun couponReconnectReconcilesWithoutResending(): Unit = runTest {
+        val me = Membership("me", Couple("pair", status = "active", partnerId = "other"))
+        val api = mock(Api::class.java)
+        val sync = mock(Sync::class.java)
+        val members = MutableStateFlow(me)
+        val online = MutableStateFlow(true)
+        val old = HabitBook("pair", 1, emptyList(), 8, 0, 8, 0)
+        val wallet = CouponWallet("me", listOf(CouponRule("r", "other", "早餐", 5, approved = true)))
+        val book = old.copy(coupons = wallet)
+        val done = wallet.copy(tickets = listOf(Coupon("ticket", "r", "me", 5, 1, false, CouponState.Ready)))
+        val order = CouponOrder(CouponAction.Buy, ruleId = "r")
+        val cmd = HabitChange("pair", "ticket", 1, HabitAction.Coupon, coupon = order)
+        val buy = HabitIntent.Exchange("pair", "me", 1, "ticket", order)
+        `when`(sync.member).thenReturn(members)
+        `when`(sync.editHabits(eq(me.key) ?: "", eq("sid") ?: "", edit())).thenReturn(emptyList())
+        `when`(api.events).thenReturn(MutableSharedFlow<Envelope>())
+        `when`(api.cardOnline).thenReturn(online)
+        `when`(api.habits("sid")).thenReturn(old, book, book.copy(revision = 2, available = 3, coupons = done))
+        `when`(api.changeHabit(cmd, "sid")).thenAnswer { throw RequestFailure(503, "") }
+        var state = HabitState()
+        val controller = HabitController(api, sync, { state }, { state = state.it() }, { fail("false success") },
+            { backgroundScope.launch(block = it) })
+        controller.start("sid")
+        runCurrent()
+        controller.dispatch(buy)
+        controller.dispatch(HabitIntent.Refresh)
+        runCurrent()
+        assertEquals(book, state.book)
+        controller.dispatch(buy.copy(couple = "stale"))
+        controller.dispatch(buy.copy(viewer = "other"))
+        controller.dispatch(buy.copy(revision = 0))
+        members.value = me.copy(uid = "other")
+        controller.dispatch(buy)
+        runCurrent()
+        verify(api, never()).changeHabit(cmd, "sid")
+        members.value = me
+        controller.dispatch(buy)
+        controller.dispatch(buy)
+        runCurrent()
+        assertNull(state.book)
+        assertTrue(state.issue.isNotEmpty())
+        online.value = false
+        runCurrent()
+        controller.dispatch(buy)
+        online.value = true
+        runCurrent()
+        assertEquals(3L, state.book!!.available)
+        controller.dispatch(buy)
+        runCurrent()
+        verify(api, times(1)).changeHabit(cmd, "sid")
+        controller.stop()
+    }
+
     private fun edit(): (List<Habit>) -> List<Habit> = any<(List<Habit>) -> List<Habit>>() ?: { it }
 }

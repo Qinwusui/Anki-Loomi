@@ -184,6 +184,12 @@ func (s *scope) mutateHabits(b *habitLedger, in *store.HabitChange) error {
 	if err != nil || id.String() != in.ID {
 		return store.Bad
 	}
+	if in.Action == "Coupon" {
+		return b.ChangeCoupon(s.uid, s.now, in)
+	}
+	if in.Coupon != nil {
+		return store.Bad
+	}
 	if in.Action == "Give" {
 		if in.Revision != b.Revision || in.Amount <= 0 || in.Amount > b.Available {
 			return store.Conflict
@@ -244,5 +250,6 @@ func (s *scope) Habits(ctx context.Context, in *store.HabitChange) (store.HabitB
 		}
 		b.Balance(s.uid, chores)
 	}
+	b.Coupons.Viewer = s.uid
 	return b.HabitBook, in != nil, nil
 }

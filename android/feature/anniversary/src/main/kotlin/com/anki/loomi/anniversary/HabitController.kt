@@ -17,6 +17,8 @@ sealed interface HabitIntent {
     data class Add(val rule: HabitRule) : HabitIntent
     data class Invite(val id: String, val row: Habit, val points: Int) : HabitIntent
     data class Change(val row: Habit, val action: HabitAction, val date: LocalDate? = null) : HabitIntent
+    /** 绑定当前确认页的双方身份、积分版本和唯一操作号。 */
+    data class Exchange(val couple: String, val viewer: String, val revision: Long, val id: String, val order: CouponOrder) : HabitIntent
     data class Give(val id: String, val revision: Long, val amount: Long) : HabitIntent
 }
 
@@ -127,7 +129,7 @@ internal class HabitController(
                     val next = intent.row.localChange(intent.action, intent.date ?: today, today, now.epochSecond)
                     old.map { if (it == intent.row) next else it }
                 }
-                HabitIntent.Reviewed, is HabitIntent.Give, is HabitIntent.Invite -> error("不支持本机写入")
+                HabitIntent.Reviewed, is HabitIntent.Exchange, is HabitIntent.Give, is HabitIntent.Invite -> error("不支持本机写入")
             }
         }
         currentCoroutineContext().ensureActive()
@@ -151,6 +153,11 @@ internal class HabitController(
         }
         currentCoroutineContext().ensureActive()
         require(active() && connected && result.couple == member.pair.id && result.items.none { it.local })
+        val wallet = result.coupons
+        require(wallet == null || wallet.viewer == member.uid)
+        if (!conflict && change?.action == HabitAction.Coupon) {
+            require(result.revision == change.revision + 1 && wallet != null && wallet.confirms(change))
+        }
         result.items.forEach { if (it.start.isNotEmpty()) LocalDate.parse(it.start) }
         val savedChange = change != null && !conflict
         update {
@@ -179,6 +186,14 @@ internal class HabitController(
                 return
             }
             HabitIntent.Refresh, is HabitIntent.Add -> null
+            is HabitIntent.Exchange -> {
+                val book = s.book ?: return
+                val wallet = book.coupons ?: return
+                if (s.issue.isNotEmpty() || intent.couple != pair || intent.viewer != member.uid ||
+                    wallet.viewer != member.uid || intent.revision != book.revision ||
+                    !wallet.permits(intent.id, intent.order, book.available)) return
+                HabitChange(pair, intent.id, intent.revision, HabitAction.Coupon, coupon = intent.order)
+            }
             is HabitIntent.Give -> {
                 if (s.book?.revision != intent.revision || intent.amount !in 1L..s.book.available) return
                 HabitChange(pair, intent.id, intent.revision, HabitAction.Give, amount = intent.amount)
@@ -210,7 +225,7 @@ internal class HabitController(
                 currentCoroutineContext().ensureActive()
                 val missing = e is RequestFailure && e.status == 404 && intent == HabitIntent.Refresh
                 update {
-                    copy(book = if (remote) null else book, failure = if (missing) "" else "未能核对打卡，请刷新并查看记录")
+                    copy(book = if (remote) null else book, failure = if (missing) "" else "未能核对打卡和积分，请刷新并查看记录")
                 }
             } finally {
                 if (isActive) {

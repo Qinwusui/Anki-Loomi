@@ -122,6 +122,9 @@ var migration033 string
 //go:embed 034.sql
 var migration034 string
 
+//go:embed 035.sql
+var migration035 string
+
 type DB struct {
 	calls     sync.Map // Active cancellation handles, keyed by request ID.
 	waitRetry func(context.Context) error
@@ -354,7 +357,13 @@ func Open(ctx context.Context, path string, c config.Config) (*DB, error) {
 			}
 			v = 34
 		}
-		if v != 34 {
+		if v == 34 {
+            if err := exec(ctx, t, migration035); err != nil {
+                return err
+            }
+            v = 35
+        }
+        if v != 35 {
 			return errors.New("unsupported database version")
 		}
 		if err := exec(ctx, t, trendSchema); err != nil {

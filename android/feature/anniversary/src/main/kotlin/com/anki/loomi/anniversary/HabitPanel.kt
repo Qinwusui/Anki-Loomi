@@ -131,7 +131,7 @@ internal fun HabitOffer(row: Habit, now: Instant, enabled: Boolean, send: (Habit
 
 /** 投入前同时显示个人扣减、共同池增加及不可逆提示。 */
 @Composable
-private fun Pool(book: HabitBook, enabled: Boolean, drafts: HabitDrafts, send: (HabitIntent) -> Unit): Unit {
+internal fun Pool(book: HabitBook, enabled: Boolean, drafts: HabitDrafts, send: (HabitIntent) -> Unit): Unit {
     val uid = LocalMember.current.uid
     var open by remember { mutableStateOf(false) }
     LifeButton("我的可用 ${book.available} 分 · 共同池 ${book.pool} 分", "habit.pool") { open = !open }
@@ -148,7 +148,14 @@ private fun Pool(book: HabitBook, enabled: Boolean, drafts: HabitDrafts, send: (
         if (amount != null) send(HabitIntent.Give(drafts.operation, book.revision, amount))
     }
     val lines = remember(book, uid) {
-        book.gifts.map { gift ->
+        val titles = book.coupons?.rules.orEmpty().associate { it.id to it.title }
+        val purchases = book.coupons?.tickets.orEmpty().flatMap { ticket ->
+            ticket.entries(uid).map { (at, delta) ->
+                val action = if (delta > 0) "撤销返还 +" else "兑换 "
+                at to "${titles[ticket.ruleId].orEmpty()} · $action$delta 分"
+            }
+        }
+        purchases + book.gifts.map { gift ->
             val who = if (gift.actor == uid) "我" else "伴侣"
             gift.at to "$who 投入 ${gift.amount} 分"
         } + book.items.flatMap { row ->
@@ -158,8 +165,8 @@ private fun Pool(book: HabitBook, enabled: Boolean, drafts: HabitDrafts, send: (
         }
     }
     if (lines.isEmpty()) return
-    Heading("我的打卡收益和共同池明细")
-    val sorted = remember(lines) { lines.sortedByDescending { it.first } }
+    Heading("我的积分和共同池明细")
+    val sorted = remember(lines) { lines.asReversed().sortedByDescending { it.first } }
     var page by remember(lines) { mutableIntStateOf(0) }
     sorted.drop(page * 10).take(10).forEach { (at, label) ->
         Text(label)

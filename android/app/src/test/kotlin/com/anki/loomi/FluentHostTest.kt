@@ -662,6 +662,75 @@ class FluentHostTest {
         ui.runOnIdle { assertEquals(1, chat) }
     }
 
+    /** 旧服和断线允许本机预览规则，不能发起兑换或共享。 */
+    @Test fun couponOldServerOnlyPreviews(): Unit {
+        var state by mutableStateOf(HabitState(ready = true))
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), habits = state), {}, {}, {}, {}) }
+        node("life.all").performScrollTo().performClick()
+        node("life.open.Coupon").performScrollTo().performClick()
+        node("coupon.title").performScrollTo().performTextReplacement("周末早餐")
+        node("coupon.propose").assertDoesNotExist()
+        ui.runOnIdle { state = state.copy(book = HabitBook("pair", 1, emptyList(), 10, 0, 10, 0)) }
+        node("coupon.title").assertTextContains("周末早餐")
+        node("coupon.propose").assertDoesNotExist()
+        node("coupon.refresh").assertExists()
+    }
+
+    /** 待处理可达。本人确认购买，断线保留操作号，赠送后不能单方退款或使用。 */
+    @Test fun couponConsentBuyGiftAndConfirm(): Unit {
+        val rule = CouponRule("r", "partner", "周末早餐", 5)
+        val wallet = CouponWallet("mine", listOf(rule))
+        val old = HabitBook("", 1, emptyList(), 8, 0, 8, 0, coupons = wallet)
+        var book by mutableStateOf<HabitBook?>(old)
+        val actions = mutableListOf<LifeAction>()
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), habits = HabitState(ready = true, book = book)),
+            { actions.add(it) }, {}, {}, {}) }
+        fun sent(): HabitIntent.Exchange = (actions.last() as LifeAction.CheckIn).intent as HabitIntent.Exchange
+        node("life.pending").performScrollTo().performClick()
+        node("life.coupon.pending").performScrollTo().performClick()
+        node("coupon.approve.r").performScrollTo().performClick()
+        val active = wallet.copy(rules = listOf(rule.copy(approved = true)))
+        ui.runOnIdle {
+            assertEquals(CouponAction.Approve, sent().order.kind)
+            book = old.copy(coupons = active, revision = 2)
+        }
+        fun buy() {
+            node("coupon.buy.r").performScrollTo().performClick()
+            node("coupon.confirm.r").performScrollTo().performClick()
+        }
+        buy()
+        val command = ui.runOnIdle { sent() }
+        assertEquals(2L, command.revision)
+        assertEquals(CouponOrder(CouponAction.Buy, "r"), command.order)
+        ui.runOnIdle { book = null }
+        node("coupon.buy.r").assertDoesNotExist()
+        ui.runOnIdle { book = old.copy(coupons = active, revision = 2) }
+        buy()
+        val ticket = Coupon(command.id, "r", "mine", 5, 1, false, CouponState.Ready)
+        ui.runOnIdle {
+            assertEquals(command, sent())
+            book = old.copy(revision = 3, available = 3, coupons = active.copy(tickets = listOf(ticket)))
+        }
+        val id = ticket.id
+        node("coupon.buy.r").assertIsNotEnabled()
+        node("coupon.Refund.$id").assertExists()
+        node("coupon.Gift.$id").performScrollTo().performClick()
+        node("coupon.confirm.$id").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(CouponAction.Gift, sent().order.kind)
+            book = book!!.copy(revision = 4, coupons = active.copy(tickets = listOf(ticket.copy(gifted = true))))
+        }
+        node("coupon.Refund.$id").assertDoesNotExist()
+        node("coupon.Use.$id").assertDoesNotExist()
+        node("coupon.AskRefund.$id").assertExists()
+        ui.runOnIdle {
+            val pending = ticket.copy(gifted = true, state = CouponState.Using, requestedBy = "partner")
+            book = book!!.copy(revision = 5, coupons = active.copy(tickets = listOf(pending)))
+        }
+        node("coupon.ConfirmUse.$id").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(CouponAction.ConfirmUse, sent().order.kind) }
+    }
+
     /** 生活首页入口、本人打卡、明确投入及邀请处理。 */
     @Test fun habitLocalThroughPoolAndConsent(): Unit {
         val day = LocalDate.parse("2026-12-28")

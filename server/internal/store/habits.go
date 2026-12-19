@@ -9,13 +9,14 @@ type Habits interface {
 
 // HabitChange never accepts an actor, award or balance. Give uses a distinct operation ID.
 type HabitChange struct {
-	ID       string    `json:"id"`
-	Couple   string    `json:"couple"`
-	Revision int64     `json:"revision"`
-	Action   string    `json:"action"`
-	Rule     HabitRule `json:"rule"`
-	Date     string    `json:"date"`
-	Amount   int64     `json:"amount"`
+	Coupon   *CouponOrder `json:"coupon,omitempty"`
+	ID       string       `json:"id"`
+	Couple   string       `json:"couple"`
+	Revision int64        `json:"revision"`
+	Action   string       `json:"action"`
+	Rule     HabitRule    `json:"rule"`
+	Date     string       `json:"date"`
+	Amount   int64        `json:"amount"`
 }
 
 // HabitRule fixes the civil zone and exactly one schedule for both participants.
@@ -65,14 +66,15 @@ type HabitGift struct {
 
 // HabitBook reports the caller's available points only. Totals are projections, never persisted.
 type HabitBook struct {
-	Couple      string      `json:"couple"`
-	Revision    int64       `json:"revision"`
-	Items       []Habit     `json:"items"`
-	Gifts       []HabitGift `json:"gifts,omitempty"`
-	ChorePoints int64       `json:"chorePoints"`
-	HabitPoints int64       `json:"habitPoints"`
-	Available   int64       `json:"available"`
-	Pool        int64       `json:"pool"`
+	Coupons     CouponWallet `json:"coupons"`
+	Couple      string       `json:"couple"`
+	Revision    int64        `json:"revision"`
+	Items       []Habit      `json:"items"`
+	Gifts       []HabitGift  `json:"gifts,omitempty"`
+	ChorePoints int64        `json:"chorePoints"`
+	HabitPoints int64        `json:"habitPoints"`
+	Available   int64        `json:"available"`
+	Pool        int64        `json:"pool"`
 }
 
 // Balance projects signed chores, accepted habit rewards and personal debits together.
@@ -86,6 +88,12 @@ func (b *HabitBook) Balance(uid string, chores ChoreBook) {
 		}
 	}
 	b.Available = b.ChorePoints + b.HabitPoints
+	// One ticket is one debit until its sole refund. The shared pool is unaffected.
+	for _, ticket := range b.Coupons.Tickets {
+		if ticket.Buyer == uid && ticket.State != CouponRefunded {
+			b.Available -= ticket.Cost
+		}
+	}
 	for _, gift := range b.Gifts {
 		b.Pool += gift.Amount
 		if gift.Actor == uid {

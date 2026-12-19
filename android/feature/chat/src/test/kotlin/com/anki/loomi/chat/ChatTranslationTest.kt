@@ -99,6 +99,22 @@ class ChatTranslationTest {
         assertEquals("$code\n(). a_b", target.original(items(row), null))
     }
 
+    /** 去掉网址时保留包围符号和紧邻的正文，地址内的括号仍属于网址。 */
+    @Test fun bareUrlsStopBeforeClosingDelimitersAndAdjacentText(): Unit {
+        val cases = listOf(
+            "点(https://example.org/a(b)/path)领取优惠" to "点()领取优惠",
+            "点“https://example.org/”领取优惠" to "点“”领取优惠",
+            "看‘https://example.org/’再说" to "看‘’再说",
+            "点「https://example.org/」查看" to "点「」查看",
+            "点[https://example.org/]继续" to "点[]继续",
+            "点'https://example.org/'继续" to "点''继续",
+            "点(https://example.org/a(b(c))/path)再点(https://example.net)结束" to "点()再点()结束",
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, target.original(items(msg.copy(contentMd = input)), null))
+        }
+    }
+
     /** 裸地址、自动链接和纯附件不提供翻译，保留紧邻的正文、标点和缩进。 */
     @Test fun bareLinksAndMediaDoNotConsumeAdjacentText(): Unit {
         val row = msg.copy(msgType = "text", contentMd = "  看 https://example.org/path，明天\r\nloomi://media/secret见！  ")

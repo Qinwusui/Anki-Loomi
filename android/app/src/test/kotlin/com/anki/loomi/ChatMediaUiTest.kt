@@ -1,6 +1,7 @@
 package com.anki.loomi
 
 import android.app.Application
+import java.io.File
 import androidx.compose.runtime.*
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
@@ -46,6 +47,64 @@ class ChatMediaUiTest {
             mediaId = "raw".takeIf { type != "markdown" }, createdAt = now(),
             attachmentsJson = meta?.let { codec.encodeToString(listOf(it)) })
         return State(items = buildChatItems(listOf(row), emptyList(), "me"))
+    }
+
+    /** 仅长按已送达语音打开菜单，仍需主动点击才进入本机转写。 */
+    @Test fun voiceMenuOffersTranscriptionWithoutOpeningIt(): Unit {
+        state = received("voice", null)
+        open()
+        node("message.m").performSemanticsAction(SemanticsActions.OnLongClick)
+        node("chat.voiceText.m").assertExists()
+        node("voiceText.sheet").assertDoesNotExist()
+    }
+
+    /** 下载、取消与重试各自显式派发。面板遮挡期间不更新已读，不暴露另一会话的结果。 */
+    @Test fun voiceActionsAndPrivateResultStayInCurrentChat(): Unit {
+        val target = ChatVoice(member.key, ChatSource("m", 1), "raw")
+        state = received("voice", null)
+        open()
+        node("message.m").performSemanticsAction(SemanticsActions.OnLongClick)
+        node("chat.voiceText.m").performSemanticsAction(SemanticsActions.OnClick)
+        ui.runOnIdle {
+            assertEquals(Intent.Voice(VoiceAction.Read(target)), events.filterIsInstance<Intent.Voice>().single())
+            state = state.copy(pageReady = true, voiceText = VoiceTextView(target, VoiceText.NeedsModel))
+        }
+        node("voiceText.download").performClick()
+        ui.runOnIdle {
+            assertTrue(Intent.Voice(VoiceAction.Download(target)) in events)
+            state = state.copy(voiceText = VoiceTextView(target, VoiceText.Downloading))
+        }
+        node("voiceText.cancel").performClick()
+        ui.runOnIdle {
+            assertTrue(Intent.Voice(VoiceAction.Close) in events)
+            state = state.copy(voiceText = VoiceTextView(target, VoiceText.Engine))
+        }
+        node("voiceText.retry").performClick()
+        ui.runOnIdle {
+            assertEquals(2, events.count { it == Intent.Voice(VoiceAction.Read(target)) })
+            state = state.copy(voiceText = VoiceTextView(target, VoiceText.Found("语音内容")))
+        }
+        ui.onNodeWithText("语音内容").assertExists()
+        ui.runOnIdle {
+            assertTrue(events.none { it is Intent.Viewed || it is Intent.Create || it is Intent.Image })
+            state = state.copy(voiceText = VoiceTextView(target.copy(owner = "other/pair"), VoiceText.Found("隐私")))
+        }
+        ui.onNodeWithText("隐私").assertDoesNotExist()
+    }
+
+    /** 引擎不可用时原气泡保留播放控件。关闭面板只恢复阅读，不自动重试或发送。 */
+    @Test fun failedVoiceRecognitionKeepsPlaybackAvailable(): Unit {
+        val target = ChatVoice(member.key, ChatSource("m", 1), "raw")
+        state = received("voice", null).copy(pageReady = true, media = mapOf("raw" to File("/recording.mp4")),
+            voiceText = VoiceTextView(target, VoiceText.Engine))
+        open()
+        node("voiceText.cancel").performClick()
+        ui.runOnIdle {
+            assertEquals(listOf(Intent.Voice(VoiceAction.Close)), events.filterIsInstance<Intent.Voice>())
+            state = state.copy(voiceText = null)
+        }
+        ui.onNodeWithContentDescription("播放", useUnmergedTree = true).assertExists()
+        ui.runOnIdle { assertTrue(Intent.Viewed(1) in events) }
     }
 
     /** 点击图片打开原图，长按只弹菜单，不能擅自读取或发起识别。 */

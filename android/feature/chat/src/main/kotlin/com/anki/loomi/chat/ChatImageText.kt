@@ -6,14 +6,18 @@ import com.anki.loomi.sync.ChatSource
 import com.anki.loomi.sync.ImageText
 import kotlinx.coroutines.*
 
+/** 图片与语音均要求本人仍有权限，且消息、配对、发送人和序号仍匹配。 */
+internal fun Message.isReadableOriginal(member: Membership, owner: String, source: ChatSource): Boolean =
+    member.writable && member.key == owner && coupleId == member.pair.id &&
+        senderId.isNotBlank() && (senderId == member.uid || senderId == member.pair.partnerId) &&
+        id == source.message && seq == source.seq && recalledAt == null &&
+        cycleCard != 1 && botCard == null
+
 /** 原件定位只含已送达消息和媒体编号。引用、缩略图与待发送文件均不参与。 */
 @Immutable data class ChatImage(val owner: String, val source: ChatSource, val id: String) {
     /** 每次读取或使用结果前回查数据库，不能只依赖屏幕上的旧气泡。 */
     internal fun matches(row: Message, member: Membership): Boolean =
-        member.writable && member.key == owner && row.coupleId == member.pair.id &&
-            row.senderId.isNotBlank() && (row.senderId == member.uid || row.senderId == member.pair.partnerId) &&
-            row.id == source.message && row.seq == source.seq && row.recalledAt == null &&
-            row.cycleCard != 1 && row.botCard == null &&
+        row.isReadableOriginal(member, owner, source) &&
             imageChoices(row.msgType, row.mediaId, row.contentMd, row.chatAttachments()).any { it.value == id }
 }
 

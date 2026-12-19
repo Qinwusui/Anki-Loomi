@@ -225,6 +225,10 @@ fun ChatScreen(
 ): Unit {
     val member = LocalMember.current
     var sheet by rememberSaveable { mutableStateOf<Sheet?>(null) }
+    val voice = s.voiceText
+    if (voice != null && voice.target.owner == member.key && member.writable && !LocalCycleHidden.current) {
+        VoiceTextSheet(voice, send)
+    }
     val image = s.imageText
     if (image != null && image.target.owner == member.key && member.writable && !LocalCycleHidden.current) {
         ImageTextSheet(image, send)
@@ -531,7 +535,7 @@ fun ChatScreen(
                                     pageReady = s.pageReady,
                                     initialUnread = s.initialUnread,
                                     canRead = member.writable && sheet == null && s.bot.page == null && !confirm && !moreOpen &&
-                                        !fullEditorOpen && s.imageText == null && s.creation.source == null && !s.stars.open && previewPhoto == null && s.openedMedia == null &&
+                                        !fullEditorOpen && s.imageText == null && s.voiceText == null && s.creation.source == null && !s.stars.open && previewPhoto == null && s.openedMedia == null &&
                                         reactPickerTarget == null && selection.uris.isEmpty() &&
                                         s.receipt == null && !LocalChatCovered.current && !requestCall &&
                                         !s.searching && s.targetSeq == 0L && LocalNoticeJump.current == null,
@@ -1717,6 +1721,11 @@ private fun ChatBubbleRow(
                             },
                             imageChoices = if (pressedImage == null) images else
                                 listOfNotNull(images.firstOrNull { it.value == pressedImage }),
+                            onReadVoice = { id ->
+                                menuOpen = false
+                                val target = ChatVoice(owner, ChatSource(item.messageId, item.seq), id)
+                                onMediaAction(Intent.Voice(VoiceAction.Read(target)))
+                            },
                             onReadImage = { id ->
                                 menuOpen = false
                                 val target = ChatImage(owner, ChatSource(item.messageId, item.seq), id)
@@ -2265,6 +2274,7 @@ private fun MessageGlassMenuPopup(
     onOpenMoreReactions: () -> Unit,
     imageChoices: List<IndexedValue<String>>,
     onReadImage: (String) -> Unit,
+    onReadVoice: (String) -> Unit,
     onCreate: () -> Unit,
     onStar: () -> Unit,
     onCopy: () -> Unit,
@@ -2364,6 +2374,15 @@ private fun MessageGlassMenuPopup(
                         if (showQuote && item.seq > 0 && writable && !item.recalled) {
                             if (!LocalCycleHidden.current && !item.isCycleCard && item.chatCard == null &&
                                 item.msgType != "system") {
+                                item.voiceId()?.let { id ->
+                                    MessageGlassActionItem(
+                                        icon = Icons.Rounded.Mic,
+                                        label = "语音转文字",
+                                        tint = p.primary,
+                                        modifier = Modifier.testTag("chat.voiceText.${item.messageId}"),
+                                        onClick = { onReadVoice(id) },
+                                    )
+                                }
                                 for ((index, id) in imageChoices) {
                                     val suffix = if (imageChoices.size > 1) ".${index + 1}" else ""
                                     MessageGlassActionItem(

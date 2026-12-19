@@ -22,6 +22,8 @@ dependencies {
     api(project(":core:designsystem"))
     implementation(project(":core:sync"))
     implementation(project(":core:network"))
+    implementation(libs.vosk)
+    implementation(libs.okhttp)
     implementation(libs.media)
     implementation(libs.player)
     implementation(project(":core:webrtc"))

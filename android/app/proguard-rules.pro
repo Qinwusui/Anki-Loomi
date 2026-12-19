@@ -41,3 +41,12 @@
 -keep class com.anki.loomi.update.PatchBoot { *; }
 -keep class com.tencent.tinker.** { *; }
 -dontwarn com.tencent.tinker.**
+
+# Vosk 使用 JNA Native.register 按方法名绑定本地函数，JNA 通过反射构造指针及读取字段。
+-keep class org.vosk.** { *; }
+-keep class com.sun.jna.** { *; }
+# JNA 的桌面窗口辅助方法引用以下 AWT 类型，Android 语音路径不调用这些方法。
+-dontwarn java.awt.Component
+-dontwarn java.awt.GraphicsEnvironment
+-dontwarn java.awt.HeadlessException
+-dontwarn java.awt.Window

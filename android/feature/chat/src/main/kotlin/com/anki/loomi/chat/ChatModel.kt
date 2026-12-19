@@ -189,10 +189,13 @@ data class State(
     val bot: BotUi = BotUi(),
     val creation: CreationView = CreationView(),
     val imageText: ImageTextView? = null,
+    /** 普通话转写只停留于当前会话，关闭面板即清除。 */
+    val voiceText: VoiceTextView? = null,
 )
 
 sealed interface Intent {
     data class Image(val action: ImageAction) : Intent
+    data class Voice(val action: VoiceAction) : Intent
     data class Create(val action: CreationAction) : Intent
     data class Stars(val action: StarAction) : Intent
     data class Schedule(val action: ScheduleAction) : Intent
@@ -608,6 +611,9 @@ class ChatViewModel(
         { next -> reduce { copy(creation = next) } }, ::perform)
     private val imageText = ChatImageText({ state.value.imageText }, { next -> reduce { copy(imageText = next) } },
         ::canReadImage, ::readImage, ::copyImageText, creation::reviewImage, ::perform)
+    private val voiceModel by lazy { VoiceModel(File(context.noBackupFilesDir, "speech")) }
+    private val voiceText = ChatVoiceText({ state.value.voiceText }, { next -> reduce { copy(voiceText = next) } },
+        ::canReadVoice, { consent -> withContext(io) { voiceModel.prepare(consent) } }, ::readVoice, ::perform)
     private val stars = ChatStars(member, api, sync, io, { state.value.stars },
         { change -> reduce { copy(stars = stars.change()) } }, ::perform, ::emit)
     private val expiredMedia = mutableSetOf<String>()
@@ -696,6 +702,7 @@ class ChatViewModel(
                 if (active != scheduleSession) {
                     scheduleSession = active
                     imageText.clear()
+                    voiceText.clear()
                     creation.clear()
                     stars.clear()
                     schedulePreviewJob?.cancel()
@@ -711,6 +718,8 @@ class ChatViewModel(
                 if (state.value.creation.source?.message == notice.id) creation.clear()
                 val image = state.value.imageText?.target
                 if (image != null && (image.source.message == notice.id || image.id in notice.media)) imageText.clear()
+                val voice = state.value.voiceText?.target
+                if (voice != null && (voice.source.message == notice.id || voice.id in notice.media)) voiceText.clear()
                 stars.recalled(notice.id)
                 cycles.forget(notice.id)
                 expiredMedia.addAll(notice.media)
@@ -892,6 +901,7 @@ class ChatViewModel(
                     if (items.none { it is BubbleItem && it.messageId == target.source.message &&
                             it.seq == target.source.seq && it.imageChoices().any { option -> option.value == target.id } }) imageText.clear()
                 }
+                if (state.value.voiceText?.target?.visible(items) == false) voiceText.clear()
                 val previews = pendingPreviews(items)
                 reduce { copy(items = items, hasMore = page.hasMore, media = media - pendingUris + previews,
                     pageReady = true) }
@@ -1022,17 +1032,34 @@ class ChatViewModel(
     }
 
     /** 除了可见气泡，还要核对原配对的持久化撤回标记、原件和登录会话。 */
-    private suspend fun canReadImage(target: ChatImage, session: String): Boolean {
-        if (member.key != target.owner || session != scheduleSession || currentSession() != session) return false
+    private suspend fun canReadOriginal(
+        owner: String, source: ChatSource, id: String, session: String, matches: (Message, Membership) -> Boolean,
+    ): Boolean {
+        if (member.key != owner || session != scheduleSession || currentSession() != session) return false
         val timeline = sync.timeline()
-        val payload = timeline.storedPayload(target.owner, target.source.seq) ?: return false
+        val payload = timeline.storedPayload(owner, source.seq) ?: return false
         val row = codec.decodeFromString<Message>(payload)
-        if (timeline.metadata(target.owner, "chat-recall/${target.source.message}") != null) return false
-        return currentSession() == session && session == scheduleSession && target.id !in expiredMedia &&
-            target.matches(row, sync.member.value) && state.value.items.any {
-                it is BubbleItem && it.messageId == target.source.message && it.seq == target.source.seq &&
-                    it.imageChoices().any { option -> option.value == target.id }
-            }
+        if (timeline.metadata(owner, "chat-recall/${source.message}") != null) return false
+        return currentSession() == session && session == scheduleSession && id !in expiredMedia &&
+            matches(row, sync.member.value)
+    }
+
+    /** 限制到页面仍能选中的原图。 */
+    private suspend fun canReadImage(target: ChatImage, session: String): Boolean =
+        canReadOriginal(target.owner, target.source, target.id, session, target::matches) && state.value.items.any {
+            it is BubbleItem && it.messageId == target.source.message && it.seq == target.source.seq &&
+                it.imageChoices().any { option -> option.value == target.id }
+        }
+
+    /** 下载模型之后及展示转写之前也要检查原语音。 */
+    private suspend fun canReadVoice(target: ChatVoice, session: String): Boolean =
+        canReadOriginal(target.owner, target.source, target.id, session, target::matches) && target.visible(state.value.items)
+
+    /** 复用聊天原件授权，识别器只接收文件描述符，不能访问聊天网络。 */
+    private suspend fun readVoice(target: ChatVoice, session: String, retry: Boolean): VoiceText = withContext(io) {
+        readPrivateAttachment(cache, target.id, retry, { open ->
+            api.streamAttachment(target.id, session, open)
+        }) { handle -> transcribeSpeech(handle.fd, voiceModel.directory) }
     }
 
     /** 不向普通预览缓存写入识别原件，缓存损坏后允许本人主动重新获取。 */
@@ -1302,6 +1329,7 @@ class ChatViewModel(
         transfers.chatActive(active)
         if (!active) {
             imageText.clear()
+            voiceText.clear()
             sync.flushReading(member.key)
         }
     }
@@ -1450,6 +1478,7 @@ class ChatViewModel(
             return
         }
         when (intent) {
+            is Intent.Voice -> voiceText.accept(intent.action, scheduleSession ?: return)
             is Intent.Image -> imageText.accept(intent.action, scheduleSession ?: return)
             is Intent.Create -> creation.accept(intent.action, scheduleSession ?: return)
             is Intent.Stars -> stars.accept(intent.action, scheduleSession ?: return)

@@ -19,9 +19,33 @@ internal suspend fun readImageSource(
     retry: Boolean,
     fetch: suspend (() -> OutputStream) -> Unit,
     read: suspend (() -> InputStream) -> ImageText,
-): ImageText {
+): ImageText = readPrivateAttachment(cache, id, retry, fetch) { handle ->
+    read {
+        handle.seek(0)
+        object : InputStream() {
+            override fun read(): Int = handle.read()
+            override fun read(bytes: ByteArray, offset: Int, count: Int): Int = handle.read(bytes, offset, count)
+            override fun available(): Int = (handle.length() - handle.filePointer).toInt()
+            override fun skip(count: Long): Long = handle.skipBytes(count.coerceIn(0L, available().toLong()).toInt()).toLong()
+        }
+    }
+}
+
+/** 图片流与音频解码器共用匿名下载。句柄仅在 [read] 期间有效，不得交给异步任务保留。 */
+internal suspend fun <T> readPrivateAttachment(
+    cache: File,
+    id: String,
+    retry: Boolean,
+    fetch: suspend (() -> OutputStream) -> Unit,
+    read: suspend (RandomAccessFile) -> T,
+): T {
     require(attachmentId.matches(id))
-    if (!retry) cachedAttachment(cache, id, null)?.let { return read(it::inputStream) }
+    if (!retry) cachedAttachment(cache, id, null)?.let { file ->
+        return RandomAccessFile(file, "r").use { handle ->
+            check(handle.length() in 1L..67_108_864L)
+            read(handle)
+        }
+    }
     cache.mkdirs()
     val empty = File.createTempFile("image-text-", ".part", cache)
     try {
@@ -35,15 +59,8 @@ internal suspend fun readImageSource(
             }
             currentCoroutineContext().ensureActive()
             check(handle.length() in 1L..67_108_864L)
-            return read {
-                handle.seek(0)
-                object : InputStream() {
-                    override fun read(): Int = handle.read()
-                    override fun read(bytes: ByteArray, offset: Int, count: Int): Int = handle.read(bytes, offset, count)
-                    override fun available(): Int = (handle.length() - handle.filePointer).toInt()
-                    override fun skip(count: Long): Long = handle.skipBytes(count.coerceIn(0L, available().toLong()).toInt()).toLong()
-                }
-            }
+            handle.seek(0)
+            return read(handle)
         }
     } finally {
         // 仅在打开或首次移除目录项失败时可能还有空文件。

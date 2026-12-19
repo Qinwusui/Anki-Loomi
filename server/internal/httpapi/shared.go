@@ -104,6 +104,7 @@ func (a *API) couple(c *gin.Context) (any, error) {
 		}
 	}
 	if e == nil && action == "unbind" {
+		a.Hub.RevokeVoice(pair.ID)
 		// Every unbind invalidates both screens, even when neither user shared.
 		// Uniform delivery reveals nothing about either user's history or grants.
 		a.Hub.Publish(pair, "", "cycle.changed", nil)

@@ -103,7 +103,8 @@ class SleepCallsTest {
         runCurrent()
         host.receive(first.take())
         assertEquals(1, host.answers)
-        host.call = host.call.copy(phase = Phase.Connected)
+        assertTrue(host.sleep.connected(host.call.sleepId))
+        assertEquals(Phase.Connected, host.call.phase)
         host.sleep.timer(host.call.sleepId, 1)
         host.sleep.timer(host.call.sleepId, 0)
         assertEquals(0L, host.call.endAt)
@@ -246,5 +247,35 @@ class SleepCallsTest {
         assertEquals(Phase.Connecting, host.call.phase)
         assertEquals(1, host.releases)
         assertEquals(1, guest.releases)
+    }
+
+    /** 故意让接通回调在 60 秒边界排在计时任务之前，不能跳过超时门禁。 */
+    @Test fun lateConnectedCallbackCannotReviveTimedOutCall(): Unit = runTest {
+        val host = Phone(this, "a", "b")
+        val guest = Phone(this, "b", "a")
+        runCurrent()
+        host.invite()
+        guest.receive(host.take())
+        guest.accept()
+        host.receive(guest.take())
+        guest.ready = true
+        guest.receive(host.take())
+        advanceTimeBy(1000)
+        host.ready = true
+        host.receive(guest.take())
+        advanceTimeBy(1000)
+        val id = host.call.sleepId
+        assertFalse(host.sleep.connected(id))
+        host.sleep.signal(Signal(id, "sleep", sdp = "offer"))
+        runCurrent()
+        guest.receive(host.take())
+        guest.sleep.signal(Signal(guest.call.sleepId, "answer", sdp = "answer"))
+        runCurrent()
+        host.receive(guest.take())
+        advanceTimeBy(58000)
+        assertEquals(Phase.Connecting, host.call.phase)
+        assertFalse(host.sleep.connected(id))
+        assertEquals(Phase.Idle, host.call.phase)
+        assertEquals(1, host.releases)
     }
 }

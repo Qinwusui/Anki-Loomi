@@ -58,7 +58,8 @@ internal class SleepVoiceHost(private val app: Context) : SleepForeground {
         if (!visible || lease != null || !app.canUseSleepVoice()) return false
         lease = Lease(id, end)
         return try {
-            val started = app.startForegroundService(Intent(app, SleepVoiceService::class.java).setAction(id))
+            // 可见界面启动普通服务，收到命令后立即提升。中途撤销无需强制展示已作废的通知。
+            val started = app.startService(Intent(app, SleepVoiceService::class.java).setAction(id))
             if (started == null) lease = null
             started != null
         } catch (_: RuntimeException) {

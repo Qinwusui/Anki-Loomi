@@ -17,6 +17,10 @@ class VoiceLineTest {
         var live = true
         val line = VoiceLine(me, "login", MutableSharedFlow(), { live }) { sent.add(it) }
         assertTrue(line.belongs(me, "login"))
+        assertTrue(sameSocketOwner(me, me.copy(pair = me.pair.copy(partnerOnline = true, partnerNickname = "updated"))))
+        assertFalse(sameSocketOwner(me, me.copy(pair = me.pair.copy(status = "cooling_off"))))
+        assertFalse(sameSocketOwner(me, me.copy(pair = me.pair.copy(partnerId = "changed"))))
+        assertFalse(sameSocketOwner(me, me.copy(uid = "someone")))
         assertFalse(line.belongs(me, "new"))
         assertFalse(line.belongs(me.copy(pair = me.pair.copy(status = "cooling_off")), "login"))
         assertFalse(line.belongs(me.copy(pair = me.pair.copy(partnerId = "new")), "login"))

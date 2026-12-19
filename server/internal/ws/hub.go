@@ -33,6 +33,7 @@ type peer struct {
 	out    chan Event
 	kick   chan struct{}
 	cancel context.CancelFunc
+	voice  *voiceGrant
 }
 type Hub struct {
 	mu      sync.Mutex
@@ -70,6 +71,7 @@ func (h *Hub) add(p *peer) bool {
 		h.devices[k] = map[*peer]bool{}
 	}
 	h.devices[k][p] = true
+	h.armVoice(p)
 	h.wg.Add(1)
 	return true
 }
@@ -77,6 +79,10 @@ func (h *Hub) remove(p *peer) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	k := key{p.User, p.Device}
+	if p.voice != nil {
+		p.voice.timer.Stop()
+		p.voice.timer = nil
+	}
 	delete(h.devices[k], p)
 	if len(h.devices[k]) == 0 {
 		delete(h.devices, k)
@@ -105,6 +111,9 @@ func (h *Hub) Kick(sid, user string) {
 	for _, set := range h.devices {
 		for p := range set {
 			if p.Session == sid || p.User == user {
+				if p.voice != nil {
+					p.voice.revoked = true
+				}
 				select {
 				case p.kick <- struct{}{}:
 				default:
@@ -184,27 +193,53 @@ func write(ctx context.Context, c *websocket.Conn, e Event) error {
 	defer cancel()
 	return wsjson.Write(ctx, c, e)
 }
-func (h *Hub) valid(ctx context.Context, p *peer) bool {
-	_, e := h.auth.Authenticate(ctx, p.User, p.Session, p.Device)
-	return e == nil
+
+// validate distinguishes a socket deadline from a revoked login. A normal
+// access-token timeout must never erase the device's refresh credentials.
+func (h *Hub) validate(ctx context.Context, p *peer) error {
+	h.mu.Lock()
+	active := p.Expiry.After(time.Now())
+	h.mu.Unlock()
+	if !active {
+		return context.DeadlineExceeded
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := h.auth.Authenticate(ctx, p.User, p.Session, p.Device)
+	return err
 }
 
 // Serve registers before replay to close the gap between history and live delivery.
 func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, who Identity, last int64) {
+	var grant *voiceGrant
+	if r.Header.Get("X-Loomi-Voice") == "1" {
+		grant = h.negotiateVoice(r.Context(), who.User)
+		if grant != nil {
+			w.Header().Set("X-Loomi-Voice", grant.id)
+		}
+	}
 	c, e := websocket.Accept(w, r, nil)
 	if e != nil {
 		return
 	}
 	defer c.CloseNow()
 	c.SetReadLimit(65536)
-	ctx, cancel := context.WithDeadline(r.Context(), who.Expiry)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if grant == nil {
+		ctx, cancel = context.WithDeadline(r.Context(), who.Expiry)
+	} else {
+		ctx, cancel = context.WithCancel(r.Context())
+		grant.done = ctx.Done()
+	}
 	defer cancel()
-	p := &peer{who, make(chan Event, 64), make(chan struct{}, 1), cancel}
+	p := &peer{Identity: who, out: make(chan Event, 64), kick: make(chan struct{}, 1), cancel: cancel, voice: grant}
 	if !h.add(p) {
 		return
 	}
 	defer h.remove(p)
-	if !h.valid(ctx, p) {
+	if h.validate(ctx, p) != nil {
 		return
 	}
 	done := make(chan struct{})
@@ -223,6 +258,9 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, who Identity, last i
 	for {
 		var page store.Rows
 		e = h.pairs.Within(ctx, p.User, false, func(g store.Group) error {
+			if grant != nil && (grant.couple != g.Pair.ID || g.Pair.Status != "active") {
+				return store.Conflict
+			}
 			if cid != "" && cid != g.Pair.ID {
 				return store.Forbidden
 			}
@@ -232,6 +270,9 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, who Identity, last i
 			return err
 		})
 		if errors.Is(e, store.Forbidden) {
+			if grant != nil {
+				return
+			}
 			break
 		}
 		if e != nil {
@@ -263,13 +304,15 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, who Identity, last i
 			writeKick(ctx, c)
 			return
 		case ev := <-p.out:
-			if !h.valid(ctx, p) {
-				writeKick(ctx, c)
+			if err := h.validate(ctx, p); err != nil {
+				if errors.Is(err, store.Unauthorized) {
+					writeKick(ctx, c)
+				}
 				return
 			}
 			switch ev.Type {
 			case "presence.location", "presence.status", "location.focus":
-				if err := h.preparePresence(ctx, p.Identity, &ev); err != nil {
+				if err := h.preparePresence(ctx, who, &ev); err != nil {
 					if errors.Is(err, store.Forbidden) || errors.Is(err, store.Cooling) {
 						continue
 					}
@@ -285,8 +328,10 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, who Identity, last i
 				return
 			}
 		case <-t.C:
-			if !h.valid(ctx, p) {
-				writeKick(ctx, c)
+			if err := h.validate(ctx, p); err != nil {
+				if errors.Is(err, store.Unauthorized) {
+					writeKick(ctx, c)
+				}
 				return
 			}
 			ping, stop := context.WithTimeout(ctx, 8*time.Second)
@@ -312,7 +357,7 @@ func (h *Hub) read(ctx context.Context, c *websocket.Conn, p *peer) {
 		if e := wsjson.Read(ctx, c, &in); e != nil {
 			return
 		}
-		if !h.valid(ctx, p) {
+		if h.validate(ctx, p) != nil {
 			return
 		}
 		if in.Type == "ping" {
@@ -392,7 +437,7 @@ func (h *Hub) PatTargets(uid string) func(Event) bool {
 			continue
 		}
 		for p := range set {
-			if p.Pat && p.Expiry.After(time.Now()) {
+			if p.Pat && p.Expiry.After(time.Now()) && (p.voice == nil || !p.voice.revoked) {
 				targets = append(targets, p)
 			}
 		}
@@ -405,7 +450,7 @@ func (h *Hub) PatTargets(uid string) func(Event) bool {
 		defer h.mu.Unlock()
 		submitted := false
 		for _, p := range targets {
-			if h.closed || !h.devices[key{uid, p.Device}][p] {
+			if h.closed || !h.devices[key{uid, p.Device}][p] || !p.Expiry.After(time.Now()) || (p.voice != nil && p.voice.revoked) {
 				continue
 			}
 			// A busy connection drops the tap without disrupting ordinary chat.

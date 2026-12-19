@@ -14,6 +14,7 @@ import androidx.room.withTransaction
 import com.anki.loomi.database.*
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
+import com.anki.loomi.network.sameSocketOwner
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
@@ -247,7 +248,8 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             }
         }
         launch {
-            member.collectLatest { identity ->
+            // 每 30 秒刷新可能只改变对方在线状态或资料，保留相同身份下已授权的语音连接。
+            member.distinctUntilChanged(::sameSocketOwner).collectLatest { identity ->
                 activeFocus.value = emptyList()
                 if (!identity.writable || latestCity.value?.coupleId != identity.pair.id) {
                     latestCity.value = null
@@ -266,7 +268,8 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                 val dao = storage.open().timeline()
                 launch(start = CoroutineStart.UNDISPATCHED) {
                     api.events.collect { event ->
-                        if (event.couple_id != identity.pair.id) return@collect
+                        val observed = current.value
+                        if (event.couple_id != identity.pair.id || !sameSocketOwner(identity, observed)) return@collect
                         safely {
                             when (event.type) {
                                 "chat.message", "chat.card" -> {
@@ -296,7 +299,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                                 "presence.status", "presence.location" -> if (identity.writable && event.user_id == identity.pair.partnerId) {
                                     val p = codec.decodeFromJsonElement<Presence>(event.data)
                                     if (p.coupleId == identity.pair.id && p.userId == event.user_id)
-                                        handlePartnerPresence(identity, p.visibleLocation())
+                                        handlePartnerPresence(observed, p.visibleLocation())
                                 }
                             }
                         }
@@ -359,7 +362,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         var seq = if (full) 0L else minOf(cursor ?: 0L, pending?.minus(1) ?: Long.MAX_VALUE)
         // 首次拉取整个历史库时，沿用原来的 30 秒新消息窗口。
         val since = if (cursor == null) now() - 30 else 0L
-        while (current.value == identity) {
+        while (sameSocketOwner(current.value, identity)) {
             val rows = api.history(seq)
             if (rows.isEmpty()) break
             if (rows.any { it.coupleId != identity.pair.id }) break

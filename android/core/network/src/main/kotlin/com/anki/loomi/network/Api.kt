@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import java.io.File
+import java.io.IOException
 import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ceil
@@ -59,6 +60,10 @@ internal fun engine(): HttpClient = HttpClient(OkHttp) {
     install(HttpTimeout) { connectTimeoutMillis = 15000; requestTimeoutMillis = 30000 }
     install(WebSockets) { pingInterval = 20.seconds }
 }
+
+/** 连接标识只交给有认证的 HTTP 续期接口，凭据不进入 WebSocket 事件。 */
+@Serializable private class VoiceRequest(val couple: String, val connection: String)
+@Serializable private class VoiceDeadline(val expires_at: Long)
 
 /** 单独解码客户端底图凭据，避免数据类自动生成的字符串包含密钥。 */
 @Serializable
@@ -748,6 +753,32 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         socket.send(Frame.Text(codec.encodeToString(value)))
     }
 
+    /** 只给已经协商的原连接续期。复用串行轮转器及并发请求已换发的令牌。 */
+    internal suspend fun maintainVoice(connectionId: String, couple: String, initial: Session,
+        clock: () -> Long = ::now): Unit = withContext(io) {
+        var previous = initial
+        val body = codec.encodeToString(VoiceRequest(couple, connectionId))
+        while (isActive) {
+            val left = previous.expiresAt - clock()
+            if (left > 90) {
+                delay((left - 90).coerceAtMost(30) * 1000)
+                continue
+            }
+            try {
+                val renewed = rotation.token(previous)
+                ensureActive()
+                val receipt = call<VoiceDeadline>("ws/voice", body, expectedSessionId = initial.sessionId)
+                check(receipt.expires_at > previous.expiresAt && receipt.expires_at >= renewed.expiresAt)
+                previous = renewed
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: IOException) {
+                if (previous.expiresAt - clock() <= 10) throw failure
+                delay(5000)
+            }
+        }
+    }
+
     /** 一次连接由会话宿主管理。先处理强退，再转发同配对事件。 */
     suspend fun listen(member: Membership, last: Long) {
         val session = rotation.token()
@@ -755,12 +786,20 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         client.webSocket(urlString = "$SOCKET?last_seq=$last", request = {
             bearerAuth(session.accessToken)
             header("X-Loomi-Location", "2")
-            if (member.writable) header("X-Loomi-Pat", "1")
+            if (member.writable) {
+                header("X-Loomi-Pat", "1")
+                header("X-Loomi-Voice", "1")
+            }
         }) {
             connection.value = this
             val incomingVoice = MutableSharedFlow<Envelope>(extraBufferCapacity = 64)
-            val line = VoiceLine(member, session.sessionId, incomingVoice, { connection.value === this && isActive }) { event ->
-                send(Frame.Text(codec.encodeToString(event)))
+            // 旧服务端未协商续期时，普通聊天和旧通话照常连接，伴睡不假装可用。
+            val grant = call.response.headers["X-Loomi-Voice"]?.takeIf { member.writable && it.length == 36 }
+            val line = grant?.let { id ->
+                VoiceLine(member, session.sessionId, incomingVoice, { connection.value === this && isActive },
+                    { maintainVoice(id, member.pair.id, session) }) { event ->
+                    send(Frame.Text(codec.encodeToString(event)))
+                }
             }
             voice.value = line
             try {
@@ -768,6 +807,8 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
                     if (frame !is Frame.Text) continue
                     val event = codec.decodeFromString<Envelope>(frame.readText()).forConnection(member)
                     if (event.type == "session.kick") {
+                        // 正在换发令牌时撤销登录可能等待互斥锁，先立即停用这条语音连接。
+                        voice.compareAndSet(line, null)
                         rotation.kick(session.sessionId)
                         break
                     }

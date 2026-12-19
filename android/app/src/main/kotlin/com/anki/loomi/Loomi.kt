@@ -12,6 +12,7 @@ import coil3.SingletonImageLoader
 import com.anki.loomi.designsystem.createLoomiImageLoader
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
+import com.anki.loomi.network.sameSocketOwner
 import com.anki.loomi.sync.Sync
 import com.anki.loomi.sync.Reporter
 import com.anki.loomi.sync.CycleAlerts
@@ -117,7 +118,7 @@ class LoomiDelegate(
             }
         }
         scope.launch {
-            sync.member.collectLatest { member ->
+            sync.member.distinctUntilChanged(::sameSocketOwner).collectLatest { member ->
                 if (member.writable) calls.receive { sync.focus.value.any { it.userId == member.uid } }
             }
         }

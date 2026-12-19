@@ -3,7 +3,10 @@ package com.anki.loomi
 import android.Manifest
 import android.app.Application
 import android.app.Notification
+import android.content.ComponentName
+import android.content.ContextWrapper
 import android.content.pm.ServiceInfo
+import android.content.Intent as AndroidIntent
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -172,5 +175,42 @@ class SleepIntegrationTest {
         node("scheduled.text").assertTextContains("second draft")
         node("scheduled.text").performTextClearance()
         node("scheduled.record").assertExists()
+    }
+
+    /** 请求后立刻撤销、切后台或失权时，即使启动命令已入队也不能继续提升服务。 */
+    @Test fun cancellationBeforePromotionDoesNotRequireAForegroundStart(): Unit {
+        val app = RuntimeEnvironment.getApplication()
+        val shadow = shadowOf(app)
+        shadow.grantPermissions(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
+        val host = SleepVoiceHost(object : ContextWrapper(app) {
+            override fun startForegroundService(service: AndroidIntent): ComponentName? =
+                error("a pending foreground start could crash after cancellation")
+        })
+        val ended = mutableListOf<String>()
+        val service = Robolectric.buildService(SleepVoiceService::class.java).create().get()
+        try {
+            SleepVoiceHost.visible = true
+            assertTrue(host.start("withdrawn", ended::add))
+            val old = shadow.nextStartedService
+            host.stop("withdrawn")
+            assertTrue(host.start("hidden", ended::add))
+            service.onStartCommand(old, 0, 1)
+            assertTrue(ended.isEmpty())
+            assertEquals(VoiceStatus.Starting, host.status("hidden"))
+            SleepVoiceHost.visible = false
+            service.onStartCommand(shadow.nextStartedService, 0, 2)
+            assertEquals(1, ended.size)
+            host.stop("hidden")
+            SleepVoiceHost.visible = true
+            assertTrue(host.start("denied", ended::add))
+            shadow.denyPermissions(Manifest.permission.RECORD_AUDIO)
+            service.onStartCommand(shadow.nextStartedService, 0, 3)
+            assertEquals(2, ended.size)
+            assertNull(shadowOf(service).lastForegroundNotification)
+        } finally {
+            listOf("withdrawn","hidden","denied").forEach(host::stop)
+            service.onDestroy()
+            SleepVoiceHost.visible = false
+        }
     }
 }

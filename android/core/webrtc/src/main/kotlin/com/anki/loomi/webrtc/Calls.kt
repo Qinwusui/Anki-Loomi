@@ -387,7 +387,8 @@ internal class Rtc(private val context: Context, private val api: Api, private v
     private inner class Observer(val call: Signal, val mode: SessionMode, val isHost: Boolean) : PeerConnection.Observer {
         override fun onConnectionChange(value: PeerConnection.PeerConnectionState) = dispatch(call) {
             if (value == PeerConnection.PeerConnectionState.CONNECTED) {
-                mutable.value = mutable.value.copy(phase = Phase.Connected)
+                if (mode == SessionMode.Sleep) sleep.connected(call.callId)
+                else mutable.value = mutable.value.copy(phase = Phase.Connected)
             }
             if (value == PeerConnection.PeerConnectionState.FAILED ||
                 (mode == SessionMode.Sleep && (value == PeerConnection.PeerConnectionState.DISCONNECTED ||

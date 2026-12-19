@@ -9,6 +9,7 @@ import io.ktor.http.*
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 
 class TransportTest {
@@ -731,6 +732,66 @@ class TransportTest {
                 assertEquals("chat/media/cancel", calls.last())
             }
         } finally { dir.deleteRecursively() }
+    }
+
+    /** 续期前已切换登录，即使是同一用户也不能带新令牌给旧连接授权。 */
+    @Test fun previousSocketCannotRenewAfterLoginChange(): Unit = runTest {
+        val original = initial.copy(expiresAt = now() + 15)
+        storage.save(original.copy(sessionId = "new"))
+        HttpClient(MockEngine { error("must not send any HTTP request") }).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try {
+                api.maintainVoice("old", "pair", original)
+                fail()
+            } catch (failure: RequestFailure) {
+                assertEquals(401, failure.status)
+            }
+            assertEquals("new", storage.session.value?.sessionId)
+        }
+    }
+
+    /** 用虚拟时间跨两次原截止，令牌只走 HTTP 授权头，结束后不再续期。 */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun voiceLeaseUsesCurrentRotatedBearerAcrossDeadlines(): Unit = runTest {
+        val start = now()
+        val original = initial.copy(expiresAt = start + 900)
+        storage.save(original)
+        var renewals = 0
+        var exchanges = 0
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                when (request.url.encodedPath) {
+                    "/api/v1/auth/refresh" -> {
+                        exchanges++
+                        respondOk(codec.encodeToString(original.copy(accessToken = "updated$exchanges",
+                            expiresAt = start + testScheduler.currentTime / 1000 + 900)))
+                    }
+                    "/api/v1/ws/voice" -> {
+                        renewals++
+                        assertEquals("Bearer updated$renewals", request.headers[HttpHeaders.Authorization])
+                        assertEquals("""{"couple":"pair","connection":"socket"}""", request.body.toByteArray().decodeToString())
+                        respondOk("""{"expires_at":${storage.session.value!!.expiresAt}}""")
+                    }
+                    else -> error("unexpected route")
+                }
+            }
+        })
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            val job = backgroundScope.launch {
+                api.maintainVoice("socket", "pair", original) { start + testScheduler.currentTime / 1000 }
+            }
+            advanceTimeBy(750000)
+            assertEquals(0, renewals)
+            advanceTimeBy(1050000)
+            assertEquals(2, renewals)
+            assertEquals(2, exchanges)
+            assertTrue(job.isActive)
+            job.cancel()
+            advanceTimeBy(1000000)
+            assertEquals(2, renewals)
+        }
     }
 
     private val initial = Session(User("u"), "s", "old-access", "old-refresh", Long.MAX_VALUE)

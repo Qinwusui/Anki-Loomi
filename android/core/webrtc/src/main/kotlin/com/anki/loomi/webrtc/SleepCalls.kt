@@ -56,6 +56,7 @@ private class Round(val invitation: String, val host: Boolean, val began: Long) 
     var heard = began
     var sent = began
     var timer: Job? = null
+    var renewal: Job? = null
 }
 
 private const val FAILED = "无法保持麦克风和常驻通知，请检查权限并在前台重试"
@@ -100,7 +101,7 @@ class SleepCalls internal constructor(private val media: SleepMedia, private val
     fun invite(member: Membership, login: String): Unit {
         if (media.call.phase != Phase.Idle) return
         if (scope == null || !line.belongs(member, login)) {
-            media.call = Call(error = "请在配对有效且双方在线时重试")
+            media.call = Call(error = "请确认双方已配对并在线。旧服务端需升级后才能开启睡眠陪伴。")
             return
         }
         send(begin(UUID.randomUUID().toString(), true), Step.Invite)
@@ -169,12 +170,33 @@ class SleepCalls internal constructor(private val media: SleepMedia, private val
             service.status(id) == VoiceStatus.Ready
     }
 
+    /** 原生回调可能排在超时任务之前，必须在修改阶段前重验期限及双方协商。 */
+    internal fun connected(id: String): Boolean {
+        val current = round ?: return false
+        if (current.id != id || current.stage != Stage.Answered || !authorized(id)) return false
+        if (media.call.phase == Phase.Connecting) {
+            current.heard = elapsed()
+            media.call = media.call.copy(phase = Phase.Connected)
+        }
+        return true
+    }
+
     private fun start(current: Round): Unit {
         current.stage = Stage.Starting
         current.started = elapsed()
         current.heard = elapsed()
         media.call = media.call.copy(notice = "正在准备常驻通知")
-        if (!service.start(current.id) { error -> if (round === current) end(error) }) end(FAILED)
+        if (!service.start(current.id) { error -> if (round === current) end(error) }) return end(FAILED)
+        // 只有双方同意后才允许续期，换连接、撤回或退出后取消该连接的续期任务。
+        current.renewal = scope?.launch {
+            try {
+                line.maintain()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                if (round === current) end(LOST)
+            }
+        }
     }
 
     private fun receive(current: Round, packet: Packet): Unit {
@@ -221,6 +243,7 @@ class SleepCalls internal constructor(private val media: SleepMedia, private val
             current.host -> Step.Offer
             else -> Step.Answer
         }
+        if (step == Step.Answer) current.stage = Stage.Answered
         send(current, step, value)
     }
 
@@ -253,6 +276,7 @@ class SleepCalls internal constructor(private val media: SleepMedia, private val
         val current = round ?: return
         round = null
         current.timer?.cancel()
+        current.renewal?.cancel()
         try {
             media.release(error)
         } finally {

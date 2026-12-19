@@ -160,6 +160,7 @@ func (a *API) Router() *gin.Engine {
 		cl := c.MustGet("claims").(crypto.Claims)
 		a.Hub.Serve(c.Writer, c.Request, ws.Identity{User: cl.Subject, Session: cl.Session, Device: cl.Device, Expiry: cl.ExpiresAt.Time, LocationV2: locationV2(c), Pat: c.GetHeader("X-Loomi-Pat") == "1"}, last)
 	})
+	v.POST("/ws/voice", route(a.renewVoice))
 	v.GET("/chat/bot", route(a.bots))
 	v.POST("/chat/bot", route(a.bots))
 	v.GET("/chat/focus", route(a.chatFocus))
@@ -218,4 +219,25 @@ func (a *API) Router() *gin.Engine {
 	v.GET("/meta/basemap", route(a.basemap))
 	a.shared(v)
 	return r
+}
+
+// renewVoice binds a newly authenticated access token to the one original
+// socket under an active pair transaction. The client cannot choose an expiry.
+func (a *API) renewVoice(c *gin.Context) (any, error) {
+	var in struct {
+		Couple     string `json:"couple"`
+		Connection string `json:"connection"`
+	}
+	if decode(c, &in) != nil || in.Couple == "" || in.Connection == "" {
+		return nil, store.Bad
+	}
+	cl := c.MustGet("claims").(crypto.Claims)
+	who := ws.Identity{User: cl.Subject, Session: cl.Session, Device: cl.Device, Expiry: cl.ExpiresAt.Time}
+	err := a.Pairs.Within(c.Request.Context(), who.User, true, func(g store.Group) error {
+		if g.Pair.ID != in.Couple || g.Pair.Status != "active" || !a.Hub.RenewVoice(who, g.Pair.ID, in.Connection) {
+			return store.Forbidden
+		}
+		return nil
+	})
+	return gin.H{"expires_at": who.Expiry.Unix()}, err
 }

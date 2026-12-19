@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.LifecycleStartEffect
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
@@ -41,22 +41,30 @@ internal fun MemoryRoute(member: Membership, session: String, close: () -> Unit)
             require(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
             val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
             context.startActivity(Intent.createChooser(send, "选择接收应用"))
-        })
+        }, recalls = { sync.timeline().recalledIDs(member.key).toSet() })
     }
-    val view by controller.state.collectAsStateWithLifecycle()
-    LaunchedEffect(controller, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            launch { api.online.collect { controller.invalidate() } }
+    // Reset the lifecycle collector as well as the controller. A stopped collector may
+    // otherwise replay a frame of the previous preview before its next emission.
+    var generation by remember(controller) { mutableIntStateOf(0) }
+    val view by key(controller, generation) { controller.state.collectAsStateWithLifecycle() }
+    LifecycleStartEffect(controller) {
+        val observer = scope.launch {
             launch { api.events.collect { if (it.type == "memories.changed") controller.invalidate() } }
             launch {
                 sync.chatNotices.collect {
                     if (it is ChatNotice.Recall && it.pair == member.pair.id) controller.recalled(it.id)
                 }
             }
+            launch { api.cardOnline.collect(controller::connection) }
             while (isActive) {
                 controller.tick()
                 delay(30_000)
             }
+        }
+        onStopOrDispose {
+            observer.cancel()
+            controller.stop()
+            generation++
         }
     }
     MemorySheet(view, controller::accept, close)

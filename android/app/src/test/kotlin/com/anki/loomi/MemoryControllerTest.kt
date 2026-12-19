@@ -17,6 +17,11 @@ class MemoryControllerTest {
     private val requests = mutableListOf<MemoryRequest>()
     private var failure = 0
     private var time = 100L
+    private val recalled = mutableSetOf<String>()
+    private val invitation = SharedMemory("proposal", false, false, item.value)
+    private var remote = page
+    private var waitFor: MemoryAction? = null
+    private val release = CompletableDeferred<Unit>()
 
     private fun TestScope.controller(): MemoryController = MemoryController(
         backgroundScope, member, "s", { _, _, change ->
@@ -25,11 +30,12 @@ class MemoryControllerTest {
         }, { _, _, q ->
             requests.add(q)
             if (failure != 0) throw RequestFailure(failure, "")
+            if (q.action == waitFor) withContext(NonCancellable) { release.await() }
             if (q.action == MemoryAction.Propose)
                 page.copy(shared = listOf(SharedMemory(q.id, true, false, requireNotNull(q.value))))
-            else page
-        }, { exported = it }, { time },
-    )
+            else remote
+        }, { exported = it }, { time }, { recalled.toSet() },
+    ).also { it.connection(true) }
 
     @Test fun sourceAndSeparateConfirmations(): Unit = runTest {
         val c = controller()
@@ -116,5 +122,134 @@ class MemoryControllerTest {
         assertTrue(book.rows.isEmpty())
         assertNull(c.state.value.editor)
         assertTrue(c.state.value.suggestions.isEmpty())
+    }
+
+    @Test fun backgroundRecallDropsEditorPreviewAndStaleCandidates(): Unit = runTest {
+        val c = controller()
+        runCurrent()
+        c.accept(MemoryIntent.Review(item))
+        c.stop()
+        assertFalse(c.state.value.ready)
+        assertNull(c.state.value.editor)
+        recalled.add(item.id)
+        c.connection(true)
+        runCurrent()
+        assertNull(c.state.value.editor)
+        assertTrue(c.state.value.suggestions.isEmpty())
+
+        val row = PersonalMemory("a", item.value, "other", 13)
+        book = book.save(row, null)
+        c.accept(MemoryIntent.Refresh)
+        runCurrent()
+        c.accept(MemoryIntent.Preview(row, MemoryDestination.External))
+        assertNotNull(c.state.value.preview)
+        c.stop()
+        assertFalse(c.state.value.ready)
+        assertNull(c.state.value.preview)
+        book = book.recall("other")
+        c.connection(true)
+        runCurrent()
+        assertNull(c.state.value.preview)
+        assertTrue(c.state.value.book.rows.isEmpty())
+        c.accept(MemoryIntent.Confirm)
+        runCurrent()
+        assertTrue(exported.isEmpty())
+    }
+
+    @Test fun restoredEditorRequiresCurrentSourceAndPreservesValidEdits(): Unit = runTest {
+        val c = controller()
+        runCurrent()
+        c.accept(MemoryIntent.Review(item))
+        c.accept(MemoryIntent.Text("未保存修改"))
+        c.stop()
+        c.connection(true)
+        assertNull(c.state.value.editor)
+        runCurrent()
+        assertEquals("未保存修改", c.state.value.editor?.text)
+        c.stop()
+        remote = page.copy(suggestions = emptyList())
+        c.connection(true)
+        runCurrent()
+        assertNull(c.state.value.editor)
+    }
+
+    @Test fun restoringCandidateCannotReplaceNewPreviewOrChangedStoredRow(): Unit = runTest {
+        val row = PersonalMemory("a", MemoryValue(MemoryKind.Date, "5月20日"), "other", 15)
+        book = book.save(row, null)
+        val c = controller()
+        runCurrent()
+        c.accept(MemoryIntent.Edit(row))
+        c.stop()
+        book = book.save(row.copy(enabled = false), row)
+        c.connection(true)
+        runCurrent()
+        assertNull(c.state.value.editor)
+
+        c.accept(MemoryIntent.Review(item))
+        c.stop()
+        waitFor = MemoryAction.List
+        c.connection(true)
+        runCurrent()
+        c.accept(MemoryIntent.Preview(book.rows.single(), MemoryDestination.Delete))
+        release.complete(Unit)
+        runCurrent()
+        assertNull(c.state.value.editor)
+        assertEquals(MemoryDestination.Delete, c.state.value.preview?.destination)
+    }
+
+    @Test fun disconnectionRejectsLateReadAndStaysLocalUntilReconnected(): Unit = runTest {
+        remote = page.copy(shared = listOf(invitation))
+        waitFor = MemoryAction.List
+        val c = controller()
+        runCurrent()
+        c.connection(false)
+        c.accept(MemoryIntent.Refresh)
+        release.complete(Unit)
+        runCurrent()
+        assertTrue(c.state.value.ready)
+        assertFalse(c.state.value.online)
+        assertTrue(c.state.value.shared.isEmpty())
+        assertEquals(1, requests.size)
+        c.connection(true)
+        runCurrent()
+        assertEquals(listOf(invitation), c.state.value.shared)
+        assertTrue(c.state.value.online)
+        c.connection(false)
+        assertTrue(c.state.value.shared.isEmpty())
+        c.accept(MemoryIntent.Accept(invitation))
+        runCurrent()
+        assertEquals(2, requests.size)
+    }
+
+    @Test fun disconnectionRejectsLateConsentAcknowledgement(): Unit = runTest {
+        remote = page.copy(shared = listOf(invitation))
+        val c = controller()
+        runCurrent()
+        waitFor = MemoryAction.Accept
+        c.accept(MemoryIntent.Accept(invitation))
+        runCurrent()
+        assertTrue(c.state.value.busy)
+        c.connection(false)
+        release.complete(Unit)
+        runCurrent()
+        assertFalse(c.state.value.busy)
+        assertFalse(c.state.value.online)
+        assertTrue(c.state.value.shared.isEmpty())
+        remote = page
+        c.connection(true)
+        runCurrent()
+        assertTrue(c.state.value.online)
+        assertTrue(c.state.value.shared.isEmpty())
+    }
+
+    @Test fun correctedComparesTheActualFields(): Unit {
+        val initial = MemoryEditor(item = item)
+        val row = requireNotNull(initial.row(time))
+        assertFalse(row.corrected)
+        assertFalse(requireNotNull(MemoryEditor(before = row).row(time)).corrected)
+        val changed = requireNotNull(initial.copy(kind = MemoryKind.Promise).row(time))
+        assertTrue(changed.corrected)
+        assertTrue(requireNotNull(MemoryEditor(before = changed).row(time)).corrected)
+        assertTrue(requireNotNull(initial.copy(expiry = "2027-09-18").row(time)).corrected)
     }
 }

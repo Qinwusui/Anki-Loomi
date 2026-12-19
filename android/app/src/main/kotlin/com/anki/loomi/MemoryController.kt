@@ -35,8 +35,10 @@ internal data class MemoryEditor(
         }
         val value = MemoryValue(kind, content, until)
         if (!value.validAt(time)) return null
+        val original = before?.value ?: item?.value
+        val corrected = before?.corrected == true || original != null && value != original
         return PersonalMemory(before?.id ?: UUID.randomUUID().toString(), value, source, before?.at ?: item?.at ?: time,
-            before?.enabled ?: true, before != null || item != null && item.value.text != content)
+            before?.enabled ?: true, corrected)
     }
 }
 
@@ -87,6 +89,7 @@ internal class MemoryController(
     private val request: suspend (String, Membership, MemoryRequest) -> MemoryPage,
     private val external: (String) -> Unit,
     private val clock: () -> Long = ::now,
+    private val recalls: suspend () -> Set<String>,
 ) {
     private val view = MutableStateFlow(MemoryView(time = clock()))
     val state: StateFlow<MemoryView> = view.asStateFlow()
@@ -94,10 +97,34 @@ internal class MemoryController(
     private var action: Job? = null
     private var refreshDue = false
     private val revoked = mutableSetOf<String>()
+    private var connected: Boolean? = null
+    private var suspendedEditor: MemoryEditor? = null
+    private var suspendedPreview: MemoryPreview? = null
+
+    /** Never carry a displayed snapshot through a lifecycle gap. Revalidate drafts on return. */
+    fun stop(): Unit {
+        fetching?.cancel()
+        action?.cancel()
+        refreshDue = false
+        connected = null
+        val previous = view.value
+        suspendedEditor = previous.editor ?: suspendedEditor
+        suspendedPreview = previous.preview?.takeUnless { previous.busy } ?: suspendedPreview
+        view.value = MemoryView(time = clock())
+    }
+
+    /** A live socket is required to receive withdrawals of shared copies. */
+    fun connection(online: Boolean): Unit {
+        if (connected == online) return
+        connected = online
+        invalidate()
+    }
 
     /** Drop all derived content immediately, even if recall races a preview or confirmation. */
     fun recalled(id: String): Unit {
         revoked.add(id)
+        if (suspendedEditor?.source == id) suspendedEditor = null
+        if (suspendedPreview?.row?.source == id) suspendedPreview = null
         val s = view.value
         if (s.editor?.source == id || s.preview?.row?.source == id) {
             action?.cancel()
@@ -108,8 +135,10 @@ internal class MemoryController(
 
     /** Do not retain shared projections if the panel loses its authenticated connection. */
     fun invalidate(): Unit {
+        if (connected == null) return
         fetching?.cancel()
-        view.update { it.copy(shared = emptyList(), online = false, suggestions = emptyList()) }
+        view.update { it.copy(shared = emptyList(), online = false, suggestions = emptyList(),
+            preview = it.preview?.takeUnless { p -> connected != true && p.destination == MemoryDestination.Couple }) }
         if (view.value.busy) refreshDue = true else refresh()
     }
 
@@ -121,9 +150,11 @@ internal class MemoryController(
 
     fun accept(intent: MemoryIntent): Unit {
         val s = view.value
-        if (!scope.isActive || s.busy) return
+        if (!scope.isActive || s.busy || connected == null) return
         if (intent == MemoryIntent.Refresh) return refresh()
         if (!s.ready) return
+        // Choosing another operation while the source check runs supersedes the old draft.
+        suspendedEditor = null
         val e = s.editor
         when (intent) {
             MemoryIntent.Refresh -> Unit
@@ -145,6 +176,7 @@ internal class MemoryController(
                 update { it.save(row.copy(enabled = !row.enabled), row) }
             }
             is MemoryIntent.Preview -> if (intent.row in s.book.rows &&
+                (intent.destination != MemoryDestination.Couple || s.online) &&
                 (intent.destination == MemoryDestination.Delete || intent.row.usable(clock()))) {
                 view.update { it.copy(preview = MemoryPreview(intent.row, intent.destination, UUID.randomUUID().toString()),
                     editor = null, status = "") }
@@ -159,7 +191,37 @@ internal class MemoryController(
     }
 
     private fun edit(editor: MemoryEditor?): Unit {
+        suspendedEditor = null
+        suspendedPreview = null
         view.update { it.copy(editor = editor, preview = null, status = "") }
+    }
+
+    /** Reconcile details against the current partition before exposing them to Compose.
+     * A pending suggestion additionally needs a fresh match in the server response.
+     */
+    private fun present(book: MemoryBook, page: MemoryPage? = null): Unit {
+        val current = book.copy(rows = book.rows.filterNot { it.source in revoked })
+        val items = current.pending(page?.suggestions.orEmpty().filterNot { it.id in revoked })
+        val editor = view.value.editor ?: suspendedEditor
+        val preview = view.value.preview ?: suspendedPreview
+        val validEditor = when {
+            editor == null || editor.source in revoked -> null
+            editor.before != null -> editor.takeIf { it.before in current.rows }
+            editor.item != null -> editor.takeIf { it.item in items }
+            else -> editor
+        }
+        suspendedEditor = editor?.takeIf { it.item != null && page == null && it.source !in revoked }
+        suspendedPreview = null
+        val validPreview = preview?.takeIf { it.row in current.rows &&
+            (it.destination != MemoryDestination.Couple || connected == true) &&
+            (it.destination == MemoryDestination.Delete || it.row.usable(clock())) }
+        val status = when {
+            connected != true -> "仅本机 · 恢复连接后同步共同记忆"
+            page == null -> "正在同步"
+            else -> ""
+        }
+        view.update { it.copy(ready = true, online = page != null, book = current, editor = validEditor,
+            preview = validPreview, suggestions = items, shared = page?.shared.orEmpty(), status = status, time = clock()) }
     }
 
     /** Personal entries remain usable while remote discovery is slow or unsupported. */
@@ -168,16 +230,18 @@ internal class MemoryController(
         fetching = scope.launch {
             try {
                 val book = local(member, session, null)
+                // Chat notices do not replay. Read the tombstones even when HTTP is unavailable.
+                val tombstones = recalls()
                 ensureActive()
-                view.update { it.copy(ready = true, book = book, status = "正在同步", time = clock()) }
+                revoked.addAll(tombstones)
+                present(book)
+                if (connected != true) return@launch
                 val page = call(MemoryAction.List)
                 val current = local(member, session, null)
                 ensureActive()
-                view.update { it.copy(online = true, book = current,
-                    suggestions = current.pending(page.suggestions.filterNot { item -> item.id in revoked }),
-                    shared = page.shared, status = "", time = clock()) }
+                if (connected == true) present(current, page)
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { failure(e) }
+            catch (e: Exception) { if (isActive) failure(e) }
         }
     }
 
@@ -189,7 +253,7 @@ internal class MemoryController(
         action = scope.launch {
             try { block() }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { failure(e) }
+            catch (e: Exception) { if (isActive) failure(e) }
             finally {
                 if (isActive) {
                     view.update { it.copy(busy = false, time = clock()) }
@@ -205,6 +269,8 @@ internal class MemoryController(
     private fun failure(e: Exception): Unit {
         val code = (e as? RequestFailure)?.status
         if (code == 401 || code == 403) {
+            suspendedEditor = null
+            suspendedPreview = null
             view.value = MemoryView(status = "请重新核对登录与配对")
             return
         }
@@ -236,6 +302,7 @@ internal class MemoryController(
             val original = call(MemoryAction.Verify, id).suggestions.single()
             require(original.id == id && (item == null || item == original))
         } catch (e: RequestFailure) {
+            currentCoroutineContext().ensureActive()
             if (e.status != 409) throw e
             revoked.add(id)
             edit(null)
@@ -276,9 +343,10 @@ internal class MemoryController(
 
     /** Never derive success from local optimistic state. */
     private suspend fun change(op: MemoryAction, id: String, value: MemoryValue? = null): Unit {
+        require(connected == true && view.value.online)
         val page = call(op, id, value)
         val book = local(member, session, null)
         currentCoroutineContext().ensureActive()
-        if (!refreshDue) view.update { it.copy(book = book, shared = page.shared, online = true) }
+        if (connected == true && !refreshDue) view.update { it.copy(book = book, shared = page.shared, online = true) }
     }
 }

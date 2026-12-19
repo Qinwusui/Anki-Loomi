@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.anki.loomi.designsystem.*
+import com.anki.loomi.model.CommandForm
 import com.anki.loomi.sync.DeviceDifference
 import com.anki.loomi.sync.ChatLifeTarget
 import com.anki.loomi.sync.CreationKind
@@ -383,5 +384,62 @@ private fun LinkedLifeSheet(target: ChatLifeTarget, state: LifeHomeState, checko
             }
             CreationKind.Bill -> Unit
         }
+    }
+}
+
+/** 只预填本人表单。保存成功前保留聊天原文，退出表单时取消本次业务订阅。 */
+@Composable
+fun LifeCommandRoute(form: CommandForm, session: String, finish: (Boolean) -> Unit): Unit {
+    val vm = koinViewModel<LifeHomeModel>()
+    val state by vm.state.collectAsStateWithLifecycle()
+    val member = LocalMember.current
+    val shopping = form is CommandForm.Product
+    LifecycleResumeEffect(vm, session, member.key, form) {
+        if (member.writable) vm.accept(LifeAction.Command(session, shopping))
+        onPauseOrDispose { vm.accept(LifeAction.Stop) }
+    }
+    Notices(vm.effects)
+    LifeCommandSheet(form, state, finish, vm::accept)
+}
+
+/** 核对期间只显示单一任务。确认调用原业务保存，成功时再清空匹配的指令。 */
+@Composable
+fun LifeCommandSheet(form: CommandForm, state: LifeHomeState, finish: (Boolean) -> Unit,
+    send: (LifeAction) -> Unit): Unit {
+    val shopping = form is CommandForm.Product
+    val member = LocalMember.current
+    val tasks = state.todos
+    val calendar = state.calendar
+    val busy = if (shopping) tasks.busy else calendar.busy
+    val saved = if (shopping) tasks.saved else calendar.saved
+    val before = remember(form) { saved }
+    LaunchedEffect(saved, busy) { if (before != saved && !busy) finish(true) }
+    val close = { if (!busy) finish(false) }
+    FluentSheet(if (shopping) "购物 · 仅本机" else "日程 · 仅本机", close,
+        Modifier.testTag("bot.life"), sheetGesturesEnabled = shopping) {
+        when (form) {
+            is CommandForm.Calendar -> {
+                if (form.reminder) Muted("默认在开始时间提醒本人，可关闭或改为提前提醒。")
+                Muted("保存后可在生活日历单独发邀请。不会自动写入系统日历或提醒对方。")
+                CommandCalendar(form, calendar, close) { send(LifeAction.Calendar(it)) }
+            }
+            is CommandForm.Product -> {
+                var edit by remember(form) { mutableStateOf(ProductForm(title = form.title,
+                    quantity = form.quantity, unit = form.unit)) }
+                Muted("保存后可在生活页的购物清单中单独同步或指派。")
+                if (tasks.problem.isNotBlank()) Muted(tasks.problem)
+                ProductEditor(edit, member.writable && tasks.ready && !tasks.checking && !busy,
+                    { edit = it }, close) { send(LifeAction.Tasks(TodoIntent.Save(null, it, 0))) }
+            }
+            is CommandForm.Budget -> error("预算由账本路由处理")
+        }
+    }
+}
+
+@Preview
+@Composable
+private fun CommandShopPreview(): Unit {
+    FluentGlassTheme {
+        LifeCommandSheet(CommandForm.Product("牛奶"), LifeHomeState(todos = TodoState(ready = true)), {}, {})
     }
 }

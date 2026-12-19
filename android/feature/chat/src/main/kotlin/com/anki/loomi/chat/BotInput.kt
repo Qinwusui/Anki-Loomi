@@ -13,6 +13,7 @@ import java.time.ZoneId
 enum class BotPage(val title: String) {
     Profiles("我们的画像"), Weekly("恋爱周报"), Help("机器人使用说明"), Edit("核对草稿"), Rewrite("重写草稿"),
     Replace("替换未结束的决定？"),
+    Local("仅本机 · 尚未提交"), Clarify("请补充一下"), Cloud("预览发送给云端的文字"), Answer("助手结果 · 仅自己可见"),
 }
 
 /** 每条指令有唯一的初始接收人，服务端负责按职责转交。 */
@@ -21,6 +22,13 @@ internal enum class BotCommand(
 ) {
     Ledger("记账", "晚餐 68 元，记入共同账户", BotIdentity.Zhang),
     Decide("决定", "周末去哪儿？看展、徒步、读书", BotIdentity.Xuan),
+    Query("查账", "今天 共同 09:00-12:00 咖啡", BotIdentity.Zhang),
+    Reminder("提醒", "明天 09:00 取快递", BotIdentity.Ji),
+    Budget("预算", "共同 2000元", BotIdentity.Zhang),
+    Date("约会", "周六 15:00 看展", BotIdentity.Ji),
+    Shopping("购物", "牛奶 2瓶", BotIdentity.Yu),
+    Schedule("日程", "明天 09:00-11:00 开会", BotIdentity.Ji),
+    Memory("回忆", "海边", BotIdentity.Ji),
     Ask("问", "我们下一次纪念日是哪天？", BotIdentity.Yu),
     Together("在一起多久", "从相恋当天算起", BotIdentity.Yu),
     Suggest("建议", "给我们一个相处建议", BotIdentity.Yu),

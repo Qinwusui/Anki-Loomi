@@ -20,7 +20,8 @@ sealed interface CalendarIntent {
     /** 首次仅预览。后续每次只允许应用当前预览中的一个明确选择。 */
     data class Device(val date: LocalDate, val choice: DeviceChoice? = null) : CalendarIntent
     data object Refresh : CalendarIntent
-    data class Save(val before: CalendarItem?, val plan: Plan, val minutes: Int, val id: String) : CalendarIntent
+    data class Save(val before: CalendarItem?, val plan: Plan, val minutes: Int, val id: String,
+        val atStart: Boolean = false) : CalendarIntent
     data class Remote(val item: CalendarItem, val action: PlanAction) : CalendarIntent
     data class Remove(val item: CalendarItem) : CalendarIntent
 }
@@ -298,7 +299,7 @@ internal class CalendarController(
             try {
                 when (intent) {
                     is CalendarIntent.Save -> {
-                        require(intent.plan.valid() && intent.minutes in 0..10080)
+                        require(intent.plan.valid() && intent.minutes in 0..10080 && (!intent.atStart || intent.minutes == 0))
                         val prior = intent.before
                         if (prior != null && prior.revision > 0 && prior.plan != intent.plan) {
                             require(state().online)
@@ -353,7 +354,7 @@ internal class CalendarController(
                 val item = prior?.item ?: CalendarItem(id, member.uid, 0, PlanStatus.Private, save.plan)
                 require(prior?.item == save.before || (prior != null && prior.item.plan == save.plan))
                 require(item.revision == 0L || item.plan == save.plan)
-                next + PersonalPlan(item.copy(plan = save.plan), save.minutes, prior?.delivered.orEmpty())
+                next + PersonalPlan(item.copy(plan = save.plan), save.minutes, prior?.delivered.orEmpty(), save.atStart)
             }
         }
         if (valid()) {

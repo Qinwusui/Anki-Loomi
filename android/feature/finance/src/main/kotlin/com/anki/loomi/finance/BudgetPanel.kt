@@ -19,6 +19,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.anki.loomi.designsystem.*
+import com.anki.loomi.model.CommandForm
 import com.anki.loomi.model.Membership
 import com.anki.loomi.model.Transaction
 import com.anki.loomi.model.ledgerTime
@@ -229,4 +230,44 @@ internal fun RefundPicker(s: BudgetState, back: () -> Unit, send: (BudgetAction)
 private fun BudgetPreview(): Unit {
     val scope = BudgetScope(false, "CNY")
     FluentGlassTheme { BudgetSheet(BudgetState(scope = scope, choices = listOf(scope)), {}, {}) }
+}
+
+/** 使用原账本的范围、币种、结转和退款表单。无法唯一确定账户范围时先选择。 */
+@Composable
+fun BudgetCommandRoute(seed: CommandForm.Budget, finish: (Boolean) -> Unit): Unit {
+    val member = LocalMember.current
+    val ledger by koinViewModel<FinanceViewModel>().state.collectAsStateWithLifecycle()
+    MonitorBudgets(ledger, member) {}
+    val model = koinViewModel<BudgetModel>()
+    val state by model.state.collectAsStateWithLifecycle()
+    var prepared by remember(seed) { mutableStateOf(false) }
+    var choice by remember(seed) { mutableStateOf<BudgetScope?>(null) }
+    val options = remember(seed, state.choices) {
+        state.choices.filter { seed.shared == null || it.shared == seed.shared }
+    }
+    val selected = choice ?: options.singleOrNull()
+    val close = { if (!state.busy) finish(false) }
+    LaunchedEffect(state, selected, prepared) {
+        if (state.key != member.key || state.busy) return@LaunchedEffect
+        when {
+            state.saved > 0 -> finish(true)
+            prepared || selected == null || selected !in options -> Unit
+            selected != state.scope -> model.accept(BudgetAction.Select(selected))
+            else -> {
+                if (seed.total.isNotBlank()) model.accept(BudgetAction.Edit(state.form.copy(total = seed.total)))
+                prepared = true
+            }
+        }
+    }
+    if (prepared && state.key == member.key) BudgetSheet(state, close, model::accept)
+    else FluentSheet("核对预算范围", close, Modifier.testTag("bot.budget")) {
+        if (state.key != member.key || state.busy) Muted("正在读取本机预算…")
+        else {
+            if (state.error.isNotEmpty()) Action("重试", "bot.budget.retry") { model.accept(BudgetAction.Retry) }
+            if (options.isEmpty()) Muted("请先在账本建立对应账户")
+            options.forEach { scope ->
+                Action(scope.label, "bot.budget." + scope.label) { choice = scope }
+            }
+        }
+    }
 }

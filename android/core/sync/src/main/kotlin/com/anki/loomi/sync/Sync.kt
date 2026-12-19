@@ -947,7 +947,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         val previous = dao.read(key, "calendar")?.let { codec.decodeFromString<List<PersonalPlan>>(it) }.orEmpty()
         val next = withContext(io) { edit(previous) }
         require(next.distinctBy { it.item.id }.size == next.size && next.all {
-            it.item.owner == identity.uid && it.minutes in 0..10080 && it.item.plan.valid()
+            it.item.owner == identity.uid && it.minutes in 0..10080 && (!it.atStart || it.minutes == 0) && it.item.plan.valid()
         })
         require(current.value.key == key && api.sessions.first()?.sessionId == session)
         if (next != previous) {

@@ -9,6 +9,23 @@ import java.time.Instant
 import java.io.IOException
 
 class ScheduleTest {
+    /** 09:00 准点提醒不提前，延迟时在日程内最多一次，旧的关闭状态保持关闭。 */
+    @Test fun atStartAlarmUsesTheRequestedMinute(): Unit {
+        val plan = Plan("取件", "2026-12-21", "09:00", "10:00", "Asia/Taipei")
+        val legacy = PersonalPlan(CalendarItem("id", "me", 0, PlanStatus.Private, plan))
+        val encoded = codec.encodeToString(legacy).dropLast(1) + ""","atStart":true}"""
+        val row = codec.decodeFromString<PersonalPlan>(encoded)
+        val due = Instant.parse("2026-12-21T01:00:00Z")
+        assertNull(nextPlanReminder(listOf(legacy), due.minusSeconds(100)))
+        assertEquals(due, nextPlanReminder(listOf(row), due.minusSeconds(100)))
+        assertNull(row.due(due.minusSeconds(1)))
+        assertEquals(LocalDate.parse("2026-12-21"), row.due(due))
+        val delivered = deliverPlanReminders(listOf(row), due.plusSeconds(63)) { it == 1 }
+        assertEquals(listOf("2026-12-21"), delivered.single().delivered)
+        assertNull(delivered.single().due(due.plusSeconds(64)))
+        assertNull(row.due(due.plusSeconds(3600)))
+    }
+
     /** 一次登记全部已到期锚点，不影响几分钟后另一个提醒。 */
     @Test fun everyDueOccurrenceIsMergedAndFutureAlarmIsStillQueued(): Unit {
         val now = Instant.parse("2026-12-21T08:00:00Z")

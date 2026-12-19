@@ -25,7 +25,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 /** 仅在编辑面板打开期间保留输入，明确区分系列与单次修改。 */
-private data class Editor(val row: PersonalPlan?, val anchor: LocalDate?, val day: LocalDate)
+private data class Editor(val row: PersonalPlan?, val anchor: LocalDate?, val day: LocalDate, val seed: CommandForm.Calendar? = null)
 
 /** 月视图显示点选日，周与列表按时间顺序列出所选范围内的安排。 */
 @Composable
@@ -208,8 +208,8 @@ private fun CalendarDetails(row: PersonalPlan, anchor: LocalDate?, s: CalendarSt
         LifeButton("返回日历", "cal.back", enabled = !s.busy, click = back)
         PlanPreview(item.plan)
         Text(item.syncLabel())
-        if (row.minutes > 0) {
-            Muted("本机提前 ${row.minutes} 分钟提醒")
+        if (row.atStart || row.minutes > 0) {
+            Muted(if (row.atStart) "本机开始时提醒" else "本机提前 ${row.minutes} 分钟提醒")
             if (mine && shared) LifeButton("关闭本机提醒", "cal.mute", enabled = enabled) {
                 send(CalendarIntent.Save(item, item.plan, 0, item.id))
             }
@@ -247,9 +247,9 @@ private fun CalendarDetails(row: PersonalPlan, anchor: LocalDate?, s: CalendarSt
 private fun CalendarEditor(edit: Editor, s: CalendarState, back: () -> Unit, send: (CalendarIntent) -> Unit): Unit {
     val before = edit.row?.item
     val anchor = edit.anchor
-    val original = remember(edit) { before?.plan ?: Plan("", edit.day.toString(), "09:00", "10:00", ZoneId.systemDefault().id) }
+    val original = remember(edit) { edit.seed?.plan ?: before?.plan ?: Plan("", edit.day.toString(), "09:00", "10:00", ZoneId.systemDefault().id) }
     val id = remember { before?.id ?: messageKey() }
-    var advanced by remember { mutableStateOf(false) }
+    var advanced by remember { mutableStateOf(edit.seed?.reminder == true) }
     var plan by remember(edit) {
         val changed = original.changes.find { it.anchor == anchor?.toString() }
         mutableStateOf(when {
@@ -258,7 +258,8 @@ private fun CalendarEditor(edit: Editor, s: CalendarState, back: () -> Unit, sen
             else -> original.copy(date = changed.date, start = changed.start, end = changed.end)
         })
     }
-    var minutes by remember { mutableStateOf((edit.row?.minutes ?: 0).toString()) }
+    var atStart by remember(edit) { mutableStateOf(edit.row?.atStart == true || edit.seed?.reminder == true) }
+    var minutes by remember(edit) { mutableStateOf((edit.row?.minutes ?: 0).toString()) }
     val context = LocalContext.current
     var allowed by remember { mutableStateOf(context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed = it }
@@ -296,13 +297,17 @@ private fun CalendarEditor(edit: Editor, s: CalendarState, back: () -> Unit, sen
                     RotationPicker(plan.rotation) { plan = plan.copy(rotation = it) }
                 }
                 FluentInput("时区 · 如 Asia/Shanghai", plan.zone, Modifier.testTag("cal.zone")) { plan = plan.copy(zone = it) }
-                FluentInput("提前分钟 · 0 关闭，最多 7 天", minutes, Modifier.testTag("cal.minutes")) { minutes = it }
-                if ((minutes.toIntOrNull() ?: 0) > 0 && !allowed) {
+                LifeButton(if (atStart) "关闭准点提醒" else "改为开始时提醒", "cal.atStart") {
+                    atStart = !atStart
+                    minutes = "0"
+                }
+                if (!atStart) FluentInput("提前分钟 · 0 关闭，最多 7 天", minutes, Modifier.testTag("cal.minutes")) { minutes = it }
+                if ((atStart || (minutes.toIntOrNull() ?: 0) > 0) && !allowed) {
                     Muted("未获得通知权限，可关闭提醒后保存并在生活页查看。")
                     if (Build.VERSION.SDK_INT >= 33) LifeButton("允许通知", "cal.permission") {
                         launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
-                    LifeButton("关闭提醒", "cal.noReminder") { minutes = "0" }
+                    LifeButton("关闭提醒", "cal.noReminder") { atStart = false; minutes = "0" }
                 }
                 plan.changes.forEach { change ->
                     LifeButton("恢复 ${change.anchor} 原安排", "cal.restore.${change.anchor}") {
@@ -315,17 +320,18 @@ private fun CalendarEditor(edit: Editor, s: CalendarState, back: () -> Unit, sen
         Muted(if (remote) "保存会更新已同步的个人日程，提醒仅本机。" else "仅本机 · 仅自己可见")
         if (!valid && plan.title.isNotBlank()) Muted("请检查标题、日期、24 小时时间、时区、重复例外和提醒范围。")
         if (s.problem.isNotEmpty()) Muted(s.problem)
-        val enabled = !s.busy && valid && (allowed || minutes.toIntOrNull() == 0)
+        if (atStart) Muted("仅本机 · 开始时提醒，系统调度可能延迟")
+        val enabled = s.ready && !s.busy && valid && (allowed || !atStart && minutes.toIntOrNull() == 0)
         FluentButton("保存", ButtonStyle.Love, Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("cal.save"),
             enabled = enabled && (!remote || s.online || before.plan == updated)) {
-            send(CalendarIntent.Save(before, updated, minutes.toInt(), id))
+            send(CalendarIntent.Save(before, updated, minutes.toInt(), id, atStart))
         }
         if (anchor != null) LifeButton("取消这一次", "cal.cancel", enabled = !s.busy && (!remote || s.online)) {
-            send(CalendarIntent.Save(before, original.replaceChange(DayChange(anchor.toString())), edit.row?.minutes ?: 0, id))
+            send(CalendarIntent.Save(before, original.replaceChange(DayChange(anchor.toString())), edit.row?.minutes ?: 0, id, edit.row?.atStart == true))
         }
         if (remote && (!s.online || s.problem.isNotEmpty())) {
             LifeButton("另存本机副本", "cal.copy", enabled = enabled) {
-                send(CalendarIntent.Save(null, updated, minutes.toInt(), messageKey()))
+                send(CalendarIntent.Save(null, updated, minutes.toInt(), messageKey(), atStart))
             }
         }
     }
@@ -365,4 +371,12 @@ private fun Plan.replaceChange(change: DayChange): Plan =
 @Composable
 private fun CalendarPreview(): Unit {
     FluentGlassTheme { CalendarPanel(CalendarState(ready = true), LocalDate.of(2026, 12, 18), {}) {} }
+}
+
+/** 指令创建新日程，沿用日历的权限申请、日期校验、提前提醒和本机保存。 */
+@Composable
+internal fun CommandCalendar(form: CommandForm.Calendar, state: CalendarState, close: () -> Unit,
+    send: (CalendarIntent) -> Unit): Unit {
+    val edit = remember(form) { Editor(null, null, LocalDate.parse(form.plan.date), form) }
+    CalendarEditor(edit, state, close, send)
 }

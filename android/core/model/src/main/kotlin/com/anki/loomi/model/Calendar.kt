@@ -42,9 +42,10 @@ data class CalendarChange(
     val couple: String, val id: String, val revision: Long, val action: PlanAction, val plan: Plan? = null,
 )
 
-/** 仅本人设备持有提前分钟数和投递过的源日期，网络协议不包含此类型。 */
+/** 本机准点提醒与提前分钟互斥。旧数据缺少 atStart 时仍按原语义，零分钟关闭。 */
 @Immutable @Serializable
-data class PersonalPlan(val item: CalendarItem, val minutes: Int = 0, val delivered: List<String> = emptyList())
+data class PersonalPlan(val item: CalendarItem, val minutes: Int = 0, val delivered: List<String> = emptyList(),
+    val atStart: Boolean = false)
 
 /** 显示时区中的半开区间。 */
 @Immutable
@@ -106,16 +107,18 @@ fun Plan.occurrences(from: LocalDate, through: LocalDate, display: ZoneId): List
     return results.sortedBy { it.start.toInstant() }
 }
 
-/** WorkManager 延迟时只在尚未开始且已进入提醒窗口时投递。 */
+/** 提前提醒只在开始前投递。准点提醒允许系统调度延迟到本次安排结束前。 */
 fun PersonalPlan.due(now: Instant): LocalDate? = dueAnchors(now).firstOrNull()
 
 /** 一次检查覆盖提醒窗口内的所有期次，包含同一日程的多个改期。 */
 fun PersonalPlan.dueAnchors(now: Instant): List<LocalDate> {
-    if (minutes !in 1..10080) return emptyList()
+    if (if (atStart) minutes != 0 else minutes !in 1..10080) return emptyList()
     val zone = ZoneId.of(item.plan.zone)
     val day = now.atZone(zone).toLocalDate()
     return item.plan.occurrences(day, day.plusDays(8), zone).filter {
         val start = it.start.toInstant()
-        now < start && now >= start.minusSeconds(minutes * 60L) && it.anchor.toString() !in delivered
+        val due = if (atStart) now >= start && now < it.end.toInstant()
+            else now < start && now >= start.minusSeconds(minutes * 60L)
+        due && it.anchor.toString() !in delivered
     }.map { it.anchor }
 }

@@ -14,6 +14,13 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import com.anki.loomi.chat.buildChatItems
+import com.anki.loomi.anniversary.CalendarIntent
+import com.anki.loomi.anniversary.CalendarState
+import com.anki.loomi.anniversary.LifeCommandSheet
+import com.anki.loomi.anniversary.LifeAction
+import com.anki.loomi.anniversary.LifeHomeState
+import com.anki.loomi.anniversary.TodoState
+import com.anki.loomi.anniversary.TodoIntent
 import com.anki.loomi.chat.BotEvent
 import com.anki.loomi.chat.BotUi
 import com.anki.loomi.chat.BotPage
@@ -80,6 +87,75 @@ class BotChatUiTest {
             text.value = "contact@example.org"
         }
         ui.onNodeWithTag("bot.menu").assertDoesNotExist()
+    }
+
+    /** 不记命令也能打开和预填，进入菜单不会发送请求。 */
+    @Test fun privatePanelOpensFromMore(): Unit {
+        val events = mutableListOf<Intent>()
+        val state = mutableStateOf(State())
+        ui.setContent {
+            FluentGlassTheme {
+                CompositionLocalProvider(LocalMember provides member) {
+                    ChatScreen(state.value) { event ->
+                        events.add(event)
+                        val open = (event as? Intent.Bot)?.event as? BotEvent.Open
+                        if (open != null) state.value = State(bot = BotUi(page = open.page))
+                    }
+                }
+            }
+        }
+        ui.onNodeWithTag("chat.more").performClick()
+        ui.onNodeWithTag("chat.commands").performClick()
+        ui.onNodeWithTag("bot.help.Shopping").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertTrue(Intent.Bot(BotEvent.Complete("/购物 ")) in events)
+            assertTrue(events.none { it is Intent.Send })
+        }
+    }
+
+    /** 日历打开时只预填，不替本人保存。关闭准点提醒不改变活动时间。 */
+    @Test fun reminderCanBeDisabledBeforeSaving(): Unit {
+        val events = mutableListOf<LifeAction>()
+        val plan = Plan("取件","2027-12-21","09:00","10:00","Asia/Taipei")
+        ui.setContent {
+            FluentGlassTheme {
+                CompositionLocalProvider(LocalMember provides member) {
+                    LifeCommandSheet(CommandForm.Calendar(plan, true),
+                        LifeHomeState(calendar = CalendarState(ready = true)), {}, { events.add(it) })
+                }
+            }
+        }
+        ui.onNodeWithText("09:00").assertExists()
+        ui.onNodeWithTag("cal.minutes").assertDoesNotExist()
+        ui.onNodeWithTag("cal.atStart").performScrollTo().performClick()
+        ui.onNodeWithTag("cal.minutes").assertExists()
+        ui.runOnIdle { assertTrue(events.isEmpty()) }
+        ui.onNodeWithTag("cal.save").performScrollTo().performClick()
+        ui.runOnIdle {
+            val saved = (events.single() as LifeAction.Calendar).intent as CalendarIntent.Save
+            assertEquals(plan, saved.plan)
+            assertTrue(!saved.atStart && saved.minutes == 0)
+        }
+    }
+
+    /** 购物核对表单确认后才派发本人本机保存。 */
+    @Test fun shoppingPreviewIsNotAnAssignment(): Unit {
+        val events = mutableListOf<LifeAction>()
+        ui.setContent {
+            FluentGlassTheme {
+                CompositionLocalProvider(LocalMember provides member) {
+                    LifeCommandSheet(CommandForm.Product("牛奶", "2", "瓶"),
+                        LifeHomeState(todos = TodoState(ready = true)), {}, { events.add(it) })
+                }
+            }
+        }
+        ui.onNodeWithTag("shop.title").assertExists()
+        ui.runOnIdle { assertTrue(events.isEmpty()) }
+        ui.onNodeWithTag("shop.save").performScrollTo().performClick()
+        ui.runOnIdle {
+            val saved = (events.single() as LifeAction.Tasks).intent as TodoIntent.Save
+            assertEquals(TodoIntent.Save(null, Todo("牛奶", shopping = Product("购物清单","2","瓶")), 0), saved)
+        }
     }
 
     @Test fun systemDecisionExpandsWithoutOpeningAnotherRound() {

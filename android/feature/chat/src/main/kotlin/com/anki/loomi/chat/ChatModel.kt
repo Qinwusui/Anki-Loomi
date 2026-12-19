@@ -666,7 +666,10 @@ class ChatViewModel(
     /** 私有票据只由指令通道接收。处理前后都绑定同一账号及配对。 */
     private val bots = ChatBots(
         member = member, state = { state.value }, reduce = ::reduce, launch = ::perform, emit = ::emit,
-        submit = { session, request -> api.bot(session, member.pair.id, request) },
+        submit = { session, request ->
+            if (request == null) api.bot(session, member.pair.id) else api.privateBot(session, request)
+        },
+        memory = { keyword -> search(SearchView(SearchFilters(keyword = keyword))) },
         profiles = { session, edit -> api.botTraits(session, member.pair.id, edit) },
         weekly = { session -> api.botReports(session, member.pair.id) },
         receipt = { uri ->
@@ -719,6 +722,7 @@ class ChatViewModel(
                 bots.bind(sessionId, current)
                 val active = sessionId?.takeIf { current.writable && current.key == member.key }
                 if (active != scheduleSession) {
+                    if (scheduleSession != null && botInput(_draft.value) != null) _draft.value = ""
                     scheduleSession = active
                     imageText.clear()
                     voiceText.clear()
@@ -1344,7 +1348,7 @@ class ChatViewModel(
     private fun persistDraft(text: String, blocks: List<DraftInlineImage>) {
         val active = sync.member.value
         if (active.uid == member.uid && active.key != member.key) return
-        if (text.isBlank() && blocks.isEmpty()) {
+        if (botInput(text) != null || text.isBlank() && blocks.isEmpty()) {
             draftPrefs.edit().remove(member.key).apply()
             return
         }
@@ -1531,7 +1535,7 @@ class ChatViewModel(
                 intent is Intent.Quote || intent is Intent.AttachCycle)) return
         if (s.cycleSending && (intent is Intent.Type || intent == Intent.ClearDraft)) return
         // 必须在进入普通消息队列之前分流，禁止离线自动补发机器人指令。
-        if (intent is Intent.Send && intent.sticker.isEmpty() && !intent.fullEditor &&
+        if (intent is Intent.Send && intent.sticker.isEmpty() &&
             bots.intercept(_draft.value)) return
         if (s.pendingCycle != null && intent.conflictsWithCycle()) {
             emit("请先移除或发送日历卡片")

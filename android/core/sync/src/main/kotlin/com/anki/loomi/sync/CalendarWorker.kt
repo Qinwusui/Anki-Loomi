@@ -41,7 +41,7 @@ internal fun deliverPlanReminders(rows: List<PersonalPlan>, now: Instant,
 
 /** 只按未来的提醒时间排序，已到期但无法投递的项不能阻塞其他任务。 */
 internal fun nextPlanReminder(rows: List<PersonalPlan>, now: Instant): Instant? =
-    rows.filter { it.minutes > 0 }.mapNotNull { row ->
+    rows.filter { it.minutes > 0 || it.atStart }.mapNotNull { row ->
         val zone = ZoneId.of(row.item.plan.zone)
         val day = now.atZone(zone).toLocalDate()
         row.item.plan.occurrences(day, day.plusDays(40), zone).firstOrNull {
@@ -67,7 +67,7 @@ internal fun notifyCalendar(context: Context, count: Int, todos: Boolean = false
     manager.createNotificationChannel(NotificationChannel(channel, "生活日程", NotificationManager.IMPORTANCE_DEFAULT))
     manager.notify(if (todos) 9105 else 9104, Notification.Builder(context, channel)
         .setSmallIcon(android.R.drawable.ic_menu_today).setContentTitle(if (todos) "恋屿 · 待办提醒" else "恋屿 · 日程提醒")
-        .setContentText(if (todos) "有 $count 项待办即将截止，请到生活待办查看" else "有 $count 项安排即将开始，请到生活日历查看")
+        .setContentText(if (todos) "有 $count 项待办即将截止，请到生活待办查看" else "有 $count 项日程提醒，请到生活日历查看")
         .setVisibility(Notification.VISIBILITY_SECRET).setAutoCancel(true)
         .setTimeoutAfter(TimeUnit.HOURS.toMillis(1)).build())
     return true

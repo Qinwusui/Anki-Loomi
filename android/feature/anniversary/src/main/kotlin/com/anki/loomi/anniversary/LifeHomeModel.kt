@@ -35,6 +35,8 @@ sealed interface LifeAction {
     data class Tasks(val intent: TodoIntent) : LifeAction
     data class Calendar(val intent: CalendarIntent) : LifeAction
     data object Start : LifeAction
+    /** 指令预览只绑定当前表单需要的业务，不启动其他生活工具。 */
+    data class Command(val session: String, val shopping: Boolean) : LifeAction
     data object Stop : LifeAction
     data object Refresh : LifeAction
     data object Skip : LifeAction
@@ -62,7 +64,7 @@ data class LifePreferences(
         LifeAction.Skip -> copy(seen = true)
         is LifeAction.Pin -> move(action.item, 0)
         is LifeAction.Move -> move(action.item, sorted.indexOf(action.item) + action.delta)
-        LifeAction.Refresh, LifeAction.Start, LifeAction.Stop, is LifeAction.Favorites, is LifeAction.Tasks, is LifeAction.Travel, is LifeAction.CheckIn, is LifeAction.Housework, is LifeAction.Calendar -> this
+        LifeAction.Refresh, LifeAction.Start, LifeAction.Stop, is LifeAction.Command, is LifeAction.Favorites, is LifeAction.Tasks, is LifeAction.Travel, is LifeAction.CheckIn, is LifeAction.Housework, is LifeAction.Calendar -> this
     }
 
     private fun move(item: LifeShortcut, position: Int): LifePreferences {
@@ -144,6 +146,8 @@ internal class LifeHomeModel(
 
     override fun accept(intent: LifeAction): Unit {
         when (intent) {
+            is LifeAction.Command -> if (intent.shopping) todos.start(intent.session)
+                else calendar.dispatch(CalendarIntent.Start(intent.session, female = false))
             is LifeAction.Favorites -> favorites.dispatch(intent.intent)
             is LifeAction.Travel -> travel.dispatch(intent.intent)
             is LifeAction.CheckIn -> habits.dispatch(intent.intent)

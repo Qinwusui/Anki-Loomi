@@ -71,7 +71,7 @@ internal data class BudgetState(
     val incomes: List<Transaction> = emptyList(), val expenses: List<Transaction> = emptyList(),
     val refundable: Map<String, Long> = emptyMap(), val cached: Boolean = false,
     val month: YearMonth? = null, val categories: Map<String, List<Pair<String, Long>>> = emptyMap(),
-    val names: Map<String, String> = emptyMap(),
+    val names: Map<String, String> = emptyMap(), val saved: Int = 0,
 )
 
 /** 账本更新、表单修改及用户确认分开处理。 */
@@ -254,7 +254,7 @@ internal class BudgetModel(private val store: BudgetStore, private val worker: C
         val result = BudgetState(key, ledger.choices, scope, form, report.cards[scope],
             refunds = updated.refunds, incomes = incomes, expenses = expenses,
             refundable = remaining, cached = !complete, month = input.ledger.month,
-            categories = byCurrency,
+            categories = byCurrency, saved = current.saved + if (intent == BudgetAction.Save) 1 else 0,
             names = input.ledger.accounts.associate { it.id to it.name })
         if (updated != book) store.write(updated.snapshot(key))
         return BudgetResult(result, updated, if (complete) report.fresh else emptySet())

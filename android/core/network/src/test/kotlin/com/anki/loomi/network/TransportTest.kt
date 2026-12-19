@@ -549,6 +549,24 @@ class TransportTest {
         }
     }
 
+    /** 旧服务不支持增强指令时，只允许单次请求独立路由。 */
+    @Test fun privateBotNeverFallsBackAfter404(): Unit = runTest {
+        var calls = 0
+        val engine = MockEngine { request ->
+            calls++
+            assertEquals("/api/v1/chat/bot/private", request.url.encodedPath)
+            respond("""{"error":"missing"}""", HttpStatusCode.NotFound)
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try {
+                api.privateBot("s", BotRequest("pair", messageKey(), BotAction.Read, BotIdentity.Ji, "/问 心愿"))
+                fail("应提示旧服务")
+            } catch (error: RequestFailure) { assertEquals(404, error.status) }
+            assertEquals(1, calls)
+        }
+    }
+
     /** 点击引用才读取详情，提交不携带源记录、金额或媒体，换号后禁发。 */
     @Test fun liveReferenceSendsOnlyIdentifiersAndCaption(): Unit = runTest {
         var calls = 0

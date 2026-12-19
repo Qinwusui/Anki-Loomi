@@ -159,7 +159,7 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
                     method = verb
                     bearerAuth(token)
                     // 仅为可能等待模型生成的请求放宽超时。
-                    val aiPath = path == "finance/analysis" || path == "life-ai" || path == "chat/bot"
+                    val aiPath = path == "finance/analysis" || path == "life-ai" || path == "chat/bot" || path == "chat/bot/private"
                     if (aiPath && body != null) {
                         timeout { requestTimeoutMillis = 75_000; socketTimeoutMillis = 75_000 }
                     }
@@ -178,6 +178,12 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun bot(session: String, couple: String, request: BotRequest? = null): BotResult = withContext(io) {
         if (request == null) call("chat/bot?couple=${couple.encodeURLParameter()}", expectedSessionId = session)
         else call("chat/bot", codec.encodeToString(request), expectedSessionId = session)
+    }
+
+    /** 新指令只发送到私有入口。绝不向旧版公开问答或聊天队列重试。 */
+    suspend fun privateBot(session: String, request: BotRequest): BotResult = withContext(io) {
+        require(request.action != BotAction.Ask && request.images.isEmpty())
+        call("chat/bot/private", codec.encodeToString(request), expectedSessionId = session)
     }
 
     /** 读取或修改画像；修改时由服务端核对本人所有权。 */

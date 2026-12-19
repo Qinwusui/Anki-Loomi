@@ -87,11 +87,15 @@ class ChatBotsTest {
         assertTrue(f.bots.intercept(question))
         assertEquals(question, f.text)
         assertTrue(f.sent.isEmpty())
+        assertEquals("Local", f.state.bot.page?.name)
+        f.bots.event(BotEvent.Open(null))
         f.state = f.state.copy(online = true)
         f.failure = 404
         assertTrue(f.bots.intercept(question))
         testScheduler.advanceUntilIdle()
         assertEquals(question, f.text)
+        assertEquals("Local", f.state.bot.page?.name)
+        f.bots.event(BotEvent.Open(null))
         f.failure = null
         assertTrue(f.bots.intercept(question))
         testScheduler.advanceUntilIdle()
@@ -227,5 +231,126 @@ class ChatBotsTest {
             occurredAt = first.occurredAt))
         val draft = ledger.copy(entries = listOf(first, first.copy(type = "income"), first.copy(accountId = "other")))
         assertEquals(setOf(0), draft.duplicatePayments(history))
+    }
+
+    /** 多笔只上传结构化草稿，金额、商户和时间必须逐笔保留。 */
+    @Test fun privateBatchAndAmbiguityNeverPublish(): Unit = runTest {
+        val f = Fixture(this)
+        val batch = "/记账 2026-01-02 12:35:07 米饭 13.50元，奶茶 9元"
+        assertTrue(f.bots.intercept(batch))
+        testScheduler.advanceUntilIdle()
+        val request = f.sent.single()
+        assertEquals("Stage", request.action.name)
+        assertEquals("", request.text)
+        val entries = requireNotNull(request.draft).entries
+        assertEquals(listOf(1350L, 900L), entries.map { it.amountCents })
+        assertEquals(listOf("米饭", "奶茶"), entries.map { it.note })
+        assertEquals("2026-01-02 12:35:07", entries.first().occurredAt.ledgerTime())
+        for (bad in listOf("/记账 1.236元", "/记账 饭 12 14", "/记账 1,50元",
+            "/决定 晚餐：火锅、火锅", "／查账 昨天 今天", "/预算 -20", "/提醒 晚餐")) {
+            val g = Fixture(this)
+            assertTrue(bad, g.bots.intercept(bad))
+            testScheduler.advanceUntilIdle()
+            assertTrue(bad, g.sent.isEmpty())
+            assertEquals(bad, "Clarify", g.state.bot.page?.name)
+        }
+    }
+
+    /** 服务端绝不代替本机静默调用云模型，输入和结果都不发普通聊天。 */
+    @Test fun unknownInputAsksBeforeCloudOrShare(): Unit = runTest {
+        val f = Fixture(this)
+        f.text = "/问 先做哪件好"
+        assertTrue(f.bots.intercept(f.text))
+        testScheduler.advanceUntilIdle()
+        assertTrue(f.sent.isEmpty())
+        assertEquals("Clarify", f.state.bot.page?.name)
+        assertEquals("/问 先做哪件好", f.text)
+    }
+
+    /** 每次外发都需要预览。结果分享只带编号，失败不发送原问题或降级公开接口。 */
+    @Test fun previewAndShareOnlyTheReviewedResult(): Unit = runTest {
+        val f = Fixture(this)
+        f.text = "/问 这周末吃点啥"
+        f.bots.intercept(f.text)
+        f.bots.event(BotEvent.Consult)
+        f.bots.event(BotEvent.Share)
+        assertTrue(f.sent.isEmpty())
+        f.bots.event(BotEvent.PreviewCloud)
+        assertEquals(f.text, f.state.bot.prompt)
+        f.bots.event(BotEvent.Open(null))
+        f.bots.event(BotEvent.Consult)
+        assertTrue(f.sent.isEmpty())
+        f.bots.intercept(f.text)
+        f.bots.event(BotEvent.PreviewCloud)
+        f.result = BotResult(BotStatus.Answered, answer = "一起做饭")
+        f.bots.event(BotEvent.Consult)
+        f.bots.event(BotEvent.Consult)
+        testScheduler.advanceUntilIdle()
+        val request = f.sent.single()
+        assertTrue(request.consent)
+        assertEquals(f.text, request.text)
+        assertEquals(BotPage.Answer, f.state.bot.page)
+        assertEquals("一起做饭", f.state.bot.answer)
+        f.bots.event(BotEvent.Share)
+        f.bots.event(BotEvent.Share)
+        testScheduler.advanceUntilIdle()
+        assertEquals(2, f.sent.size)
+        assertEquals(request.id, f.sent.last().source)
+        assertEquals("", f.sent.last().text)
+        assertEquals("", f.text)
+    }
+
+    /** 断网仍能打开本机购物表单，取消、换号和完成绝不当成普通发信。 */
+    @Test fun editorHandoffWorksOffline(): Unit = runTest {
+        val f = Fixture(this)
+        f.text = "/购物 牛奶 2瓶"
+        f.state = f.state.copy(online = false)
+        f.bots.intercept(f.text)
+        assertEquals(CommandForm.Product("牛奶", "2", "瓶"), f.state.bot.form)
+        f.bots.event(BotEvent.FinishForm(false))
+        assertEquals("/购物 牛奶 2瓶", f.text)
+        f.bots.intercept(f.text)
+        f.bots.event(BotEvent.FinishForm(true))
+        assertEquals("", f.text)
+        assertTrue(f.sent.isEmpty())
+        f.bots.bind(null, Membership())
+        assertEquals(BotUi(), f.state.bot)
+    }
+
+    /** 只有结构完整的建议能填回本机，填回仍不执行写入。 */
+    @Test fun cloudSuggestionMustPassLocalValidation(): Unit = runTest {
+        for (proposal in listOf("/记账 星冰乐 13.006元", "/记账 星冰乐 13.50元")) {
+            val f = Fixture(this)
+            val original = "/问 不知道怎么记"
+            f.text = original
+            f.bots.intercept(original)
+            f.bots.event(BotEvent.PreviewCloud)
+            f.result = BotResult(BotStatus.Answered, answer = proposal)
+            f.bots.event(BotEvent.Consult)
+            testScheduler.advanceUntilIdle()
+            f.bots.event(BotEvent.UseSuggestion)
+            assertEquals(if (proposal.endsWith("50元")) proposal else original, f.text)
+            assertEquals(BotAction.Consult, f.sent.single().action)
+            assertNull(f.state.bot.draft)
+        }
+    }
+
+    /** 私有指令与引用混用时阻止普通发送。服务缺失时保留输入且不经旧路由降级。 */
+    @Test fun oldServerOrAttachmentCannotPublish(): Unit = runTest {
+        val f = Fixture(this)
+        f.state = f.state.copy(preparingImages = true)
+        assertTrue(f.bots.intercept(f.text))
+        assertTrue(f.sent.isEmpty())
+        f.state = f.state.copy(preparingImages = false)
+        f.text = "/问 怎么做比较好"
+        f.failure = 404
+        f.bots.intercept(f.text)
+        f.bots.event(BotEvent.PreviewCloud)
+        f.bots.event(BotEvent.Consult)
+        testScheduler.advanceUntilIdle()
+        assertEquals(BotAction.Consult, f.sent.single().action)
+        assertEquals(BotPage.Clarify, f.state.bot.page)
+        assertEquals("/问 怎么做比较好", f.text)
+        assertNull(f.state.bot.draft)
     }
 }

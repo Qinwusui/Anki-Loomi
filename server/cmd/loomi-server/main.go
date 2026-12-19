@@ -21,6 +21,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	// The minimal runtime image has no zoneinfo directory.
+	_ "time/tzdata"
 )
 
 func main() {

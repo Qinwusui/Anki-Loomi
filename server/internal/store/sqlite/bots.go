@@ -148,7 +148,12 @@ func (d *DB) BotCommand(ctx context.Context, uid, keyHash string, q bot.Request,
 			return err
 		}
 		state = s
-		if s.enabled && (q.Action == "ask" || q.Action == "rewrite") {
+		if q.Action == "consult" {
+			if err = s.canConsult(ctx); err != nil {
+				return err
+			}
+		}
+		if s.enabled && (q.Action == "ask" || q.Action == "rewrite" || q.Action == "consult") {
 			if mask, err = maskForPair(ctx, t, q.Couple); err != nil {
 				return err
 			}
@@ -163,6 +168,21 @@ func (d *DB) BotCommand(ctx context.Context, uid, keyHash string, q bot.Request,
 		}
 		out, cached, err = s.retry(ctx, d.key, q, digest)
 		if err != nil || cached {
+			return err
+		}
+		if q.PrivateAction() && q.Action != "revise" {
+			switch q.Action {
+			case "stage":
+				if s.current.Result.Draft != nil {
+					return store.Conflict
+				}
+				out, err = s.stage(q)
+			case "read":
+				if q.Filter != nil {
+					out.Status, out.Bot = "answered", "zhang"
+					out.Answer, err = s.privateLedger(ctx, *q.Filter)
+				}
+			}
 			return err
 		}
 		if q.Action == "ask" {
@@ -183,9 +203,32 @@ func (d *DB) BotCommand(ctx context.Context, uid, keyHash string, q bot.Request,
 	if !state.enabled {
 		generate = nil
 	}
-	out = bot.Result{Bot: actor}
+	if out.Status == "" {
+		out = bot.Result{Bot: actor}
+	}
 	var answer string
 	switch q.Action {
+	case "read":
+		if q.Filter == nil {
+			switch intent {
+			case bot.Duration, bot.Anniversary, bot.Wishes, bot.Decisions, bot.Balance:
+				out.Status = "answered"
+				out.Answer, err = d.botAnswer(ctx, &state, intent, actor, text, nil, mask)
+			default:
+				return bot.Result{}, events, store.Bad
+			}
+		}
+	case "consult":
+		out.Status = "answered"
+		out.Answer, err = consult(ctx, q.Text, generate, mask)
+	case "revise":
+		local := q
+		local.Action = "rewrite"
+		out.Status = "draft"
+		out.Draft, err = bot.Propose(ctx, local, state.accounts, d.now(), nil, mask.text)
+	case "stage", "share":
+		// Stage was checked with the first account snapshot. Sharing resolves
+		// the encrypted answer only in the publication transaction.
 	case "ask", "rewrite":
 		if q.Action == "rewrite" || intent == bot.Ledger || intent == bot.Decision {
 			out.Status = "draft"
@@ -208,16 +251,45 @@ func (d *DB) BotCommand(ctx context.Context, uid, keyHash string, q bot.Request,
 		if e != nil {
 			return e
 		}
+		if q.Action == "consult" {
+			if e = s.canConsult(ctx); e != nil {
+				return e
+			}
+		}
 		if prior, ok, e := s.retry(ctx, d.key, q, digest); ok || e != nil {
 			out = prior
 			return e
 		}
-		if state.enabled && !s.enabled && (q.Action == "ask" || q.Action == "rewrite") {
+		if state.enabled && !s.enabled && (q.Action == "ask" || q.Action == "rewrite" || q.Action == "consult") {
 			return store.Conflict
 		}
 		events.Pair = s.pair
 		next := botRecord{}
-		if q.Action == "ask" {
+		if q.PrivateAction() && q.Action != "revise" {
+			switch q.Action {
+			case "stage":
+				if s.current.Result.Draft != nil {
+					return store.Conflict
+				}
+				if out, e = s.stage(q); e != nil {
+					return e
+				}
+			case "share":
+				source, found, err := s.record(ctx, d.key, q.Source)
+				if err != nil {
+					return err
+				}
+				if !found || source.Result.Status != "answered" || source.Result.Answer == "" {
+					return store.Conflict
+				}
+				row, err := s.botSay(ctx, "助手结果 · "+source.Result.Answer)
+				if err != nil {
+					return err
+				}
+				events.Messages = append(events.Messages, row)
+				out.Status = "answered"
+			}
+		} else if q.Action == "ask" {
 			if out.Draft != nil && s.current.Result.Draft != nil {
 				return store.Conflict
 			}

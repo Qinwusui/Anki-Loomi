@@ -75,6 +75,8 @@ import com.anki.loomi.chat.LocalSleepVoice
 import com.anki.loomi.chat.WakeMessage
 import com.anki.loomi.plaza.PlazaRoute
 import com.anki.loomi.finance.FinanceRoute
+import com.anki.loomi.finance.BudgetCommandRoute
+import com.anki.loomi.anniversary.LifeCommandRoute
 import com.anki.loomi.finance.travelBudgets
 import com.anki.loomi.anniversary.AnniversaryRoute
 import com.anki.loomi.anniversary.LifeHomeRoute
@@ -387,6 +389,13 @@ class MainActivity : ComponentActivity() {
                                             hideCycleCards = call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle,
                                             quoteMemory = quotes,
                                             openLife = links.openLifeTarget,
+                                            commandContent = { form, finish ->
+                                                when (form) {
+                                                    is CommandForm.Budget -> BudgetCommandRoute(form, finish)
+                                                    is CommandForm.Calendar, is CommandForm.Product ->
+                                                        LifeCommandRoute(form, active.sessionId, finish)
+                                                }
+                                            },
                                             batchContent = { id, close -> ChatBillRoute(id, close) },
                                         )
                                         Tab.Plaza -> PlazaRoute(

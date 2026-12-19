@@ -126,6 +126,7 @@ fun ChatRoute(
     pendingLifeText: String? = null,
     consumeLifeText: () -> Unit = {},
     openLife: ((ChatLifeTarget) -> Unit)? = null,
+    commandContent: (@Composable (CommandForm, (Boolean) -> Unit) -> Unit)? = null,
     batchContent: (@Composable (String, () -> Unit) -> Unit)? = null,
 ): Unit {
     val vm = koinViewModel<ChatViewModel>()
@@ -195,6 +196,9 @@ fun ChatRoute(
     }
     var batch by remember(vm, hideCycleCards) { mutableStateOf<String?>(null) }
     if (!hideCycleCards && LocalMember.current.writable) batch?.let { batchContent?.invoke(it) { batch = null } }
+    if (!hideCycleCards && LocalMember.current.writable) state.bot.form?.let { form ->
+        key(form) { commandContent?.invoke(form) { saved -> vm.accept(Intent.Bot(BotEvent.FinishForm(saved))) } }
+    }
     CompositionLocalProvider(LocalCycleHidden provides (hideCycleCards || !resumed)) {
         ChatScreen(
             s = state,
@@ -530,6 +534,10 @@ fun ChatScreen(
                                 toolsOpen = s.tools,
                                 writable = canAct,
                                 onDismiss = { moreOpen = false },
+                                onCommands = {
+                                    moreOpen = false
+                                    send(Intent.Bot(BotEvent.Open(BotPage.Help)))
+                                },
                                 onMarkers = {
                                     moreOpen = false
                                     send(Intent.Markers(MarkerAction.Open()))
@@ -2143,6 +2151,7 @@ private fun ChatMoreGlassPopover(
     toolsOpen: Boolean,
     writable: Boolean,
     onDismiss: () -> Unit,
+    onCommands: () -> Unit,
     onMarkers: () -> Unit,
     onStars: () -> Unit,
     onGif: () -> Unit,
@@ -2173,7 +2182,7 @@ private fun ChatMoreGlassPopover(
                 border = BorderStroke(1.dp, borderBrush),
             ) {
                 Column(
-                    Modifier.padding(12.dp),
+                    Modifier.verticalScroll(rememberScrollState()).padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     if (writable) {
@@ -2203,7 +2212,11 @@ private fun ChatMoreGlassPopover(
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         val life = LocalLifeAI.current
-                        if (writable && life != null) {
+                        if (writable) GlassPopoverActionRow(
+                            icon = Icons.Rounded.AutoAwesome, label = "助手指令", tone = p.primary,
+                            modifier = Modifier.testTag("chat.commands"), onClick = onCommands,
+                        )
+                        if (writable && life != null && botInput(draft) == null) {
                             GlassPopoverActionRow(
                                 icon = Icons.Rounded.AutoAwesome,
                                 label = if (draft.isBlank()) "AI 聊天助手" else "用 AI 编辑草稿",

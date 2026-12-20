@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import com.anki.loomi.database.LoomiDatabase
+import com.anki.loomi.database.Storage
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 import kotlin.coroutines.resume
@@ -25,6 +26,7 @@ import com.anki.loomi.sync.MediaCache
 import com.anki.loomi.sync.DownloadFolder
 import com.anki.loomi.sync.LedgerRead
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
@@ -165,7 +167,7 @@ class ClientRecoveryTest {
         val files = listOf("visible", "below").associateWith { File(app.cacheDir, "$it.bin") }
         val posts = files.keys.map { Post(id = it, mediaIdsJson = codec.encodeToString(listOf(it))) }
         `when`(api.posts()).thenReturn(posts)
-        `when`(archive.savePlaza(sync.member.value.key, null, posts, emptyList())).thenReturn(true)
+        `when`(sync.savePlaza(sync.member.value.key, null, posts, emptyList())).thenReturn(true)
         `when`(api.albums()).thenReturn(emptyList())
         `when`(api.guestbook()).thenReturn(emptyList())
         for ((id, file) in files) {
@@ -199,7 +201,7 @@ class ClientRecoveryTest {
         `when`(sync.archive()).thenReturn(archive)
         val photo = PlazaAlbumPhoto("photo", "album", mediaId = "image")
         val post = Post(id = "post", mediaIdsJson = """["other"]""")
-        `when`(archive.savePlaza(sync.member.value.key, null, listOf(post), emptyList())).thenReturn(true)
+        `when`(sync.savePlaza(sync.member.value.key, null, listOf(post), emptyList())).thenReturn(true)
         `when`(api.posts()).thenReturn(listOf(post)).thenThrow(IllegalStateException())
         `when`(api.reactions("post")).thenReturn(emptyList())
         `when`(api.albums()).thenReturn(listOf(PlazaAlbum("album", coverMediaId = "image", photoCount = 1)))
@@ -232,14 +234,18 @@ class ClientRecoveryTest {
             .allowMainThreadQueries().setQueryCoroutineContext(main).build()
         var db = open()
         val archive = db.archive()
-        val key = sync.member.value.key
+        val storage = mock(Storage::class.java)
+        `when`(storage.open()).thenReturn(db)
+        `when`(api.sessions).thenReturn(flowOf(Session(User("a", gender = "female"), "sid", "", "", 0)))
+        `when`(api.couple()).thenReturn(Couple("pair", status = "active"))
+        val sync = Sync(api, storage, app, main)
+        val key = sync.refresh().key
         val removed = Post(id = "old", mediaIdsJson = """["image"]""")
         val kept = Post(id = "kept")
         val reply = Reaction(id = "reply", postId = kept.id)
         val revision = archive.plazaRevision(key)
         assertTrue(archive.savePlaza(key, revision, listOf(removed, kept), listOf(Reaction(postId = removed.id), reply)))
         archive.savePosts("other/pair", listOf(removed))
-        `when`(sync.archive()).thenReturn(archive)
         `when`(api.albums()).thenReturn(emptyList())
         `when`(api.guestbook()).thenReturn(emptyList())
         lateinit var late: Continuation<List<Post>>
@@ -264,7 +270,7 @@ class ClientRecoveryTest {
             db = open()
             val reopened = db.archive()
             assertFalse(reopened.savePlaza(key, revision, listOf(removed, kept), emptyList()))
-            `when`(sync.archive()).thenReturn(reopened)
+            `when`(storage.open()).thenReturn(db)
             val restarted = PlazaViewModel(api, sync, app, main)
             try {
                 runCurrent()
@@ -285,7 +291,7 @@ class ClientRecoveryTest {
     private suspend fun prepareAlbumList(): Unit {
         val archive = mock(ArchiveDao::class.java)
         `when`(sync.archive()).thenReturn(archive)
-        `when`(archive.savePlaza(sync.member.value.key, null, emptyList(), emptyList())).thenReturn(true)
+        `when`(sync.savePlaza(sync.member.value.key, null, emptyList(), emptyList())).thenReturn(true)
         `when`(api.posts()).thenReturn(emptyList())
         `when`(api.guestbook()).thenReturn(emptyList())
     }
@@ -418,7 +424,7 @@ class ClientRecoveryTest {
         val latest = PlazaAlbumPhoto("D", album.id, mediaId = "four")
         val archive = mock(ArchiveDao::class.java)
         `when`(sync.archive()).thenReturn(archive)
-        `when`(archive.savePlaza(sync.member.value.key, null, emptyList(), emptyList())).thenReturn(true)
+        `when`(sync.savePlaza(sync.member.value.key, null, emptyList(), emptyList())).thenReturn(true)
         `when`(api.posts()).thenReturn(emptyList())
         `when`(api.guestbook()).thenReturn(emptyList())
         `when`(api.albumPhotos(album.id)).thenReturn(listOf(first, keep))
@@ -460,7 +466,7 @@ class ClientRecoveryTest {
         val keep = PlazaAlbumPhoto("C", album.id, mediaId = "three")
         val archive = mock(ArchiveDao::class.java)
         `when`(sync.archive()).thenReturn(archive)
-        `when`(archive.savePlaza(sync.member.value.key, null, emptyList(), emptyList())).thenReturn(true)
+        `when`(sync.savePlaza(sync.member.value.key, null, emptyList(), emptyList())).thenReturn(true)
         `when`(api.posts()).thenReturn(emptyList())
         `when`(api.guestbook()).thenReturn(emptyList())
         `when`(api.albumPhotos(album.id)).thenReturn(listOf(first, second, keep))
@@ -494,7 +500,7 @@ class ClientRecoveryTest {
     @Test fun partialPlazaFailurePreservesLastSuccessfulAlbums(): Unit = runTest(main) {
         val archive = mock(ArchiveDao::class.java)
         `when`(sync.archive()).thenReturn(archive)
-        `when`(archive.savePlaza(sync.member.value.key, null, emptyList(), emptyList())).thenReturn(true)
+        `when`(sync.savePlaza(sync.member.value.key, null, emptyList(), emptyList())).thenReturn(true)
         `when`(api.posts()).thenReturn(emptyList())
         val albums = listOf(PlazaAlbum("first"))
         val entries = listOf(GuestbookEntry("new"))

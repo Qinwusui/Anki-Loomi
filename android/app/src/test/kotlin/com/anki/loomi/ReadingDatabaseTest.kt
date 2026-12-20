@@ -185,10 +185,26 @@ class ReadingDatabaseTest {
             val sync = Sync(api, storage, app, StandardTestDispatcher(testScheduler))
             val key = "me/pair"
             db.timeline().enqueue(Outbox("pending", key, "draft"))
+            val sections = listOf("posts", "reactions", "plaza-revision", "capsules", "wishes", "receipt.late", "chat.read.progress", "future-section")
+            for (name in sections) {
+                db.archive().put(Snapshot(key, name, "old"))
+                db.archive().put(Snapshot("me2/pair", name, "other"))
+            }
             sync.refresh()
             assertNotNull(db.timeline().next(key))
+            for (name in sections) assertEquals("old", db.archive().read(key, name))
             sync.refresh()
             assertNull(db.timeline().next(key))
+            // 清档后空版本再次匹配，旧请求仍必须被配对锁拒绝。
+            assertFalse(sync.savePlaza(key, null, emptyList(), emptyList()))
+            assertFalse(sync.saveHome(key, emptyList(), emptyList()))
+            sync.removePost(key, "late")
+            sync.saveReadingSnapshot(Snapshot(key, "receipt.late", "42"))
+            sync.saveReadingSnapshot(Snapshot(key, "chat.read.progress", "1,1,1"))
+            for (name in sections) {
+                assertNull(name, db.archive().read(key, name))
+                assertEquals("other", db.archive().read("me2/pair", name))
+            }
         } finally { db.close() }
     }
 
@@ -231,6 +247,7 @@ class ReadingDatabaseTest {
             assertTrue(staged.exists())
             assertTrue(drafts.contains(key))
             `when`(api.sessions).thenReturn(flowOf(session))
+            db.archive().savePosts("me/new", listOf(Post(id = "keep")))
             dao.receive("me/new", listOf(row.copy(coupleId = "new")))
             sync.refresh()
             assertTrue(dao.stars(key).first().isEmpty())
@@ -241,6 +258,7 @@ class ReadingDatabaseTest {
             assertFalse(drafts.contains(key))
             assertNotNull(dao.storedPayload("other/pair", 1))
             assertNotNull(dao.storedPayload("me/new", 1))
+            assertEquals("keep", db.archive().posts("me/new")!!.single().id)
         } finally { db.close() }
     }
 

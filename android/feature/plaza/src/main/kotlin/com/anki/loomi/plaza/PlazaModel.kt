@@ -284,7 +284,7 @@ class PlazaViewModel(
                     coroutineScope { batch.map { async { api.reactions(it.id) } }.awaitAll().flatten() }
                 }
                 currentCoroutineContext().ensureActive()
-                if (sync.member.value.key != key || !archive.savePlaza(key, revision, posts, replies)) return@section
+                if (sync.member.value.key != key || !sync.savePlaza(key, revision, posts, replies)) return@section
                 currentCoroutineContext().ensureActive()
                 render(posts, replies)
                 reduce { copy(loaded = true) }
@@ -485,7 +485,7 @@ class PlazaViewModel(
                 restoreFeed = false
                 reduce { copy(threads = threads.filterNot { it.post.id == intent.id }) }
                 // 服务端已经确认删除，即使离开页面也要完成本机的短事务。
-                withContext(NonCancellable + io) { sync.archive().removePost(owner.key, intent.id) }
+                withContext(NonCancellable + io) { sync.removePost(owner.key, intent.id) }
                 ensureActive()
                 reload()
             }

@@ -1625,7 +1625,7 @@ class ChatViewModel(
             if (confirmed != null && confirmed > 0 && sync.member.value.key == member.key) {
                 sync.verifiedPartnerRead(member.key, item.seq)
                 reduce { copy(receipt = detail.copy(read = true, time = confirmed)) }
-                if (known == null) cache.put(Snapshot(member.key, key, confirmed.toString()))
+                if (known == null) sync.saveReadingSnapshot(Snapshot(member.key, key, confirmed.toString()))
             }
         }
     }

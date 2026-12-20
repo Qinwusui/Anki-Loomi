@@ -137,6 +137,19 @@ interface TimelineDao {
         clearChatMetadata(uid, keep)
     }
 
+    /** 服务器已核实配对归属。按 owner 整体清除，不依赖各功能维护分区名清单。 */
+    @Query("DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep")
+    suspend fun clearArchivedSnapshots(uid: String, keep: String): Unit
+
+    /** 与收件、回执共用事务，避免中断后只清掉部分旧档。 */
+    @Atomic
+    suspend fun clearArchived(uid: String, keep: String): Unit {
+        clearMessages(uid, keep)
+        clearPending(uid, keep)
+        clearCursors(uid, keep)
+        clearArchivedSnapshots(uid, keep)
+    }
+
     /** 收藏与撤回共用同一个账户分区和 Room 事务。预览仅从实时原件解析。 */
     @Query("""SELECT s.payload AS reference,m.payload AS original FROM Snapshot s JOIN StoredMessage m
         ON m.owner=s.owner AND m.seq=json_extract(s.payload,'$.seq')

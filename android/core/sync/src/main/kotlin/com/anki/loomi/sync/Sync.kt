@@ -162,7 +162,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                 try {
                     val dao = timeline()
                     val cache = archive()
-                    val session = ReadingSession(m, sid, api, dao, cache, ReadingSession.restore(m, dao, cache))
+                    val session = ReadingSession(m, sid, api, dao, ::saveReadingSnapshot, ReadingSession.restore(m, dao, cache))
                     reader = session
                     session.run(reconcileIncoming = {
                         safely { reconcileRecalls(m, sid) }
@@ -216,10 +216,8 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             safely { retryPurges() }
             val keep = next.financeRetention(confirmedAbsent = absent)
             if (keep != null && lastArchiveScope != (next.uid to keep)) safely {
-                archive().clearOldFinance(next.uid, keep)
-                archive().clearOldLife(next.uid, keep)
                 // 固定锁顺序：配对锁在前，收件锁在后。与迟到的历史页和发送回执互斥。
-                receiveLock.withLock { timeline().clearOldChat(next.uid, keep) }
+                receiveLock.withLock { timeline().clearArchived(next.uid, keep) }
                 withContext(io) { context.clearArchivedChat(next.uid, keep) }
                 lastArchiveScope = next.uid to keep
             }
@@ -1135,6 +1133,32 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         val active = current.value
         require(active.writable && active.key == key && active.pair.id.isNotBlank())
         archive().put(Snapshot(key, "life-home", payload))
+    }
+
+    /** 已读进度和补查回执也可能晚于解绑通知，锁内只写当前配对的回执分区。 */
+    suspend fun saveReadingSnapshot(row: Snapshot): Unit = gate.withLock {
+        require(row.section == "chat.read.progress" || row.section.startsWith("receipt."))
+        if (current.value.acceptsFinance(row.owner)) archive().put(row)
+    }
+
+    /** 网络查询不持锁。首页的两份快照在同一次配对复核后保存。 */
+    suspend fun saveHome(key: String, capsules: List<Entry>, wishes: List<Entry>): Boolean = gate.withLock {
+        if (!current.value.acceptsFinance(key)) return@withLock false
+        val dao = archive()
+        dao.saveCapsules(key, capsules)
+        dao.saveWishes(key, wishes)
+        true
+    }
+
+    /** 清档也会移除广场版本，故空版本不能代替锁内的配对校验。 */
+    suspend fun savePlaza(key: String, revision: String?, posts: List<Post>, replies: List<Reaction>): Boolean =
+        gate.withLock {
+            current.value.acceptsFinance(key) && archive().savePlaza(key, revision, posts, replies)
+        }
+
+    /** 迟到的删除确认不能重新创建旧配对的空列表和版本。 */
+    suspend fun removePost(key: String, id: String): Unit = gate.withLock {
+        if (current.value.acceptsFinance(key)) archive().removePost(key, id)
     }
 
     /** 只读期可刷新纪念缓存，解绑后的迟到响应不得恢复已清理的数据。 */

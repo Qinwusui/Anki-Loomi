@@ -295,8 +295,7 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
             val capsules = api.capsules().sortedBy { it.unlockAt }
             val places = api.footprints()
             val wishes = orderedWishes(api.wishes())
-            archive.saveCapsules(member.key, capsules)
-            archive.saveWishes(member.key, wishes)
+            if (!sync.saveHome(member.key, capsules, wishes)) return@perform
             reduce { copy(questions = questions, capsules = capsules, places = places, wishes = wishes) }
         }
     }

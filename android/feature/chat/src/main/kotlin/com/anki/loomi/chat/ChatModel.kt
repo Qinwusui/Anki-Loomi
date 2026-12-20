@@ -647,6 +647,7 @@ class ChatViewModel(
     private val decodedCache = HashMap<Long, Pair<String, Message>>()
     private val pageLimit = MutableStateFlow(60)
     private var searchJob: Job? = null
+    private var access = SearchAccess(ledger = false, album = false)
     private var searchSession: String? = null
     private var locateJob: Job? = null
     private var receiptJob: Job? = null
@@ -1411,17 +1412,24 @@ class ChatViewModel(
         reduce { copy(searching = false, search = SearchView(), query = "", displayedQuery = "") }
     }
 
+    /** 重新上锁和授权都从第一页重查，不能让旧命中或游标透露隐藏来源。 */
+    internal fun updateSearchAccess(next: SearchAccess): Unit {
+        if (access == next) return
+        access = next
+        if (state.value.searching) search(SearchView(state.value.search.filters))
+    }
+
     /** Room 的计数流在原行更新时也会失效。新条件、撤回和换号均取消上一代读取。 */
     private fun search(request: SearchView): Unit {
         val session = searchSession ?: return
         locateJob?.cancel()
         searchJob?.cancel()
         val filters = request.filters
-        val pending = SearchView(filters, cursors = request.cursors, loading = true)
+        val pending = SearchView(filters, cursors = request.cursors, loading = true, access = access)
         reduce { copy(searching = true, search = pending, query = filters.keyword, displayedQuery = "",
             targetSeq = 0L, jumpToMsgKey = null) }
         val query = try {
-            filters.compile(ZoneId.systemDefault())
+            filters.compile(ZoneId.systemDefault(), pending.access)
         } catch (e: IllegalArgumentException) {
             reduce { copy(search = pending.copy(loading = false, error = e.message.orEmpty())) }
             return

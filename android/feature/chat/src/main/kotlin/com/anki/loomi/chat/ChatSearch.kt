@@ -40,6 +40,20 @@ data class SearchHit(val id: String, val seq: Long, val label: String, val previ
 @Immutable
 data class SearchPage(val hits: List<SearchHit> = emptyList(), val next: Long? = null)
 
+/** 搜索访问范围不包含身份、凭据或其他模块的设置。 */
+@Immutable
+data class SearchAccess(val ledger: Boolean = true, val album: Boolean = true) {
+    /** 在匹配任何字段前过滤整个来源，拒绝的卡片不影响页数。 */
+    fun allows(area: LockArea?): Boolean = when (area) {
+        LockArea.Ledger -> ledger
+        LockArea.Album -> album
+        LockArea.App -> false
+        null -> true
+    }
+}
+
+internal fun LockSession.searchAccess(): SearchAccess = SearchAccess(allowed(LockArea.Ledger), allowed(LockArea.Album))
+
 /** 历史页仅保存各自的起始序号，返回时重新核对撤回和权限。 */
 @Immutable
 data class SearchView(
@@ -48,10 +62,11 @@ data class SearchView(
     val cursors: List<Long> = emptyList(),
     val loading: Boolean = false,
     val error: String = "",
+    val access: SearchAccess = SearchAccess(),
 )
 
 /** 筛选条件只编译一次，避免每条消息重复做日期转换与金额解析。 */
-internal fun SearchFilters.compile(zone: ZoneId): MessageQuery {
+internal fun SearchFilters.compile(zone: ZoneId, access: SearchAccess = SearchAccess()): MessageQuery {
     fun day(raw: String): LocalDate? {
         if (raw.isBlank()) return null
         require(raw.trim().length == 10) { "日期请用 YYYY-MM-DD" }
@@ -76,7 +91,7 @@ internal fun SearchFilters.compile(zone: ZoneId): MessageQuery {
     require(unit.isEmpty() || unit.matches(Regex("[a-zA-Z]{3}"))) { "请输入三位币种代码，如 CNY" }
     return MessageQuery(copy(keyword = keyword.trim(), currency = unit), zone,
         start?.atStartOfDay(zone)?.toEpochSecond() ?: Long.MIN_VALUE,
-        end?.plusDays(1)?.atStartOfDay(zone)?.toEpochSecond() ?: Long.MAX_VALUE, cents)
+        end?.plusDays(1)?.atStartOfDay(zone)?.toEpochSecond() ?: Long.MAX_VALUE, cents, access)
 }
 
 private val searchTime = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
@@ -102,12 +117,15 @@ internal fun Message.searchText(files: List<ChatAttachment>, card: ChatCard?): S
 /** 对同一账号和配对的加密时间线进行可取消的倒序扫描。 */
 internal class MessageQuery(
     private val filters: SearchFilters, private val zone: ZoneId,
-    private val start: Long, private val end: Long, private val cents: Long?,
+    private val start: Long, private val end: Long, private val cents: Long?, private val access: SearchAccess,
 ) {
     /** 日期使用消息发送时间。只比较流水卡片中的整数分，绝不从正文猜金额。 */
     fun hit(row: Message, member: Membership): SearchHit? {
         if (row.recalledAt != null || row.coupleId != member.pair.id || row.id.isBlank() ||
             row.seq <= 0 || row.createdAt < start || row.createdAt >= end) return null
+        val transaction = !row.quoteTxId.isNullOrBlank()
+        val card = row.chatCard()
+        if ((transaction && !access.ledger) || !access.allows(card?.protection())) return null
         val mine = row.senderId == member.uid
         val partner = row.senderId.isNotEmpty() && row.senderId == member.pair.partnerId
         when (filters.sender) {
@@ -115,12 +133,10 @@ internal class MessageQuery(
             SearchSender.Partner -> if (!partner) return null
             SearchSender.All -> Unit
         }
-        val transaction = !row.quoteTxId.isNullOrBlank()
         if (cents != null && (!transaction || cents != row.quoteTxAmountCents)) return null
         if (filters.currency.isNotEmpty() && (!transaction ||
             !filters.currency.equals(row.quoteTxCurrency?.trim(), ignoreCase = true))) return null
         val files = row.chatAttachments()
-        val card = row.chatCard()
         val isCard = card != null || transaction || row.cycleCard == 1 ||
             !row.quoteQuestionId.isNullOrBlank() || !row.quotePostId.isNullOrBlank()
         val matched = when (filters.type) {

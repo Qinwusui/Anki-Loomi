@@ -168,6 +168,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle): Unit {
         super.onSaveInstanceState(outState)
+        protection.save(outState)
         outState.putString(DESK_TARGET, deskRequest?.target)
         outState.putString("deskMode", deskRequest?.mode?.name)
         outState.putString(DATE_TARGET, dateTarget)
@@ -191,6 +192,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        protection.restore(savedInstanceState)
         protection.window(DeviceLock.state.value)
         lifecycleScope.launch {
             DeviceLock.state.collect { state ->

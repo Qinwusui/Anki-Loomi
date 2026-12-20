@@ -9,6 +9,11 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import com.anki.loomi.chat.*
 import com.anki.loomi.designsystem.FluentGlassTheme
 import com.anki.loomi.designsystem.LocalMember
+import com.anki.loomi.designsystem.LocalLock
+import com.anki.loomi.designsystem.LocalUnlock
+import com.anki.loomi.model.LockArea
+import com.anki.loomi.model.LockOptions
+import com.anki.loomi.model.LockSession
 import com.anki.loomi.model.Couple
 import com.anki.loomi.model.Membership
 import org.junit.Assert.*
@@ -67,5 +72,29 @@ class ChatSearchUiTest {
             assertTrue(events.contains(Intent.Search(false)))
             assertTrue(events.none { it is Intent.Send || it is Intent.Viewed })
         }
+    }
+
+    /** 授权入口不会随是否命中而出现或消失。失权同帧隐藏旧页及其页码。 */
+    @Test fun searchOffersUnlockWithoutRevealingOldHitsOrMorePages() {
+        val member = Membership("me", Couple("pair", status = "active", partnerId = "other"))
+        val lock = mutableStateOf(LockSession(LockOptions(ledger = true)))
+        val page = SearchPage(listOf(SearchHit("tx", 14, "金额", "备注", LockArea.Ledger)), 1)
+        val search = mutableStateOf(SearchView(access = SearchAccess(ledger = false)))
+        ui.setContent {
+            FluentGlassTheme {
+                CompositionLocalProvider(LocalMember provides member, LocalLock provides lock.value, LocalUnlock provides {
+                    lock.value = lock.value.grant(it, lock.value.epoch)
+                }) {
+                    ChatScreen(State(searching = true, search = search.value)) {}
+                }
+            }
+        }
+        ui.onNodeWithTag("lock.unlock.Ledger").performScrollTo().performClick()
+        ui.runOnIdle { search.value = SearchView(page = page) }
+        ui.onNodeWithTag("chat.search.hit.tx").performScrollTo().assertIsDisplayed()
+        ui.runOnIdle { lock.value = lock.value.invalidate() }
+        ui.onNodeWithTag("chat.search.hit.tx").assertDoesNotExist()
+        ui.onNodeWithTag("chat.search.older").assertDoesNotExist()
+        ui.onNodeWithTag("lock.unlock.Ledger").assertExists()
     }
 }

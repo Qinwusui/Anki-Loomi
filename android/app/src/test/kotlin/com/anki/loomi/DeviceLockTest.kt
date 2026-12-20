@@ -2,6 +2,9 @@ package com.anki.loomi
 
 import android.Manifest
 import android.app.Application
+import android.app.KeyguardManager
+import android.os.Bundle
+import android.os.CancellationSignal
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Intent
@@ -199,5 +202,86 @@ class DeviceLockTest {
         ui.onNodeWithTag("lock.unlock.Album").assertExists()
         ui.onNodeWithText(draft.title).assertDoesNotExist()
         ui.onNodeWithTag("life.export.pdf").assertDoesNotExist()
+    }
+
+    /** 系统 PIN 可先停止宿主，结果既可能在恢复前也可能在恢复后投递。 */
+    @Test fun systemCredentialStopWaitsForReturnAndNeverSurvivesScreenOffOrRebind(): Unit = runTest {
+        DeviceLock.install(app, backgroundScope)
+        DeviceLock.bind("me", "pair")
+        DeviceLock.configure(options)
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        shadowOf(controller.get().getSystemService(KeyguardManager::class.java)).setIsDeviceSecure(true)
+        lateinit var complete: (Boolean) -> Unit
+        lateinit var signal: CancellationSignal
+        val host = LockHost(controller.get(), { _, cancel, finish -> signal = cancel; complete = finish }) {}
+        try {
+            host.unlock(LockArea.Ledger)
+            host.stop()
+            assertFalse(signal.isCanceled)
+            assertTrue(DeviceLock.state.value.locked)
+            complete(true)
+            assertTrue(DeviceLock.state.value.locked)
+            host.start()
+            assertTrue(DeviceLock.state.value.allowed(LockArea.Ledger))
+            host.unlock(LockArea.Album)
+            host.stop()
+            host.start()
+            complete(true)
+            assertTrue(DeviceLock.state.value.allowed(LockArea.Album))
+            host.stop()
+            host.start()
+            assertTrue(DeviceLock.state.value.locked)
+            host.unlock(LockArea.App)
+            host.stop()
+            DeviceLock.screenOff()
+            host.start()
+            complete(true)
+            assertTrue(DeviceLock.state.value.locked)
+            host.unlock(LockArea.App)
+            host.stop()
+            DeviceLock.bind("other", "new")
+            complete(true)
+            host.start()
+            assertTrue(DeviceLock.state.value.locked)
+            host.unlock(LockArea.App)
+            host.stop()
+            complete(false)
+            host.start()
+            assertTrue(DeviceLock.state.value.locked)
+        } finally {
+            host.destroy()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    /** ActivityResultRegistry 恢复后不得向另一身份或无原始注册的宿主回放旧 URI。 */
+    @Test fun recreatedHostRejectsUnverifiedPickerEvenAfterFreshUnlock(): Unit = runTest {
+        DeviceLock.install(app, backgroundScope)
+        DeviceLock.bind("me", "pair")
+        DeviceLock.configure(options)
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val before = LockHost(controller.get()) {}
+        before.launching(91001)
+        before.abandon()
+        before.launching(91002)
+        val saved = Bundle()
+        before.save(saved)
+        before.destroy()
+        DeviceLock.bind("other", "new")
+        DeviceLock.grant(LockArea.App, DeviceLock.state.value.epoch)
+        val after = LockHost(controller.get()) {}
+        try {
+            after.restore(saved)
+            for (code in listOf(91001, 91002)) {
+                assertTrue(after.result(code, -1) { fail("旧结果已交付") })
+            }
+            after.launching(91002)
+            var delivered = false
+            assertTrue(after.result(91002, -1) { delivered = true })
+            assertTrue(delivered)
+        } finally {
+            after.destroy()
+            controller.pause().stop().destroy()
+        }
     }
 }

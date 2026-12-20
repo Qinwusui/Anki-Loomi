@@ -113,4 +113,26 @@ class ChatSearchTest {
         assertEquals(LockArea.Album, query.hit(ordinary.copy(botCard = codec.encodeToString(card)), member)?.area)
         assertNull(requireNotNull(query.hit(ordinary, member)).area)
     }
+
+    /** 隐藏命中也会泄露金额、币种和备注，必须在统计命中和分页之前排除。 */
+    @Test fun deniedSourcesCannotChangeFiltersOrPagination(): Unit = runTest {
+        val denied = LockSession(LockOptions(ledger = true, album = true)).searchAccess()
+        val granted = LockSession().searchAccess()
+        for (filters in listOf(SearchFilters(amount = "12.34"), SearchFilters(currency = "USD"),
+            SearchFilters(keyword = "milk"))) {
+            assertNull(filters.compile(zone, denied).hit(tx, member))
+            assertNotNull(filters.compile(zone, granted).hit(tx, member))
+        }
+        val plain = Message("r", "pair", "partner", "n", 1, "text", "晚安", createdAt = 1710054000)
+        val album = ChatCard(BotIdentity.Ji, "reference", "合影", source = "photo")
+        val card = plain.copy(seq = 2, id = "photo", botCard = codec.encodeToString(album))
+        val rows = (25L downTo 3L).map { tx.copy(id = "tx$it", seq = it) } + card + plain
+        val source = rows.map { StoredMessage(member.key, it.seq, codec.encodeToString(it)) }
+        val hidden = SearchFilters().compile(zone, denied).page(member, Long.MAX_VALUE) { _, _ -> source }
+        assertEquals(listOf("r"), hidden.hits.map { it.id })
+        assertNull(hidden.next)
+        val after = SearchFilters().compile(zone, granted).page(member, Long.MAX_VALUE) { _, _ -> source }
+        assertEquals(12, after.hits.size)
+        assertEquals(13L, after.next)
+    }
 }

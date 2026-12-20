@@ -130,6 +130,8 @@ fun ChatRoute(
     batchContent: (@Composable (String, () -> Unit) -> Unit)? = null,
 ): Unit {
     val vm = koinViewModel<ChatViewModel>()
+    val searchAccess = LocalLock.current.searchAccess()
+    SideEffect { vm.updateSearchAccess(searchAccess) }
     val state by vm.state.collectAsStateWithLifecycle()
     val draft by vm.draft.collectAsStateWithLifecycle()
     Notices(vm.effects)

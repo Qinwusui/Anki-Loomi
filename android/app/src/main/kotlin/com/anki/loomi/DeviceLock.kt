@@ -80,6 +80,20 @@ internal object DeviceLock {
     /** 调用方提供发起系统验证时捕获的代次。 */
     fun grant(area: LockArea, epoch: Long): Unit = publish(state.value.grant(area, epoch))
 
+    /** 全屏系统验证也可能停止宿主。立即收起内容，保持屏幕和身份失效的代次检查。 */
+    fun suspendForPrompt(): Unit {
+        timeout?.cancel()
+        publish(state.value.copy(grants = emptySet(), deadline = null))
+    }
+
+    /** 仅在同一系统验证成功且宿主已返回时恢复原来拥有的范围。 */
+    fun restoreAfterPrompt(before: LockSession): Unit {
+        val current = state.value
+        if (current.epoch == before.epoch && current.options == before.options) {
+            publish(current.copy(grants = before.grants))
+        }
+    }
+
     /** 后台超时独立于 Activity 生命周期，即使未再进入应用也要隐藏正文。 */
     fun leave(): Unit {
         timeout?.cancel()

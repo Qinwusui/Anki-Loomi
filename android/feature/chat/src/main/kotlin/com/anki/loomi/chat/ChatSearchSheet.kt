@@ -13,6 +13,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.anki.loomi.designsystem.*
+import com.anki.loomi.model.LockArea
 
 /** 展示单页本机摘要。打开期间暂停时间线已读，点击后才返回原消息。 */
 @Composable
@@ -78,6 +79,10 @@ internal fun ChatSearchSheet(view: SearchView, send: (Intent) -> Unit): Unit {
             }
             if (summary.isNotEmpty()) Muted(summary)
         }
+        // 常驻验证入口与命中数无关。权限切换的同一帧即隐藏先前的整页和翻页操作。
+        needsUnlock(LockArea.Ledger)
+        needsUnlock(LockArea.Album)
+        if (view.access != LocalLock.current.searchAccess()) return@FluentSheet
         when {
             view.error.isNotEmpty() -> {
                 Text(view.error, Modifier.testTag("chat.search.error"))

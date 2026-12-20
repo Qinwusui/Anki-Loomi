@@ -7,6 +7,8 @@ import android.content.Intent
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
+import android.os.Bundle
+import androidx.annotation.RequiresApi
 import android.os.CancellationSignal
 import android.view.WindowManager
 import android.widget.Toast
@@ -29,9 +31,30 @@ import com.anki.loomi.model.LockOptions
 import com.anki.loomi.model.LockSession
 
 private const val CREDENTIAL = 6012
+private const val REJECTED_PICKERS = "lock.rejectedPickers"
+
+/** 平台认证是唯一能够报告成功的边界，结果须回到原宿主主线程。 */
+private typealias Prompt = (String, CancellationSignal, (Boolean) -> Unit) -> Unit
+
+@RequiresApi(29)
+@Suppress("DEPRECATION")
+private fun ComponentActivity.systemPrompt(title: String, signal: CancellationSignal, complete: (Boolean) -> Unit): Unit {
+    val builder = BiometricPrompt.Builder(this).setTitle(title)
+    if (Build.VERSION.SDK_INT >= 30) {
+        builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+    } else builder.setDeviceCredentialAllowed(true)
+    builder.build().authenticate(signal, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult): Unit = complete(true)
+        override fun onAuthenticationError(errorCode: Int, errString: CharSequence): Unit = complete(false)
+    })
+}
 
 /** 一次系统挑战仅可兑现一次，且不得跨越身份切换或系统锁屏。 */
-private class Challenge(val epoch: Long, val target: LockArea?, val change: LockOptions?) {
+private class Challenge(val before: LockSession, val target: LockArea?, val change: LockOptions?) {
+    val epoch: Long get() = before.epoch
+    var suspended = false
+    var deferred: Boolean? = null
     val cancellation = CancellationSignal()
 }
 
@@ -41,10 +64,15 @@ private class Picker(val code: Int, val owner: Long, val before: LockSession) {
 }
 
 /** 系统认证、选择器和窗口隐私均绑定同一个宿主。 */
-internal class LockHost(private val activity: ComponentActivity, private val hang: @Composable () -> Unit) {
+internal class LockHost(
+    private val activity: ComponentActivity,
+    private val prompt: Prompt? = null,
+    private val hang: @Composable () -> Unit,
+) {
     private val keyguard: KeyguardManager get() = activity.getSystemService(KeyguardManager::class.java)
     private var challenge: Challenge? = null
     private var credential = false
+    private var stopped = false
     private var picker by mutableStateOf<Picker?>(null)
     private var cover: ComponentDialog? = null
     private val pendingDiscard = mutableSetOf<Int>()
@@ -66,20 +94,39 @@ internal class LockHost(private val activity: ComponentActivity, private val han
         if (picker?.owner?.let { it != DeviceLock.identity } == true) abandon()
     }
 
-    /** 设备凭据本身是系统 Activity，其暂停不能使发起挑战立即过期。 */
+    /** BiometricPrompt 也可切换全屏 PIN。挑战仍在时不得取消，后台始终隐藏内容。 */
     fun stop(): Unit {
-        if (!credential && !activity.isChangingConfigurations) {
-            cancel()
-            DeviceLock.leave()
+        stopped = true
+        if (activity.isChangingConfigurations) return
+        val request = challenge
+        if (request == null) DeviceLock.leave()
+        else {
+            request.suspended = true
+            DeviceLock.suspendForPrompt()
         }
     }
 
-    /** 在内容重新可见之前复核后台时限和锁屏。 */
+    /** 前台先检查锁屏、身份与时限，之后才可兑现系统先行返回的结果。 */
     fun start(): Unit {
-        if (keyguard.isDeviceLocked && !credential) DeviceLock.screenOff()
+        stopped = false
+        if (keyguard.isDeviceLocked) DeviceLock.screenOff()
         DeviceLock.resume()
         window(DeviceLock.state.value)
+        val request = challenge
+        request?.deferred?.let { finish(request, it) }
         updatePicker()
+    }
+
+    /** 重建只有请求码可恢复，原宿主身份和用户确认无法证明，故只能拒收。 */
+    fun save(out: Bundle): Unit {
+        val blocked = pendingDiscard.toMutableSet()
+        picker?.let { blocked.add(it.code) }
+        out.putIntArray(REJECTED_PICKERS, blocked.toIntArray())
+    }
+
+    /** 先拦截旧注册的 URI，再允许新页面显式发起新的选择。 */
+    fun restore(saved: Bundle?): Unit {
+        saved?.getIntArray(REJECTED_PICKERS)?.forEach { pendingDiscard.add(it) }
     }
 
     /** ActivityResultRegistry 的系统选择器使用非负请求码。 */
@@ -88,6 +135,7 @@ internal class LockHost(private val activity: ComponentActivity, private val han
         if (code >= 0 && code != CREDENTIAL && state.options.protected && !state.locked) {
             val area = scopes.values.lastOrNull()
             val required = state.grants.filterTo(mutableSetOf()) { it == LockArea.App || it == area }
+            if (picker != null) abandon()
             pendingDiscard.remove(code)
             picker = Picker(code, DeviceLock.identity, state.copy(grants = required))
         }
@@ -103,12 +151,14 @@ internal class LockHost(private val activity: ComponentActivity, private val han
     /** 返回 true 时结果已经接管，不能再次交给原注册。 */
     fun result(code: Int, result: Int, deliver: () -> Unit): Boolean {
         if (code == CREDENTIAL) {
+            if (!credential) return true
             credential = false
             challenge?.let { finish(it, result == Activity.RESULT_OK) }
             return true
         }
         if (pendingDiscard.remove(code)) return true
-        val pending = picker?.takeIf { it.code == code } ?: return false
+        // 系统有时可恢复注册而未能恢复本宿主标记，保护开启时仍拒收来源不明的结果。
+        val pending = picker?.takeIf { it.code == code } ?: return DeviceLock.state.value.options.protected
         if (pending.owner != DeviceLock.identity) {
             abandon()
             return true
@@ -180,28 +230,22 @@ internal class LockHost(private val activity: ComponentActivity, private val han
 
     @Suppress("DEPRECATION")
     private fun authenticate(area: LockArea?, change: LockOptions?): Unit {
-        if (challenge != null || credential || !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        if (stopped || credential || !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        // 个别系统切换到凭据后不返回取消事件，用户再次主动验证时撤销旧请求。
+        if (challenge?.suspended == true) cancel()
+        if (challenge != null) return
         if (!keyguard.isDeviceSecure) {
             Toast.makeText(activity, "请先在系统设置中启用锁屏凭据", Toast.LENGTH_LONG).show()
             return
         }
-        val request = Challenge(DeviceLock.state.value.epoch, area, change)
+        val request = Challenge(DeviceLock.state.value, area, change)
         challenge = request
         val title = if (area != null) "解锁${area.title}" else "确认更改恋屿隐私设置"
         try {
             if (Build.VERSION.SDK_INT >= 29) {
-                val builder = BiometricPrompt.Builder(activity).setTitle(title)
-                if (Build.VERSION.SDK_INT >= 30) {
-                    builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                        BiometricManager.Authenticators.DEVICE_CREDENTIAL)
-                } else builder.setDeviceCredentialAllowed(true)
-                builder.build().authenticate(request.cancellation, activity.mainExecutor,
-                    object : BiometricPrompt.AuthenticationCallback() {
-                        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult): Unit =
-                            finish(request, true)
-                        override fun onAuthenticationError(errorCode: Int, errString: CharSequence): Unit =
-                            finish(request, false)
-                    })
+                val complete = { success: Boolean -> finish(request, success) }
+                if (prompt != null) prompt.invoke(title, request.cancellation, complete)
+                else activity.systemPrompt(title, request.cancellation, complete)
             } else {
                 val intent = keyguard.createConfirmDeviceCredentialIntent(title, null)
                 if (intent == null) finish(request, false)
@@ -219,6 +263,10 @@ internal class LockHost(private val activity: ComponentActivity, private val han
 
     private fun finish(request: Challenge, success: Boolean): Unit {
         if (request !== challenge) return
+        if (stopped) {
+            if (request.deferred == null) request.deferred = success
+            return
+        }
         credential = false
         challenge = null
         if (activity.isDestroyed || activity.isFinishing || DeviceLock.state.value.epoch != request.epoch) return
@@ -226,6 +274,7 @@ internal class LockHost(private val activity: ComponentActivity, private val han
             Toast.makeText(activity, "验证未完成，可以重新验证", Toast.LENGTH_SHORT).show()
             return
         }
+        if (request.suspended) DeviceLock.restoreAfterPrompt(request.before)
         request.target?.let { DeviceLock.grant(it, request.epoch) }
         request.change?.let { DeviceLock.configure(it) }
         window(DeviceLock.state.value)

@@ -10,7 +10,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.LifeDraft
-import com.anki.loomi.network.Api
+import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.DownloadFolder
+import com.anki.loomi.model.MediaUse
+import java.io.Closeable
 import java.io.File
 import java.io.OutputStream
 import java.util.Base64
@@ -26,7 +29,8 @@ internal fun LifeExports(draft: LifeDraft): Unit {
     var running by remember(draft.id) { mutableStateOf(false) }
     var notice by remember(draft.id) { mutableStateOf("") }
     val io = koinInject<CoroutineDispatcher>()
-    val api = koinInject<Api>()
+    val sync = koinInject<Sync>()
+    val owner = LocalMember.current
     @Composable fun option(pdf: Boolean) {
         val suffix = if (pdf) "pdf" else "png"
         val picker = rememberLauncherForActivityResult(CreateDocument(if (pdf) "application/pdf" else "image/png")) { uri ->
@@ -34,13 +38,20 @@ internal fun LifeExports(draft: LifeDraft): Unit {
                 running = true
                 try {
                     withContext(io) {
-                        val files = draft.photos.map {
-                            require(it.matches(Regex("[a-zA-Z0-9_-]+")))
-                            api.cachedMedia(it, File(context.cacheDir, "life-images"))
-                        }
-                        ensureActive()
-                        requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use {
-                            StoryPrint(draft.title, story, files).write(it, pdf)
+                        val leases = mutableListOf<Closeable>()
+                        try {
+                            val files = mutableListOf<File>()
+                            for (id in draft.photos) {
+                                val photo = sync.cache.download(owner, DownloadFolder.Life, id)
+                                leases.add(MediaUse.pin(photo))
+                                files.add(photo)
+                            }
+                            ensureActive()
+                            requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use {
+                                StoryPrint(draft.title, story, files).write(it, pdf)
+                            }
+                        } finally {
+                            leases.forEach(Closeable::close)
                         }
                     }
                     notice = "已保存到所选位置"

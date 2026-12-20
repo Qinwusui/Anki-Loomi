@@ -779,7 +779,7 @@ class ChatViewModel(
                 reduce { copy(partnerOnline = m.pair.partnerOnline) }
                 if (m.partnerAvatar.isNotBlank() && state.value.partnerAvatarFile == null) {
                     safely {
-                        val file = api.cachedMedia(m.partnerAvatar, File(context.cacheDir, "avatars"))
+                        val file = sync.cache.download(m, DownloadFolder.Avatar, m.partnerAvatar)
                         reduce { copy(partnerAvatarFile = file) }
                     }
                 }
@@ -994,6 +994,17 @@ class ChatViewModel(
         return false
     }
 
+    /** 复用原件与缩略图的完整下载路径，不能跨会话回填语音、贴纸和引用。 */
+    private suspend fun readCachedMedia(id: String): File {
+        val session = requireNotNull(currentSession())
+        return withContext(io) {
+            requireNotNull(cachedAttachment(cache, id) { tmp ->
+                api.downloadAttachment(id, tmp, session) {}
+                require(currentSession() == session)
+            })
+        }
+    }
+
     private fun prefetchMedia(list: List<Message>) {
         val ids = buildSet {
             list.take(30).forEach { msg ->
@@ -1009,7 +1020,7 @@ class ChatViewModel(
             if (state.value.media.containsKey(id) || !prefetching.add(id)) return@forEach
             perform {
                 try {
-                    val file = api.cachedMedia(id, cache)
+                    val file = readCachedMedia(id)
                     if (!canPublish(id, file)) return@perform
                     reduce { copy(media = media + (id to file)) }
                 } finally { prefetching.remove(id) }
@@ -1022,7 +1033,7 @@ class ChatViewModel(
         if (id.isNullOrBlank() || state.value.media.containsKey(id) || !prefetching.add(id)) return
         perform {
             try {
-                val file = api.cachedMedia(id, cache)
+                val file = readCachedMedia(id)
                 if (!canPublish(id, file)) return@perform
                 reduce { copy(media = media + (id to file)) }
             } catch (e: CancellationException) {
@@ -1054,6 +1065,7 @@ class ChatViewModel(
                             withContext(io) {
                                 cachedAttachment(cache, id, if (session == null) null else { tmp ->
                                     api.downloadAttachment(id, tmp, session) {}
+                                    require(currentSession() == session)
                                 })
                             }
                         }
@@ -1134,6 +1146,7 @@ class ChatViewModel(
                         api.downloadAttachment(id, tmp, session) { progress ->
                             reduce { copy(downloads = downloads + (id to progress.coerceIn(0, 100))) }
                         }
+                        require(currentSession() == session)
                     }
                 } ?: return@perform
                 if (session != currentSession() || !canPublish(id, file) || !state.value.items.containsAttachment(id)) return@perform
@@ -1172,11 +1185,14 @@ class ChatViewModel(
     private suspend fun attachVoice(uri: Uri) {
         val file = copyUriToTemp(uri)
         try {
+            val session = requireNotNull(currentSession())
             val media = api.upload(file)
             val kind = "voice"
             val cached = withContext(io) {
-                cache.mkdirs()
-                File(cache, "${media.id}.bin").also { dst -> file.copyTo(dst, overwrite = true) }
+                requireNotNull(cachedAttachment(cache, media.id) { tmp ->
+                    file.copyTo(tmp, overwrite = true)
+                    require(currentSession() == session)
+                })
             }
             val key = messageKey()
             reduce {
@@ -1445,6 +1461,17 @@ class ChatViewModel(
     internal fun mediaWindow(active: Boolean) {
         transfers.chatActive(active)
         translation.setVisible(active)
+        // 设置页清理后，返回聊天只重新加载预览；原件仍由本人点击打开。
+        if (active && state.value.media.isNotEmpty()) perform {
+            val known = state.value.media
+            val missing = withContext(io) { known.filterValues { !it.isFile }.keys }
+            if (missing.isNotEmpty()) {
+                reduce { copy(media = media - missing) }
+                showThumbnails(missing.filter { it in thumbnailIds })
+                val rows = sync.timeline().messagesPaged(member.key, 30).first()
+                prefetchMedia(rows.map { codec.decodeFromString<Message>(it.payload) })
+            }
+        }
         if (!active) {
             imageText.clear()
             voiceText.clear()
@@ -1926,7 +1953,7 @@ class ChatViewModel(
                 require(intent.id.matches(Regex("[a-f0-9-]{36}")))
                 val file = loadManualMedia(
                     visible = { state.value.items.containsAttachment(intent.id) },
-                    fetch = { api.cachedMedia(intent.id, cache) },
+                    fetch = { readCachedMedia(intent.id) },
                     canPublish = { canPublish(intent.id, it) },
                 ) ?: return@perform
                 reduce { copy(media = media + (intent.id to file)) }

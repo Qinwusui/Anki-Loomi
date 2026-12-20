@@ -91,10 +91,13 @@ import com.anki.loomi.sync.ChatLifeTarget
 import com.anki.loomi.settings.SettingsRoute
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.DownloadFolder
 import com.anki.loomi.sync.Reporter
 import com.anki.loomi.webrtc.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import com.anki.loomi.sync.safely
 import org.koin.android.ext.android.inject
 import java.io.File
@@ -103,6 +106,7 @@ class MainActivity : ComponentActivity() {
     private val updates: UpdateClient by inject()
     private val prefs: PreferencesStore by inject()
     private val sync: Sync by inject()
+    private val mediaIO: CoroutineDispatcher by inject()
     private val reporter: Reporter by inject()
     private val api: Api by inject()
     private val calls: Calls by inject()
@@ -265,18 +269,26 @@ class MainActivity : ComponentActivity() {
                 api.sessions.map { it?.sessionId }.distinctUntilChanged().drop(1).filterNotNull()
                     .collect { updates.login() }
             }
-            var myAvatarFile by remember { mutableStateOf<File?>(null) }
-            var partnerAvatarFile by remember { mutableStateOf<File?>(null) }
-            val avatarDir = remember { File(cacheDir, "avatars") }
+            val avatarOwner = remember(session?.sessionId, member.key) { session?.sessionId to member.key }
+            var myAvatarFile by remember(avatarOwner) { mutableStateOf<File?>(null) }
+            var partnerAvatarFile by remember(avatarOwner) { mutableStateOf<File?>(null) }
             val myAvatarId = session?.user?.avatarUrl.orEmpty()
             val partnerAvatarId = member.partnerAvatar
-            LaunchedEffect(myAvatarId) {
-                myAvatarFile = if (myAvatarId.isBlank()) null
-                else runCatching { api.cachedMedia(myAvatarId, avatarDir) }.getOrNull()
+            // 两个头像由当前导航宿主持有，切换标签期间也会从同一文件重新解码。
+            DisposableEffect(myAvatarFile, partnerAvatarFile) {
+                val mine = myAvatarFile?.let(MediaUse::pin)
+                val partner = partnerAvatarFile?.let(MediaUse::pin)
+                onDispose { mine?.close(); partner?.close() }
             }
-            LaunchedEffect(partnerAvatarId) {
+            LaunchedEffect(avatarOwner, myAvatarId) {
+                myAvatarFile = if (myAvatarId.isBlank()) null
+                else try { sync.cache.download(member, DownloadFolder.Avatar, myAvatarId) }
+                catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
+            }
+            LaunchedEffect(avatarOwner, partnerAvatarId) {
                 partnerAvatarFile = if (partnerAvatarId.isBlank()) null
-                else runCatching { api.cachedMedia(partnerAvatarId, avatarDir) }.getOrNull()
+                else try { sync.cache.download(member, DownloadFolder.Avatar, partnerAvatarId) }
+                catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
             }
             val scope = rememberCoroutineScope()
             var sleepPrompt by remember(member.key, member.writable, session?.sessionId, calling) { mutableStateOf(false) }
@@ -403,6 +415,7 @@ class MainActivity : ComponentActivity() {
                         AboutUpdates(updates.running, updates.installId, updates.lastCheck, progress, updates::check)
                     },
                     LocalMember provides member,
+                    LocalMediaIO provides mediaIO,
                     LocalUserName provides session?.user?.nickname.orEmpty().ifBlank { "我" },
                     LocalPartnerName provides member.partnerName,
                     LocalMyAvatarFile provides myAvatarFile,

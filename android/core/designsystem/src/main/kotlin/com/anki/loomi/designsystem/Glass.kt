@@ -44,6 +44,8 @@ import com.mikepenz.markdown.m3.Markdown
 import dev.chrisbanes.haze.*
 import dev.chrisbanes.haze.blur.*
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.random.Random
 
@@ -359,9 +361,26 @@ fun LoomiMarkdown(text: String, tag: String): Unit {
     previewFile?.let { FullscreenImageDialog(it) { previewFile = null } }
 }
 
+/** 由应用宿主提供 IO；预览及无本机媒体的宿主无需注入。 */
+val LocalMediaIO: ProvidableCompositionLocal<CoroutineDispatcher?> = staticCompositionLocalOf { null }
+
+/** 覆盖内存命中的真实展示。仅更新受管副本，不能延长临时导出或草稿寿命。 */
+@Composable
+fun HoldMedia(source: Any): Unit {
+    if (source !is File || source.extension != "bin") return
+    if (MediaUse.cacheRoot(source) == null) return
+    DisposableEffect(source) {
+        val lease = MediaUse.pin(source)
+        onDispose { lease.close() }
+    }
+    val io = LocalMediaIO.current ?: return
+    LaunchedEffect(source) { withContext(io) { MediaUse.touch(source) } }
+}
+
 @Composable
 fun LoomiImage(source: Any, description: String, modifier: Modifier, contentScale: ContentScale = ContentScale.Fit): Unit {
     val context = LocalContext.current
+    HoldMedia(source)
     val request = remember(source, context) { ImageRequest.Builder(context).data(source).build() }
     AsyncImage(request, description, modifier, contentScale = contentScale)
 }

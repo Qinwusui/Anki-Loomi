@@ -95,6 +95,8 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
     fun share(value: Privacy) = send(Intent.Share(value))
     var nickEdit by remember(s.nickname) { mutableStateOf(s.nickname) }
     var lockSettings by remember(member.key) { mutableStateOf(false) }
+    var cacheOpen by remember(member.key, s.sid) { mutableStateOf(false) }
+    if (cacheOpen && member.writable) CacheSheet(member, s.sid) { cacheOpen = false }
     var backup by remember(member.key, member.writable) { mutableStateOf(false) }
     if (backup && member.writable) LocalBackupSheet.current.invoke { backup = false }
     if (lockSettings) FluentSheet("应用锁与通知预览", { lockSettings = false }) { DevicePrivacy() }
@@ -124,6 +126,7 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
                     }
                 }
                 Muted("点击左侧头像可从相册更换头像")
+                if (member.writable) Action("缓存管理", "settings.cache", s.sid.isNotBlank()) { cacheOpen = true }
             }
         }
         item {

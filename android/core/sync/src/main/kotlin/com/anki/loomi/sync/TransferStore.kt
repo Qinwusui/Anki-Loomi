@@ -68,7 +68,7 @@ internal interface TransferStore {
     suspend fun cancel(identity: MediaSession, id: String): Unit
 }
 
-private const val MEDIA_JOBS = "chat.media.jobs"
+internal const val MEDIA_JOBS = "chat.media.jobs"
 private val safeSegment = Regex("[A-Za-z0-9_-]+")
 
 /** 仅使用服务器身份和本地生成的消息标识作为路径段，禁止使用附件名拼接路径。 */
@@ -201,16 +201,17 @@ internal class AndroidTransferStore(
         if (!job.generatedImage) for (part in job.parts) {
             val media = part.uploaded ?: continue
             val ready = part.prepared ?: continue
-            if (media.thumbId.isNotBlank()) safely { cache(sender.key, ready.thumbPath, media.thumbId) }
-            safely { cache(sender.key, ready.path, media.mediaId) }
+            if (media.thumbId.isNotBlank()) safely { cache(identity, sent.id, ready.thumbPath, media.thumbId) }
+            safely { cache(identity, sent.id, ready.path, media.mediaId) }
         }
         sync.receiveSentMedia(sender, sent)
         // 发送回包可能晚于撤回。旧回包携带的原件和缩略图都不能重新进入缓存。
-        if (member.value.key != sender.key || sync.timeline().metadata(sender.key, "chat-recall/${sent.id}") != null) {
+        if (member.value.key != sender.key || sessions.first()?.sessionId != identity.sessionId ||
+            sync.timeline().metadata(sender.key, "chat-recall/${sent.id}") != null) {
             val dir = ownerDirectory(File(context.cacheDir, "session-media"), sender.key)
             for (media in job.parts.mapNotNull { it.uploaded }) {
                 for (name in listOf(media.mediaId, media.thumbId)) {
-                    if (safeSegment.matches(name)) File(dir, "$name.bin").delete()
+                    if (safeSegment.matches(name)) MediaUse.revoke(File(dir, "$name.bin"))
                 }
             }
             return
@@ -233,7 +234,10 @@ internal class AndroidTransferStore(
             if (!source.isFile) continue
             checkIdentity(identity)
             try {
-                topics += SafeImages.chat { source.inputStream() }
+                MediaUse.pin(source).use {
+                    MediaUse.touch(source)
+                    topics += SafeImages.chat { source.inputStream() }
+                }
             } catch (_: RequestFailure) {
                 // 不可靠的图片只跳过，不能改为发送原图。
                 continue
@@ -247,30 +251,36 @@ internal class AndroidTransferStore(
     }
 
     /** 优先通过硬链接复用现成文件；文件系统不支持时原子发布副本，避免预览读到半个文件。 */
-    private suspend fun cache(owner: String, path: String, id: String): Unit {
+    private suspend fun cache(identity: MediaSession, message: String, path: String, id: String): Unit {
         currentCoroutineContext().ensureActive()
         if (path.isEmpty() || !safeSegment.matches(id)) return
         val source = File(path)
         if (!source.isFile) return
-        val dir = ownerDirectory(File(context.cacheDir, "session-media"), owner)
-        dir.mkdirs()
+        val owner = identity.member
+        val dir = ownerDirectory(File(context.cacheDir, "session-media"), owner.key)
         val target = File(dir, "$id.bin")
-        if (target.isFile) return
-        try {
-            Files.createLink(target.toPath(), source.toPath())
-            return
-        } catch (_: IOException) {
-            if (target.isFile) return
-        } catch (_: UnsupportedOperationException) {
-            // 部分设备的应用目录禁止硬链接。
+        // 只在最终创建目录项时持锁，避免大文件复制阻塞收件。迟到的回包不能恢复已撤回文件。
+        suspend fun publish(write: () -> Unit): Unit = sync.markerGuard(owner, identity.sessionId) { dao ->
+            check(dao.metadata(owner.key, "chat-recall/$message") == null)
+            if (!target.isFile) write()
         }
-        val temp = File.createTempFile("media-", ".part", dir)
-        try {
-            source.copyTo(temp, overwrite = true)
-            currentCoroutineContext().ensureActive()
-            Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
-        } finally {
-            temp.delete()
+        MediaUse.pin(target).use {
+            dir.mkdirs()
+            try {
+                publish { Files.createLink(target.toPath(), source.toPath()) }
+                return
+            } catch (_: IOException) {
+                if (target.isFile) return
+            } catch (_: UnsupportedOperationException) {
+                // 部分设备的应用目录禁止硬链接。
+            }
+            val temp = File.createTempFile("media-", ".part", dir)
+            try {
+                source.copyTo(temp, overwrite = true)
+                publish { Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE) }
+            } finally {
+                temp.delete()
+            }
         }
     }
 

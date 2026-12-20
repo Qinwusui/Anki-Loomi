@@ -15,6 +15,8 @@ import com.anki.loomi.network.Api
 import com.anki.loomi.movie.clearOldMovies
 import com.anki.loomi.network.sameSocketOwner
 import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.DownloadFolder
+import com.anki.loomi.sync.clearSessionMedia
 import com.anki.loomi.sync.PrivateNotices
 import com.anki.loomi.sync.Reporter
 import com.anki.loomi.sync.CycleAlerts
@@ -70,8 +72,8 @@ class LoomiDelegate(
                     LifeModel(transport.online, { id ->
                         withContext(io) {
                             require(id.matches(Regex("[a-zA-Z0-9_-]+")))
-                            val file = transport.cachedMedia(id, File(application.cacheDir, "life-images"))
-                            SafeImages.album { file.inputStream() }
+                            val file = sync.cache.download(sync.member.value, DownloadFolder.Life, id)
+                            MediaUse.pin(file).use { SafeImages.album { file.inputStream() } }
                         }
                     }, transport::lifeAI)
                 }
@@ -101,6 +103,7 @@ class LoomiDelegate(
         scope.launch { receivePats(application, api) { sync.member.value } }
         scope.launch(Dispatchers.IO) { sync.run() }
         scope.launch(Dispatchers.IO) { transfers.run() }
+        scope.launch { sync.cache.observe() }
         scope.launch(Dispatchers.IO) { deskWidgets.run() }
         scope.launch { reporter.run() }
         scope.launch(Dispatchers.IO) { alerts.run() }
@@ -110,7 +113,7 @@ class LoomiDelegate(
             api.sessions.collect { session ->
                 val exports = File(application.cacheDir, "chat-exports")
                 if (session == null) {
-                    File(application.cacheDir, "session-media").deleteRecursively()
+                    application.clearSessionMedia()
                     exports.deleteRecursively()
                 } else {
                     val expired = System.currentTimeMillis() - 86_400_000L

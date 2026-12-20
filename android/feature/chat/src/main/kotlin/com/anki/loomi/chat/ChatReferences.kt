@@ -5,7 +5,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.DownloadFolder
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -18,8 +19,6 @@ import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -261,14 +260,14 @@ private fun LinkImage(media: String, couple: String) {
     } catch (_: IllegalArgumentException) {
         return
     }
-    val api = koinInject<Api>()
-    val io = koinInject<CoroutineDispatcher>()
-    val dir = LocalContext.current.cacheDir
+    val sync = koinInject<Sync>()
+    val owner = LocalMember.current
     var preview by remember(media) { mutableStateOf(false) }
     var failed by remember(media) { mutableStateOf(false) }
     val file by produceState<File?>(null, media, couple) {
         try {
-            value = withContext(io) { api.cachedMedia(media, File(dir, "references/$couple")) }
+            require(owner.pair.id == couple)
+            value = sync.cache.download(owner, DownloadFolder.Reference, media)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {

@@ -64,6 +64,7 @@ fun PlazaRoute(
     onReplyToChat: (QuotedPost) -> Unit = {},
 ): Unit {
     val vm = koinViewModel<PlazaViewModel>()
+    LaunchedEffect(vm) { vm.resumeMedia() }
     val state by vm.state.collectAsStateWithLifecycle()
     Notices(vm.effects)
     PlazaScreen(

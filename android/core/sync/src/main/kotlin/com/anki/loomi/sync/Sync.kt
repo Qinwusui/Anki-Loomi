@@ -63,6 +63,8 @@ data class BillRefresh(val before: Snapshot, val after: Snapshot, val removed: S
 class Sync(private val api: Api, private val storage: Storage, private val context: Context,
     private val io: CoroutineDispatcher) {
     private val current = MutableStateFlow(Membership())
+    /** 缓存策略与媒体访问沿用同一账号、配对及收件锁。 */
+    val cache: MediaCache by lazy { MediaCache(this, api, context, io) }
     val member: StateFlow<Membership> = current.asStateFlow()
     private val delivered = MutableSharedFlow<Message>(extraBufferCapacity = 16)
     /** 消费实时回执和断线补拉。即使 HTTP 回包丢失也能完成对应的上传任务。 */

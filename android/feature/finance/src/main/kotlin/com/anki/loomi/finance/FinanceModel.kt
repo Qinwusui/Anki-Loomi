@@ -99,7 +99,7 @@ fun transactionQuote(tx: Transaction, accounts: Map<String, Account>): QuotedTra
 class FinanceViewModel(private val api: Api, private val sync: Sync,
     private val context: Application, private val io: CoroutineDispatcher) : ScreenModel<State, Intent>(State()) {
     private var job: Job? = null
-    private val cache = File(context.cacheDir, "finance-receipts")
+    private val owner = sync.member.value
     init {
         reload()
         perform { api.events.filter { it.type == "finance.event" }.collect { reload() } }
@@ -172,14 +172,12 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
                     file
                 }
                 val m = api.upload(tmp)
-                val cached = withContext(io) {
-                    cache.mkdirs()
-                    tmp.copyTo(File(cache, "${m.id}.bin"), overwrite = true)
-                }
                 ensureActive()
+                // 账单尚未提交时，预览保留在暂存区，不交给可清理的下载目录。
+                if (state.value.draftId == intent.draftId) pending = null
                 reduce {
                     if (draftId != intent.draftId) this else copy(receipt = ReceiptPhase.Ready,
-                        form = form.copy(receiptMediaId = m.id), media = media + (m.id to cached))
+                        form = form.copy(receiptMediaId = m.id), media = media + (m.id to tmp))
                 }
             } finally {
                 pending?.delete()
@@ -209,7 +207,7 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
             }
             is Intent.AttachReceipt -> attach(intent)
             is Intent.OpenReceipt -> perform {
-                val file = api.cachedMedia(intent.id, cache)
+                val file = sync.cache.download(owner, DownloadFolder.Receipt, intent.id)
                 reduce { copy(media = media + (intent.id to file)) }
             }
             is Intent.RenameAccount -> perform {
@@ -229,6 +227,13 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
                 perform {
                     try {
                         api.transact(s.request(sync.member.value.uid))
+                        val id = s.form.receiptMediaId
+                        val local = s.media[id]
+                        if (local != null && local.parentFile == context.cacheDir) safely {
+                            val copy = sync.cache.confirmed(owner, DownloadFolder.Receipt, id, local)
+                            reduce { copy(media = media + (id to copy)) }
+                            withContext(io) { local.delete() }
+                        }
                         resetDraft(Form())
                         reload()
                     } finally {

@@ -76,7 +76,6 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
     // 位置推送先到时丢弃较早发出的 GET，尤其不能恢复已经撤回的共享。
     private var mySequence = 0L
     private var partnerSequence = 0L
-    private val avatarCacheDir = File(context.cacheDir, "avatars")
     init {
         // 退出、同账号重新登录以及配对切换时，不让旧会话的回包重新填入位置卡。
         perform {
@@ -288,7 +287,7 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
             reduce { copy(days = days, meetingDays = meetingDays, capsules = sealed, wishes = list) }
             if (member.partnerAvatar.isNotBlank()) {
                 safely {
-                    val file = api.cachedMedia(member.partnerAvatar, avatarCacheDir)
+                    val file = sync.cache.download(member, DownloadFolder.Avatar, member.partnerAvatar)
                     reduce { copy(partnerAvatar = file) }
                 }
             }

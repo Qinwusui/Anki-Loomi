@@ -777,6 +777,7 @@ fun ChatScreen(
     previewPhoto?.let { FullscreenImageDialog(it) { previewPhoto = null } }
     s.openedMedia?.let { request ->
         key(request.file) {
+            HoldMedia(request.file)
             val consumedMedia = { send(Intent.MediaConsumed) }
             when (request.kind) {
                 "image" -> FullscreenImageDialog(request.file, consumedMedia)

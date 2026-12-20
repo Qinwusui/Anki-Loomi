@@ -2,6 +2,7 @@ package com.anki.loomi.sync
 
 import android.content.Context
 import androidx.core.content.edit
+import com.anki.loomi.model.MediaUse
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
@@ -51,6 +52,7 @@ internal fun Context.clearInterruptedImageReads(): Boolean {
 /** 删除成功或本来已不存在才允许移除持久化清理记录。 */
 internal fun Context.purgeChatMedia(key: String, media: Set<String>): Boolean {
     val root = ownerDirectory(File(cacheDir, "session-media"), key)
+    val references = ownerDirectory(File(cacheDir, DOWNLOADS), key)
     var complete = true
     for (id in media) {
         require(mediaName.matches(id))
@@ -59,21 +61,43 @@ internal fun Context.purgeChatMedia(key: String, media: Set<String>): Boolean {
         val images = imageTextDirectory(root, id)
         if (images.exists() && !images.deleteRecursively()) complete = false
         val exports = chatExportDirectory(source)
-        if (source.exists() && !source.delete()) complete = false
+        if (!MediaUse.revoke(source)) complete = false
+        if (!MediaUse.revoke(File(references, "${DownloadFolder.Reference.path}/$id.bin"))) complete = false
         if (staging.exists() && !staging.delete()) complete = false
         if (exports.exists() && !exports.deleteRecursively()) complete = false
     }
     return complete
 }
 
+/** 应用私有媒体分区可能包含旧链接。只删除链接本身，不进入目标目录。 */
+private fun File.dropPartition(): Unit {
+    if (!Files.isSymbolicLink(toPath()) && isDirectory) {
+        for (child in listFiles().orEmpty()) child.dropPartition()
+    }
+    delete()
+}
+
+/** 登出清理与在途下载失效共用入口，不影响 24 小时导出期限。 */
+fun Context.clearSessionMedia(): Unit {
+    for (name in listOf("session-media", DOWNLOADS)) {
+        val root = File(cacheDir, name)
+        MediaUse.invalidate(root)
+        root.dropPartition()
+    }
+}
+
 /** 仅清理应用私有的账号分区，绝不遍历用户选择的原始文件。 */
 internal fun Context.clearArchivedChat(uid: String, keep: String): Unit {
     require(mediaName.matches(uid))
-    val roots = listOf(File(cacheDir, "session-media"), File(filesDir, "chat-drafts"),
+    val roots = listOf(File(cacheDir, "session-media"), File(cacheDir, DOWNLOADS), File(filesDir, "chat-drafts"),
         File(noBackupFilesDir, "chat-media"))
     for (root in roots) {
         val user = File(root, uid)
-        user.listFiles()?.filter { "${uid}/${it.name}" != keep }?.forEach { it.deleteRecursively() }
+        if (Files.isSymbolicLink(root.toPath()) || Files.isSymbolicLink(user.toPath())) continue
+        user.listFiles()?.filter { "${uid}/${it.name}" != keep }?.forEach {
+            MediaUse.invalidate(it)
+            it.dropPartition()
+        }
     }
     val exports = File(cacheDir, "chat-exports/${segment(uid)}")
     val retained = keep.substringAfter('/', "").takeIf { it.isNotBlank() }?.let(::segment)

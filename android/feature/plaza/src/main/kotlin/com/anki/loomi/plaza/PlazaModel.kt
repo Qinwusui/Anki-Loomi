@@ -8,6 +8,7 @@ import com.anki.loomi.network.Api
 import com.anki.loomi.sync.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import java.io.Closeable
 import java.io.File
 import java.util.UUID
 
@@ -100,7 +101,26 @@ class PlazaViewModel(
     private val io: CoroutineDispatcher,
 ) : ScreenModel<State, Intent>(State()) {
     private var loading: Job? = null
-    private val cache = File(context.cacheDir, "plaza-media")
+    private val owner = sync.member.value
+    private val editing = mutableListOf<Closeable>()
+
+    /** 编辑期间保留旧帖子照片，即使暂时离开页面也不清理。 */
+    private fun endEdit(): Unit {
+        editing.forEach(Closeable::close)
+        editing.clear()
+    }
+
+    override fun onCleared(): Unit {
+        endEdit()
+    }
+
+    /** 发表得到确认后才将新上传照片转为可重下副本，缓存失败不能导致重复发帖。 */
+    private suspend fun confirmed(id: String, source: File): Unit = safely {
+        val cached = sync.cache.confirmed(owner, DownloadFolder.Plaza, id, source)
+        reduce { copy(media = media + (id to cached)) }
+        withContext(io) { source.delete() }
+    }
+
     private val prefetching = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val mdMediaRegex = Regex("loomi://media/([a-zA-Z0-9_-]+)")
 
@@ -114,12 +134,21 @@ class PlazaViewModel(
         }
     }
 
+    /** 恢复导航栈保留的页面时，只补回已被清理的展示副本。 */
+    internal suspend fun resumeMedia(): Unit {
+        val known = state.value.media
+        val missing = withContext(io) { known.filterValues { !it.isFile }.keys }
+        if (missing.isEmpty() || sync.member.value.key != owner.key) return
+        reduce { copy(media = media - missing) }
+        prefetchIds(missing)
+    }
+
     private fun prefetchIds(ids: Iterable<String>) {
         ids.forEach { id ->
             if (id.isBlank() || state.value.media.containsKey(id) || !prefetching.add(id)) return@forEach
             perform {
                 try {
-                    val file = api.cachedMedia(id, cache)
+                    val file = sync.cache.download(owner, DownloadFolder.Plaza, id)
                     reduce { copy(media = media + (id to file)) }
                 } catch (error: CancellationException) {
                     throw error
@@ -222,10 +251,7 @@ class PlazaViewModel(
         perform {
             try {
                 val uploaded = api.upload(photo.localFile)
-                val cached = withContext(io) {
-                    cache.mkdirs()
-                    File(cache, "${uploaded.id}.bin").also { dst -> photo.localFile.copyTo(dst, overwrite = true) }
-                }
+                val cached = photo.localFile
                 reduce {
                     copy(
                         media = media + (uploaded.id to cached),
@@ -252,10 +278,7 @@ class PlazaViewModel(
         perform {
             try {
                 val uploaded = api.upload(photo.localFile)
-                val cached = withContext(io) {
-                    cache.mkdirs()
-                    File(cache, "${uploaded.id}.bin").also { dst -> photo.localFile.copyTo(dst, overwrite = true) }
-                }
+                val cached = photo.localFile
                 reduce {
                     copy(
                         media = media + (uploaded.id to cached),
@@ -322,6 +345,8 @@ class PlazaViewModel(
                         DraftPhoto(localId = mid, sourceUri = null, localFile = file, mediaId = mid, uploading = false, failed = false)
                     }
                 }
+                endEdit()
+                for (photo in existingPhotos) editing.add(MediaUse.pin(photo.localFile))
                 reduce {
                     copy(
                         editingPostId = intent.post.id,
@@ -334,8 +359,9 @@ class PlazaViewModel(
                     )
                 }
             }
-            Intent.CancelEdit -> reduce {
-                copy(editingPostId = null, title = "", location = "", draft = "", draftMood = "", draftWeather = "", draftPhotos = emptyList())
+            Intent.CancelEdit -> {
+                endEdit()
+                reduce { copy(editingPostId = null, title = "", location = "", draft = "", draftMood = "", draftWeather = "", draftPhotos = emptyList()) }
             }
             is Intent.TogglePinPost -> perform {
                 api.updatePost(intent.post.id, PostInput(pinned = intent.post.pinned != 1))
@@ -401,6 +427,10 @@ class PlazaViewModel(
                         draftMood = "", draftWeather = "", draftPhotos = emptyList(),
                     )
                 }
+                endEdit()
+                for (photo in s.draftPhotos) if (photo.sourceUri != null) {
+                    confirmed(photo.mediaId.orEmpty(), photo.localFile)
+                }
                 reload()
             }
             is Intent.DeletePost -> perform {
@@ -425,8 +455,10 @@ class PlazaViewModel(
                     if (combined.isBlank()) return@perform
                     ReactionInput(intent.parent, "reply", content = combined)
                 }
+                val photos = state.value.replyPhotos
                 api.react(intent.post, value)
                 reduce { copy(reply = "", replyPhotos = emptyList(), target = "", parent = "") }
+                if (intent.emoji.isEmpty()) for (photo in photos) confirmed(photo.mediaId.orEmpty(), photo.localFile)
                 reload()
             }
             is Intent.UpdateSpaceCover -> perform {
@@ -434,12 +466,8 @@ class PlazaViewModel(
                 val file = withContext(io) { prepareImageForUpload(context, intent.uri) }
                 try {
                     val m = api.upload(file)
-                    val cached = withContext(io) {
-                        cache.mkdirs()
-                        File(cache, "${m.id}.bin").also { dst -> file.copyTo(dst, overwrite = true) }
-                    }
-                    reduce { copy(media = media + (m.id to cached)) }
                     api.updateSpace(SpaceMetaInput(m.id, sync.member.value.pair.spaceBio))
+                    confirmed(m.id, file)
                     sync.refresh()
                 } finally {
                     file.delete()
@@ -477,12 +505,8 @@ class PlazaViewModel(
                             val file = withContext(io) { prepareImageForUpload(context, uri) }
                             try {
                                 val uploaded = api.upload(file)
-                                val cached = withContext(io) {
-                                    cache.mkdirs()
-                                    File(cache, "${uploaded.id}.bin").also { dst -> file.copyTo(dst, overwrite = true) }
-                                }
-                                reduce { copy(media = media + (uploaded.id to cached)) }
                                 api.addAlbumPhoto(intent.albumId, PlazaAlbumPhotoInput(uploaded.id))
+                                confirmed(uploaded.id, file)
                             } finally {
                                 file.delete()
                             }

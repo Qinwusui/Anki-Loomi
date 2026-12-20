@@ -142,7 +142,10 @@ class ChatMediaTest {
         }
         val file = cachedAttachment(cache, "full") { it.writeText("complete") }
         assertEquals("complete", file?.readText())
+        // 命中已存在原件也必须更新上次使用记录，不能按首次下载时间提前淘汰。
+        requireNotNull(file).setLastModified(1000)
         assertEquals(file, cachedAttachment(cache, "full") { throw AssertionError("重复下载") })
+        assertTrue(file.lastModified() > 1000L)
         assertEquals(file, cachedAttachment(cache, "full", null))
         assertFalse(attachmentId.matches("../file"))
     }

@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.anki.loomi.designsystem.ButtonStyle
+import com.anki.loomi.designsystem.HoldMedia
 import com.anki.loomi.designsystem.FluentButton
 import com.anki.loomi.designsystem.GlassSurface
 import com.anki.loomi.designsystem.LocalFluentPalette
@@ -430,6 +431,7 @@ internal fun VoiceWaveformPlayer(
     accent: Color,
     compact: Boolean = false,
 ) {
+    HoldMedia(file)
     var playing by remember(file) { mutableStateOf(false) }
     var durationMs by remember(file) { mutableStateOf(0L) }
     var positionMs by remember(file) { mutableStateOf(0L) }

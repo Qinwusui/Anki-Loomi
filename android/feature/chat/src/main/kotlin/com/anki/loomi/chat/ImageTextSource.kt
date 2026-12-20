@@ -1,6 +1,7 @@
 package com.anki.loomi.chat
 
 import com.anki.loomi.sync.ImageText
+import com.anki.loomi.model.MediaUse
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -41,9 +42,11 @@ internal suspend fun <T> readPrivateAttachment(
 ): T {
     require(attachmentId.matches(id))
     if (!retry) cachedAttachment(cache, id, null)?.let { file ->
-        return RandomAccessFile(file, "r").use { handle ->
-            check(handle.length() in 1L..67_108_864L)
-            read(handle)
+        return MediaUse.pin(file).use {
+            RandomAccessFile(file, "r").use { handle ->
+                check(handle.length() in 1L..67_108_864L)
+                read(handle)
+            }
         }
     }
     cache.mkdirs()

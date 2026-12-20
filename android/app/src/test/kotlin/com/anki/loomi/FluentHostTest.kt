@@ -76,6 +76,8 @@ import com.anki.loomi.model.*
 import com.anki.loomi.webrtc.Call
 import com.anki.loomi.webrtc.Phase
 import com.anki.loomi.plaza.PlazaScreen
+import com.anki.loomi.plaza.PlazaTab
+import java.io.File
 import com.anki.loomi.plaza.State as Plaza
 import com.anki.loomi.plaza.Intent as PlazaIntent
 import com.anki.loomi.plaza.Thread as PostThread
@@ -1875,6 +1877,46 @@ class FluentHostTest {
         node("post.open").performClick()
         node("post.write").performClick()
         node("post.draft").assertIsDisplayed()
+    }
+
+    /** 冷启动只命中一张照片，分页仍按完整授权列表；翻到末页才取末页的内容。 */
+    @Test fun albumPagerLoadsCurrentPageAndClosesOnRemoval(): Unit = checkGallery(album = true)
+
+    /** 同一月份的照片墙使用完整编号，不能按下载完成顺序重新排列。 */
+    @Test fun photoWallPagerLoadsCurrentPageAndClosesOnRemoval(): Unit = checkGallery(album = false)
+
+    private fun checkGallery(album: Boolean) {
+        val photos = List(60) { PlazaAlbumPhoto("row$it", "album", mediaId = "image$it") }
+        val posts = photos.map { PostThread(Post(id = it.id, mediaIdsJson = """["${it.mediaId}"]"""), emptyList()) }
+        var state by mutableStateOf(Plaza(tab = PlazaTab.Albums,
+            albums = if (album) listOf(PlazaAlbum("album")) else emptyList(),
+            albumPhotos = mapOf("album" to photos), selectedAlbumId = if (album) "album" else null,
+            threads = if (album) emptyList() else posts, loaded = true,
+            media = mapOf("image0" to File("/fixture/photo0.bin"))))
+        val requested = mutableSetOf<String>()
+        paired {
+            PlazaScreen(state) { if (it is PlazaIntent.VisibleMedia) requested.addAll(it.ids) }
+        }
+        val description = if (album) "相册照片" else "时光照片"
+        ui.onNodeWithContentDescription(description, useUnmergedTree = true).performScrollTo().performClick()
+        ui.onNodeWithText("1 / 60").assertExists()
+        ui.runOnIdle { assertFalse("image59" in requested) }
+        node("plaza.gallery.pages").performTouchInput { swipeLeft() }
+        ui.onNodeWithText("2 / 60").assertExists()
+        node("plaza.gallery.pages").performScrollToIndex(59)
+        ui.onNodeWithText("60 / 60").assertExists()
+        ui.runOnIdle {
+            assertTrue("image59" in requested)
+            assertFalse("image50" in requested)
+            state = state.copy(media = state.media + ("image59" to File("/fixture/photo59.bin")))
+        }
+        ui.onNodeWithContentDescription("查看大图", useUnmergedTree = true).assertExists()
+        ui.runOnIdle {
+            state = if (album) state.copy(albumPhotos = mapOf("album" to photos.dropLast(1)))
+                else state.copy(threads = posts.dropLast(1))
+        }
+        node("plaza.gallery.pages").assertDoesNotExist()
+        ui.onNodeWithContentDescription("查看大图", useUnmergedTree = true).assertDoesNotExist()
     }
 
     /** 首次进入和长列表滚动时只请求出现在视口里的说说图片。 */

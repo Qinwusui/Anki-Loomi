@@ -1205,7 +1205,7 @@ class ChatViewModel(
             val kind = "voice"
             val cached = withContext(io) {
                 requireNotNull(cachedAttachment(cache, media.id) { tmp ->
-                    file.copyTo(tmp, overwrite = true)
+                    MediaUse.copyToStage(file, tmp)
                     require(currentSession() == session)
                 })
             }

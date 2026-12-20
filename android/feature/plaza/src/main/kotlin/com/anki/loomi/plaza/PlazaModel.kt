@@ -421,6 +421,7 @@ class PlazaViewModel(
             }
             is Intent.DeletePost -> perform {
                 api.deletePost(intent.id)
+                reduce { copy(threads = threads.filterNot { it.post.id == intent.id }) }
                 reload()
             }
             is Intent.React -> perform {
@@ -507,6 +508,12 @@ class PlazaViewModel(
             }
             is Intent.DeleteAlbumPhoto -> perform {
                 api.deleteAlbumPhoto(intent.albumId, intent.photoId)
+                // 删除已生效。旧请求或后续刷新失败都不能继续授权查看。
+                if (state.value.selectedAlbumId == intent.albumId) photosJob?.cancel()
+                reduce {
+                    val remaining = albumPhotos[intent.albumId].orEmpty().filterNot { it.id == intent.photoId }
+                    copy(albumPhotos = albumPhotos + (intent.albumId to remaining))
+                }
                 val photos = api.albumPhotos(intent.albumId)
                 val albums = api.albums()
                 reduce { copy(albumPhotos = albumPhotos + (intent.albumId to photos), albums = albums) }

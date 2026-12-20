@@ -187,6 +187,34 @@ class ClientRecoveryTest {
         }
     }
 
+    /** 删除已确认后，即使后续刷新离线，全屏页也不能从旧列表取得授权。 */
+    @Test fun deletedGallerySourcesStayRemovedWhenRefreshFails(): Unit = runTest(main) {
+        `when`(sync.archive()).thenReturn(mock(ArchiveDao::class.java))
+        val photo = PlazaAlbumPhoto("photo", "album", mediaId = "image")
+        val post = Post(id = "post", mediaIdsJson = """["other"]""")
+        `when`(api.posts()).thenReturn(listOf(post)).thenThrow(IllegalStateException())
+        `when`(api.reactions("post")).thenReturn(emptyList())
+        `when`(api.albums()).thenReturn(listOf(PlazaAlbum("album")))
+        `when`(api.albumPhotos("album")).thenReturn(listOf(photo)).thenThrow(IllegalStateException())
+        `when`(api.guestbook()).thenReturn(emptyList())
+        val vm = PlazaViewModel(api, sync, app, main)
+        try {
+            runCurrent()
+            vm.accept(Plaza.OpenAlbum("album"))
+            runCurrent()
+            assertEquals(listOf(photo), vm.state.value.albumPhotos["album"])
+            assertEquals(post, vm.state.value.threads.single().post)
+            vm.accept(Plaza.DeleteAlbumPhoto("album", "photo"))
+            runCurrent()
+            vm.accept(Plaza.DeletePost("post"))
+            runCurrent()
+            assertTrue(vm.state.value.albumPhotos["album"].orEmpty().isEmpty())
+            assertTrue(vm.state.value.threads.isEmpty())
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
     @Test fun partialPlazaFailurePreservesLastSuccessfulAlbums(): Unit = runTest(main) {
         val archive = mock(ArchiveDao::class.java)
         `when`(sync.archive()).thenReturn(archive)

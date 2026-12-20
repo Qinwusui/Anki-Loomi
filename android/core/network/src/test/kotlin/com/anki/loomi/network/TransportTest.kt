@@ -7,6 +7,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
 import kotlinx.coroutines.launch
@@ -922,6 +923,42 @@ class TransportTest {
                 fail("oversize thumbnail")
             } catch (_: IllegalArgumentException) { }
         }
+    }
+
+    /** 签名已经完成，下载响应返回前撤回。不得重新创建已删除的暂存路径。 */
+    @Test fun recalledStageCannotBeRecreatedByDelayedResponse(): Unit = runTest {
+        val dir = File("../../../temp/s04-${messageKey()}").apply { mkdirs() }
+        val target = File(dir, "photo.bin")
+        var removed = false
+        var wrote = false
+        val engine = MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/media/sign/photo" -> respondOk("""{"url":"/api/v1/media/download/photo?signature=test","expires_at":1}""")
+                "/api/v1/media/download/photo" -> {
+                    assertTrue(MediaUse.revoke(target))
+                    assertTrue(dir.list().orEmpty().isEmpty())
+                    removed = true
+                    respondOk("late")
+                }
+                else -> error("unexpected request")
+            }
+        }
+        try {
+            HttpClient(engine).use { client ->
+                val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+                try {
+                    MediaUse.cached(dir, "photo") { staging ->
+                        api.downloadAttachment("photo", staging, "s") { if (staging.isFile) wrote = true }
+                        wrote = staging.isFile
+                    }
+                    fail("撤回后不能发布")
+                } catch (_: IOException) { /* 已被撤回的路径不存在。 */ }
+                catch (_: IllegalStateException) { /* 已被撤销的借用。 */ }
+            }
+            assertTrue(removed)
+            assertFalse(wrote)
+            assertTrue(dir.list().orEmpty().isEmpty())
+        } finally { dir.deleteRecursively() }
     }
 
     /** 按 Go 解析顺序核对真实 multipart 字节，验证进度、文件名和首次分片序号。 */

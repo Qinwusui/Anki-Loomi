@@ -835,7 +835,7 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     /** 选中后才获取签名和原件。调用者提供独占的临时路径，完整读完后才报告完成。 */
     suspend fun downloadAttachment(
         id: String, file: File, sessionId: String, progress: (Int) -> Unit,
-    ): Unit = streamAttachment(id, sessionId, file::outputStream, progress)
+    ): Unit = streamAttachment(id, sessionId, { MediaUse.openDownload(file) }, progress)
 
     /** 签名及会话校验通过后才打开独占的输出流。复用原件大小限制和取消检查，完成时关闭流。 */
     suspend fun streamAttachment(

@@ -87,6 +87,28 @@ class MediaCacheTest {
         assertFalse(File(temporary.root, "one.bin").exists())
     }
 
+    /** 撤回清理若暂时失败也必须拒绝迟到复制，待下次重试清除目录项。 */
+    @Test fun recalledCopyCannotReopenStageEvenWhenDeletionNeedsRetry(): Unit = runTest {
+        val source = sample("source", 0, 8)
+        val target = File(temporary.root, "photo.bin")
+        MediaUse.stage(target) { staging ->
+            MediaUse.copyToStage(source, staging)
+            assertEquals(8L, staging.length())
+            assertTrue(staging.delete() && staging.mkdir())
+            val blocker = File(staging, "busy").apply { writeText("busy") }
+            assertFalse(MediaUse.revoke(target))
+            assertTrue(blocker.delete() && staging.delete())
+            staging.writeText("unchanged")
+            try {
+                MediaUse.copyToStage(source, staging)
+                fail("撤回后不能重新打开暂存路径")
+            } catch (_: IllegalStateException) { }
+            assertEquals("unchanged", staging.readText())
+            assertTrue(MediaUse.revoke(target))
+            assertFalse(staging.exists())
+        }
+    }
+
     @Test fun withdrawalDuringDownloadDoesNotRecreateTheFile(): Unit = runTest {
         val target = File(temporary.root, "photo.bin")
         try {

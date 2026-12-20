@@ -70,7 +70,7 @@ class MediaCache internal constructor(
         verify(who, sid)
         val dir = File(ownerDirectory(File(context.cacheDir, DOWNLOADS), who.key), folder.path)
         val file = MediaUse.cached(dir, id) { staging ->
-            source.copyTo(staging, overwrite = true)
+            MediaUse.copyToStage(source, staging)
             verify(who, sid)
         }
         verify(who, sid)

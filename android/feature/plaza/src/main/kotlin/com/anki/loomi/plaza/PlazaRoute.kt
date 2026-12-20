@@ -9,7 +9,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.pager.HorizontalPager
@@ -31,7 +32,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.LocalContext
@@ -84,7 +84,13 @@ private val MONTH_FMT = DateTimeFormatter.ofPattern("yyyy-MM")
 private val MONTH_LABEL_FMT = DateTimeFormatter.ofPattern("yyyy年MM月")
 private val POST_TIME_FMT = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
-private data class GalleryViewer(val files: List<File>, val initialIndex: Int)
+private sealed interface GallerySource {
+    data class Album(val id: String) : GallerySource
+    data class Month(val label: String) : GallerySource
+    data class FeedPost(val id: String) : GallerySource
+}
+
+private data class GalleryViewer(val source: GallerySource, val ids: List<String>, val initialIndex: Int)
 
 /** 情侣 QQ 空间：自定义头部封面 + 说说（九宫格/心情/置顶/筛选）+ 双人相册 + 留言板。 */
 @Composable
@@ -115,7 +121,7 @@ fun PlazaScreen(
 
     var selected by rememberSaveable { mutableStateOf("") }
     var editor by rememberSaveable { mutableStateOf<Editor?>(null) }
-    var gallery by remember { mutableStateOf<GalleryViewer?>(null) }
+    var gallery by remember(member.key, s.tab) { mutableStateOf<GalleryViewer?>(null) }
     var draftPreviewFile by remember { mutableStateOf<File?>(null) }
     var deleteTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var bioDraft by rememberSaveable { mutableStateOf("") }
@@ -330,7 +336,6 @@ fun PlazaScreen(
                             val authorAvatar = if (mine) LocalMyAvatarFile.current else LocalPartnerAvatarFile.current
                             val pick = if (wide) Modifier.clickable { selected = post.id } else Modifier
                             val mediaIds = remember(post.mediaIdsJson) { decodeMediaIds(post.mediaIdsJson) }
-                            val postFiles = mediaIds.mapNotNull { s.media[it] }
                             val rootEmojis = reactions[post.id]?.get("").orEmpty()
                             var menuOpen by remember { mutableStateOf(false) }
                             val highlightAlpha by animateFloatAsState(
@@ -407,9 +412,7 @@ fun PlazaScreen(
                                 if (post.contentMd.isNotBlank()) LoomiMarkdown(post.contentMd, "body." + post.id)
                                 if (mediaIds.isNotEmpty()) {
                                     QzonePhotoGrid(mediaIds, s.media) { idx ->
-                                        if (postFiles.isNotEmpty()) {
-                                            gallery = GalleryViewer(postFiles, idx.coerceIn(0, postFiles.lastIndex))
-                                        }
+                                        gallery = GalleryViewer(GallerySource.FeedPost(post.id), mediaIds, idx)
                                     }
                                 }
                                 // QQ空间式点赞头像条
@@ -479,7 +482,6 @@ fun PlazaScreen(
                             }
                         } else {
                             item(key = "album.photos.grid") {
-                                val files = photos.mapNotNull { s.media[it.mediaId] }
                                 GlassCard("", "album.photos.card") {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         photos.chunked(3).forEachIndexed { rowIdx, row ->
@@ -492,8 +494,8 @@ fun PlazaScreen(
                                                         if (file != null) {
                                                             LoomiImage(file, "相册照片",
                                                                 Modifier.fillMaxSize().clickable {
-                                                                    val gIdx = files.indexOf(file).coerceAtLeast(0)
-                                                                    if (files.isNotEmpty()) gallery = GalleryViewer(files, gIdx)
+                                                                    gallery = GalleryViewer(GallerySource.Album(activeAlbum.id),
+                                                                        photos.map { it.mediaId }, idx)
                                                                 }, ContentScale.Crop)
                                                         }
                                                         if (member.writable) {
@@ -565,16 +567,15 @@ fun PlazaScreen(
                                     Muted("发带图说说后，这里会自动按月份汇总照片墙")
                                 } else {
                                     wallByMonth.forEach { (month, ids) ->
-                                        val files = ids.mapNotNull { s.media[it] }
                                         Text(month, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = p.primary)
-                                        ids.chunked(3).forEach { row ->
+                                        ids.chunked(3).forEachIndexed { rowIndex, row ->
                                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                row.forEach { id ->
+                                                row.forEachIndexed { column, id ->
                                                     Box(Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(10.dp))
                                                         .background(p.cardSurface).loadVisible(id, send)) {
                                                         s.media[id]?.let { file ->
                                                             LoomiImage(file, "时光照片", Modifier.fillMaxSize().clickable {
-                                                                gallery = GalleryViewer(files, files.indexOf(file).coerceAtLeast(0))
+                                                                gallery = GalleryViewer(GallerySource.Month(month), ids, rowIndex * 3 + column)
                                                             }, ContentScale.Crop)
                                                         }
                                                     }
@@ -656,7 +657,20 @@ fun PlazaScreen(
     }
 
     gallery?.let { viewer ->
-        SwipeGalleryDialog(viewer.files, viewer.initialIndex) { gallery = null }
+        // 授权来自当前相册或说说。来源变化时立即收起，不能继续显示旧文件。
+        val authorized = when (val source = viewer.source) {
+            is GallerySource.Album -> s.albumPhotos[source.id]
+                ?.takeIf { s.selectedAlbumId == source.id && s.albums.any { it.id == source.id } }
+                ?.map { it.mediaId }
+            is GallerySource.Month -> wallByMonth[source.label]
+            is GallerySource.FeedPost -> s.threads.firstOrNull { it.post.id == source.id }
+                ?.let { decodeMediaIds(it.post.mediaIdsJson) }
+        }
+        if (authorized == viewer.ids) {
+            SwipeGalleryDialog(viewer, s.media, send) { gallery = null }
+        } else {
+            LaunchedEffect(viewer) { gallery = null }
+        }
     }
     draftPreviewFile?.let { file ->
         FullscreenImageDialog(file) { draftPreviewFile = null }
@@ -1002,22 +1016,35 @@ private fun QzonePhotoGrid(mediaIds: List<String>, media: Map<String, File>, onT
 }
 
 @Composable
-private fun SwipeGalleryDialog(files: List<File>, initialIndex: Int, onDismiss: () -> Unit) {
-    val pagerState = rememberPagerState(initialPage = initialIndex) { files.size }
+private fun SwipeGalleryDialog(
+    viewer: GalleryViewer, media: Map<String, File>, send: (Intent) -> Unit, onDismiss: () -> Unit,
+) {
+    val pagerState = rememberPagerState(initialPage = viewer.initialIndex) { viewer.ids.size }
+    val currentId = viewer.ids[pagerState.currentPage]
+    LaunchedEffect(viewer, currentId) { send(Intent.VisibleMedia(listOf(currentId))) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black.copy(.94f))) {
-            HorizontalPager(pagerState, Modifier.fillMaxSize()) { page ->
+            HorizontalPager(pagerState, Modifier.fillMaxSize().testTag("plaza.gallery.pages")) { page ->
+                val id = viewer.ids[page]
+                val file = media[id]
+                if (file == null) {
+                    Box(Modifier.fillMaxSize(), Alignment.Center) {
+                        TextButton({ send(Intent.VisibleMedia(listOf(id))) }) {
+                            Text("照片加载中，点击重试", color = Color.White)
+                        }
+                    }
+                    return@HorizontalPager
+                }
                 var scale by remember { mutableStateOf(1f) }
                 var offset by remember { mutableStateOf(Offset.Zero) }
+                val transform = rememberTransformableState { _, zoom, pan, _ ->
+                    scale = (scale * zoom).coerceIn(1f, 4f)
+                    offset = if (scale > 1f) offset + pan else Offset.Zero
+                }
                 LoomiImage(
-                    files[page], "查看大图",
+                    file, "查看大图",
                     Modifier.fillMaxSize()
-                        .pointerInput(page) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                scale = (scale * zoom).coerceIn(1f, 4f)
-                                offset = if (scale > 1f) offset + pan else Offset.Zero
-                            }
-                        }
+                        .transformable(transform, canPan = { scale > 1f })
                         .clickable { if (scale <= 1.05f) onDismiss() else { scale = 1f; offset = Offset.Zero } }
                         .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
                     ContentScale.Fit,
@@ -1028,7 +1055,7 @@ private fun SwipeGalleryDialog(files: List<File>, initialIndex: Int, onDismiss: 
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("${pagerState.currentPage + 1} / ${files.size}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text("${pagerState.currentPage + 1} / ${viewer.ids.size}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 IconButton(onDismiss) { Text("✕", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
             }
         }

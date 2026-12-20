@@ -275,7 +275,7 @@ internal class AndroidTransferStore(
                 // 部分设备的应用目录禁止硬链接。
             }
             MediaUse.stage(target) { temp ->
-                source.copyTo(temp, overwrite = true)
+                MediaUse.copyToStage(source, temp)
                 publish { Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE) }
             }
         }

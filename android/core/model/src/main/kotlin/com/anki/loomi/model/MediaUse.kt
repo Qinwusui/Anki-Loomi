@@ -2,9 +2,11 @@ package com.anki.loomi.model
 
 import java.io.Closeable
 import java.io.File
+import java.io.OutputStream
 import java.util.UUID
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -14,6 +16,7 @@ import kotlinx.coroutines.ensureActive
  */
 object MediaUse {
     private val active = mutableMapOf<File, MutableSet<Lease>>()
+    private val staged = mutableMapOf<File, Lease>()
     private val valid = Regex("[A-Za-z0-9_-]{1,128}")
 
     private class Lease(val file: File) : Closeable {
@@ -55,18 +58,42 @@ object MediaUse {
 
     /** 删除与登记互斥，已在使用时返回 false。 */
     fun whenIdle(file: File, action: () -> Boolean): Boolean = synchronized(active) {
-        file !in active && action()
+        file !in active && file !in staged && action()
     }
 
     /** 同一原件并发下载拥有独立暂存文件。先登记再创建，防止与启动回收交错。 */
-    suspend fun <T> stage(target: File, block: suspend (File) -> T): T {
+    suspend fun <T> stage(target: File, block: suspend (File) -> T): T =
+        borrow(target).use { stage(it, block) }
+
+    private suspend fun <T> stage(lease: Lease, block: suspend (File) -> T): T {
+        val target = lease.file
         val id = target.nameWithoutExtension
         require(valid.matches(id) && direct(target))
         val staging = File(target.parentFile, "$id.download-${UUID.randomUUID()}.part")
-        return pin(staging).use {
-            check(staging.createNewFile())
-            try { block(staging) } finally { staging.delete() }
+        synchronized(active) {
+            check(!lease.revoked && staging.createNewFile())
+            staged[staging] = lease
         }
+        try {
+            return block(staging)
+        } finally {
+            synchronized(active) { staged.remove(staging) }
+            staging.delete()
+        }
+    }
+
+    /** 响应到达时再次核对借用，只打开现存暂存文件。网络和实际写入都在锁外进行。 */
+    fun openDownload(file: File): OutputStream {
+        if (!partial.matches(file.name)) return file.outputStream()
+        return synchronized(active) {
+            check(staged[file]?.revoked == false)
+            Files.newOutputStream(file.toPath(), StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)
+        }
+    }
+
+    /** 复制已确认的本机文件时也不能删除再重建暂存路径。 */
+    fun copyToStage(source: File, staging: File): Unit {
+        source.inputStream().use { input -> openDownload(staging).use { input.copyTo(it) } }
     }
 
     private val partial = Regex("""([A-Za-z0-9_-]{1,128})[.]download-[a-f0-9-]+[.]part""")
@@ -75,7 +102,7 @@ object MediaUse {
     /** 启动时回收进程被杀留下的完整或半写入副本。旧匿名暂存无法关联消息，全部清除。 */
     fun discardInterrupted(file: File): Boolean {
         if (!partial.matches(file.name) && !legacy.matches(file.name)) return true
-        return synchronized(active) { file in active || !file.exists() || file.delete() }
+        return synchronized(active) { file in active || file in staged || !file.exists() || file.delete() }
     }
 
     /** 先使进行中的发布失效，随后按精确 ID 清除多个在途副本和强杀残余。失败保留撤回重试。 */
@@ -115,7 +142,7 @@ object MediaUse {
             }
             if (fetch == null) return@use null
             dir.mkdirs()
-            stage(file) { staging ->
+            stage(lease) { staging ->
                 fetch(staging)
                 currentCoroutineContext().ensureActive()
                 synchronized(active) {

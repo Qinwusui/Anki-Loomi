@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.platform.LocalDensity
@@ -28,6 +29,8 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import com.anki.loomi.anniversary.AnniversaryScreen
 import com.anki.loomi.anniversary.LifeHomeScreen
 import com.anki.loomi.anniversary.LifeHomeState
+import com.anki.loomi.anniversary.QuizIntent
+import com.anki.loomi.anniversary.QuizState
 import com.anki.loomi.anniversary.CalendarState
 import com.anki.loomi.anniversary.CalendarIntent
 import com.anki.loomi.network.DriveService
@@ -683,6 +686,85 @@ class FluentHostTest {
         ui.runOnIdle { state = state.copy(book = old) }
         node("cottage.reviewed").performScrollTo().performClick()
         ui.runOnIdle { assertEquals(LifeAction.CheckIn(HabitIntent.CottageReviewed("", "mine", 3)), seen) }
+    }
+
+    /** 待处理不含题目；收起、跳过和切换配对后不复用答案。 */
+    @Test fun quizPendingAndReveal(): Unit {
+        var who by mutableStateOf(Membership("mine", Couple("ab", status = "active", partnerId = "other")))
+        val row = QuizRound("r", QuizKind.Dare, "做个鬼脸", true, false, QuizPhase.Open)
+        val book = QuizBook("ab", "mine", 1, listOf(row))
+        var live by mutableStateOf(book)
+        val actions = mutableListOf<LifeAction>()
+        paired {
+            CompositionLocalProvider(LocalMember provides who) {
+                LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), quiz = QuizState(live)),
+                    { actions.add(it) }, {}, {}, {})
+            }
+        }
+        node("life.pending").performScrollTo().performClick()
+        ui.onNodeWithText("做个鬼脸", substring = true).assertDoesNotExist()
+        node("quiz.pending").performScrollTo().performClick()
+        node("quiz.answer").performTextInput("大笑")
+        node("quiz.submit").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(LifeAction.Quiz(QuizIntent.Send(book, QuizRequest("ab", QuizAction.Answer, id = "r", answer = "大笑"))), actions.last())
+            live = book.copy(revision = 2, rounds = listOf(row.copy(submitted = true)))
+        }
+        node("quiz.answer").assertDoesNotExist()
+        node("quiz.skip").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals(LifeAction.Quiz(QuizIntent.Send(live, QuizRequest("ab", QuizAction.Skip, id = "r"))), actions.last())
+            live = book.copy(revision = 3, rounds = listOf(row.copy(phase = QuizPhase.Skipped)))
+        }
+        node("quiz.result").assertDoesNotExist()
+        node("quiz.invite").performScrollTo().performClick()
+        ui.runOnIdle {
+            val invite = (actions.last() as LifeAction.Quiz).intent as QuizIntent.Send
+            assertEquals(QuizAction.Invite, invite.request.action)
+            assertEquals(3L, invite.request.revision)
+            live = book.copy(revision = 6, rounds = listOf(row.copy(id = "new", submitted = true, phase = QuizPhase.Revealed,
+                answers = QuizAnswers("丙", "丁"))))
+        }
+        node("quiz.result").assertTextContains("丙", substring = true).assertTextContains("丁", substring = true)
+        ui.runOnIdle { who = who.copy(uid = "changed") }
+        node("quiz.result").assertDoesNotExist()
+    }
+
+    /** 旧服仅同机轮流。交接、第二人输入和整题跳过均不留上个人的答案。 */
+    @Test fun quizHandoffAndSkip(): Unit {
+        val actions = mutableListOf<LifeAction>()
+        paired {
+            CompositionLocalProvider(LocalMember provides Membership("mine", Couple("ab", status = "active", partnerId = "other"))) {
+                LifeHomeScreen(LifeHomeState(preferences = LifePreferences()), { actions.add(it) }, {}, {}, {})
+            }
+        }
+        node("life.all").performScrollTo().performClick()
+        node("life.open.Quiz").performScrollTo().performClick()
+        node("quiz.invite").assertDoesNotExist()
+        node("quiz.custom").performScrollTo().performClick()
+        node("quiz.prompt").performScrollTo().performTextReplacement("自建题")
+        node("quiz.local").performScrollTo().performClick()
+        ui.onNodeWithText("自建题").assertExists()
+        node("quiz.answer").performScrollTo().performTextReplacement("甲答案")
+        node("quiz.answer").assertTextContains("甲答案")
+        node("quiz.submit").performScrollTo().performClick()
+        node("quiz.answer").assertDoesNotExist()
+        ui.onNodeWithText("甲答案", substring = true).assertDoesNotExist()
+        node("quiz.handoff").performScrollTo().performClick()
+        assertEquals("", node("quiz.answer").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        node("quiz.answer").performTextInput("乙答案")
+        node("quiz.skip").performScrollTo().performClick()
+        node("quiz.answer").assertDoesNotExist()
+        node("quiz.result").assertDoesNotExist()
+        node("quiz.skipped").assertExists()
+        node("quiz.local").performScrollTo().performClick()
+        node("quiz.answer").performTextInput("第一位")
+        node("quiz.submit").performScrollTo().performClick()
+        node("quiz.handoff").performScrollTo().performClick()
+        node("quiz.answer").performTextInput("第二位")
+        node("quiz.submit").performScrollTo().performClick()
+        node("quiz.result").assertTextContains("第一位", substring = true).assertTextContains("第二位", substring = true)
+        ui.runOnIdle { assertTrue(actions.isEmpty()) }
     }
 
     /** 从生活页进入小屋，旧服只试养，最新报价绑定确认，失效后不能扣款。 */

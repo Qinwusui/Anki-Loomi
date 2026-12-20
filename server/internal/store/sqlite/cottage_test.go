@@ -34,7 +34,7 @@ func TestCottageMigrationRace(t *testing.T) {
 	defer func() { must(t, restored.Close()) }()
 	var v int
 	must(t, restored.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v))
-	if v != 36 {
+	if v != 37 {
 		t.Fatal("legacy writers could discard purchases")
 	}
 	date := time.Date(2026, 12, 18, 16, 0, 0, 0, time.UTC)

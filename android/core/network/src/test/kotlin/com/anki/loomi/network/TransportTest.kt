@@ -13,6 +13,30 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 私密答题只发独立接口。换号、旧会话和服务端意外回传未揭晓答案均拒绝。 */
+    @Test fun quizSessionAndProjection(): Unit = runTest {
+        val member = Membership("u", Couple("pair", status = "active", partnerId = "v"))
+        val q = QuizRequest("pair", QuizAction.Answer, id = "r", answer = "甲")
+        var extra = ""
+        var calls = 0
+        val engine = MockEngine { request ->
+            calls++
+            assertEquals("/api/v1/quiz", request.url.encodedPath)
+            val body = codec.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+            assertEquals(setOf("couple", "action", "id", "answer"), body.keys)
+            respondOk("""{"couple":"pair","viewer":"u","revision":2,"rounds":[{"id":"r","kind":"Truth","question":"问","submitted":true,"invited":true,"phase":"Open"$extra}]}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try { api.quiz("s", member.copy(uid = "other"), q); fail() } catch (_: IllegalArgumentException) { }
+            try { api.quiz("old", member, q); fail() } catch (e: RequestFailure) { assertEquals(401, e.status) }
+            assertTrue(api.quiz("s", member, q).rounds.single().submitted)
+            extra = ""","answers":{"mine":"甲","partner":"乙"}"""
+            try { api.quiz("s", member, q); fail() } catch (_: IllegalArgumentException) { }
+            assertEquals(2, calls)
+        }
+    }
+
     /** A proposal contains only explicitly previewed fields and a fresh operation ID. */
     @Test fun memoriesRequireViewerPairAndReceipt(): Unit = runTest {
         val member = Membership("u", Couple("pair", status = "active"))

@@ -46,7 +46,7 @@ fun LifeHomeRoute(anniversary: () -> Unit, chat: () -> Unit, finance: () -> Unit
     }
 }
 
-private enum class Panel { Cottage, Coupons, Collection, Travel, Habits, Chores, Shopping, Tasks, Exchange, Calendar, All, Pending, Device }
+private enum class Panel { Quiz, Cottage, Coupons, Collection, Travel, Habits, Chores, Shopping, Tasks, Exchange, Calendar, All, Pending, Device }
 
 /** 首页保留常驻纪念和待处理，手机单栏、平板双栏复用同一内容。 */
 @Composable
@@ -68,6 +68,7 @@ fun LifeHomeScreen(
     val quick = remember(prefs, decision != null) { prefs?.quick(decision != null).orEmpty() }
     val calendar = state.calendar
     val chores = state.chores
+    val quiz = state.quiz.takeIf { member.writable && it.book?.validFor(member) != false } ?: QuizState()
     val habits = state.habits
     val couponDrafts = remember(member.key) { CouponDrafts() }
     val coupons = habits.book?.takeIf { it.couple == member.pair.id && member.writable }?.coupons
@@ -97,7 +98,7 @@ fun LifeHomeScreen(
     val tripDay = remember(travel.rows, state.nowSeconds) {
         travel.rows.firstOrNull { it.end > state.nowSeconds }
     }
-    val pending = (if (favorites.problem.isNotEmpty()) 1 else 0) + (if (travelPending) 1 else 0) + couponPending + habitInbox.size + (if (habits.issue.isNotEmpty()) 1 else 0) +
+    val pending = (if (quiz.pending) 1 else 0) + (if (favorites.problem.isNotEmpty()) 1 else 0) + (if (travelPending) 1 else 0) + couponPending + habitInbox.size + (if (habits.issue.isNotEmpty()) 1 else 0) +
         choreInbox.size + (if (chores.problem.isNotEmpty()) 1 else 0) + tasks.inbox(uid).size + (if (tasks.problem.isNotEmpty()) 1 else 0) + devicePending + calendar.inbox.size + (if (calendar.failed) 1 else 0) + state.failedMessages + (if (next != null) 1 else 0) +
         (if (state.datesFailed || state.localFailed) 1 else 0)
     var panel by rememberSaveable(member.key) { mutableStateOf<Panel?>(null) }
@@ -126,6 +127,7 @@ fun LifeHomeScreen(
             LifeShortcut.Todo -> panel = Panel.Tasks
             LifeShortcut.Shopping -> panel = Panel.Shopping
             LifeShortcut.Chores -> panel = Panel.Chores
+            LifeShortcut.Quiz -> panel = Panel.Quiz
             LifeShortcut.Cottage -> panel = Panel.Cottage
             LifeShortcut.Coupon -> panel = Panel.Coupons
             LifeShortcut.Habit -> panel = Panel.Habits
@@ -214,6 +216,9 @@ fun LifeHomeScreen(
                 send(LifeAction.Travel(it))
             }
         }
+        Panel.Quiz -> key(member.key, member.writable) {
+            QuizDialog(quiz, ::close) { send(LifeAction.Quiz(it)) }
+        }
         Panel.Cottage -> FluentSheet("小屋", ::close, Modifier.imePadding().testTag("life.cottage")) {
             CottagePanel(habits, coupons?.viewer, habitDrafts) { send(LifeAction.CheckIn(it)) }
         }
@@ -246,6 +251,11 @@ fun LifeHomeScreen(
                 { send(LifeAction.Calendar(it)) }) { panel = Panel.Calendar }
         }
         Panel.Pending -> FluentSheet("待处理", ::close, Modifier.testTag("life.inbox")) {
+            if (quiz.pending) {
+                LifeButton(if (quiz.review) "双人答题 · 待核对" else "双人答题 · 轮到你了", "quiz.pending") {
+                    open(LifeShortcut.Quiz)
+                }
+            }
             if (favorites.problem.isNotEmpty()) {
                 LifeButton("收藏 · ${favorites.problem}", "life.favorite.issue") { open(LifeShortcut.Collection) }
             }

@@ -98,6 +98,7 @@ type Group struct {
 	Calendar    Calendar
 	Todos       Todos
 	Habits      Habits
+	Quizzes     Quizzes
 	Chores      Chores
 	Attachments Attachments
 	Pair        Pair

@@ -23,13 +23,14 @@ import java.time.Instant
 enum class LifeShortcut(val label: String, val available: Boolean = true) {
     Calendar("日历"), Chat("聊天"), Decision("一起决定"), Finance("账本"),
     Todo("待办"), Shopping("购物"), Chores("家务"),
-    Habit("打卡"), Travel("旅行"), Collection("收藏"), Coupon("兑换券"), Cottage("小屋")
+    Habit("打卡"), Travel("旅行"), Collection("收藏"), Coupon("兑换券"), Cottage("小屋"), Quiz("双人答题")
 }
 
 /** 生活首页的宿主事件、刷新及偏好操作。 */
 sealed interface LifeAction {
     data class Favorites(val intent: FavoriteIntent) : LifeAction
     data class Travel(val intent: TravelIntent) : LifeAction
+    data class Quiz(val intent: QuizIntent) : LifeAction
     data class CheckIn(val intent: HabitIntent) : LifeAction
     data class Housework(val intent: ChoreIntent) : LifeAction
     data class Tasks(val intent: TodoIntent) : LifeAction
@@ -64,7 +65,7 @@ data class LifePreferences(
         LifeAction.Skip -> copy(seen = true)
         is LifeAction.Pin -> move(action.item, 0)
         is LifeAction.Move -> move(action.item, sorted.indexOf(action.item) + action.delta)
-        LifeAction.Refresh, LifeAction.Start, LifeAction.Stop, is LifeAction.Command, is LifeAction.Favorites, is LifeAction.Tasks, is LifeAction.Travel, is LifeAction.CheckIn, is LifeAction.Housework, is LifeAction.Calendar -> this
+        LifeAction.Refresh, LifeAction.Start, LifeAction.Stop, is LifeAction.Command, is LifeAction.Favorites, is LifeAction.Tasks, is LifeAction.Travel, is LifeAction.Quiz, is LifeAction.CheckIn, is LifeAction.Housework, is LifeAction.Calendar -> this
     }
 
     private fun move(item: LifeShortcut, position: Int): LifePreferences {
@@ -105,6 +106,7 @@ data class LifeHomeState(
     val localFailed: Boolean = false,
     val saving: Boolean = false,
     val travel: TravelState = TravelState(),
+    val quiz: QuizState = QuizState(),
     val habits: HabitState = HabitState(),
     val chores: ChoreState = ChoreState(),
     val todos: TodoState = TodoState(),
@@ -131,6 +133,9 @@ internal class LifeHomeModel(
     private val travel = TravelController(api, sync, io, { state.value.travel },
         { change -> reduce { copy(travel = travel.change()) } }, ::emit, ::perform)
 
+    private val quizzes = QuizController(api, sync, { state.value.quiz },
+        { next -> reduce { copy(quiz = next) } }, ::perform)
+
     private val habits = HabitController(api, sync, { state.value.habits },
         { change -> reduce { copy(habits = habits.change()) } }, ::emit, ::perform)
 
@@ -150,6 +155,7 @@ internal class LifeHomeModel(
                 else calendar.dispatch(CalendarIntent.Start(intent.session, female = false))
             is LifeAction.Favorites -> favorites.dispatch(intent.intent)
             is LifeAction.Travel -> travel.dispatch(intent.intent)
+            is LifeAction.Quiz -> quizzes.dispatch(intent.intent)
             is LifeAction.CheckIn -> habits.dispatch(intent.intent)
             is LifeAction.Housework -> chores.dispatch(intent.intent)
             is LifeAction.Tasks -> todos.dispatch(intent.intent)
@@ -160,6 +166,7 @@ internal class LifeHomeModel(
                     travel.start(intent.intent.session)
                     favorites.start(intent.intent.session)
                     habits.start(intent.intent.session)
+                    quizzes.start(intent.intent.session)
                     chores.start(intent.intent.session)
                 }
             }
@@ -169,6 +176,7 @@ internal class LifeHomeModel(
                 travel.stop()
                 favorites.stop()
                 habits.stop()
+                quizzes.stop()
                 chores.stop()
                 active?.cancel()
                 refresh?.cancel()
@@ -176,7 +184,10 @@ internal class LifeHomeModel(
             LifeAction.Start, LifeAction.Refresh -> {
                 if (sync.member.value.key != owner) return
                 if (active?.isActive != true) observe()
-                if (intent == LifeAction.Refresh) calendar.dispatch(CalendarIntent.Refresh)
+                if (intent == LifeAction.Refresh) {
+                    calendar.dispatch(CalendarIntent.Refresh)
+                    quizzes.dispatch(QuizIntent.Refresh)
+                }
                 load()
             }
             LifeAction.Skip, is LifeAction.Pin, is LifeAction.Move -> save(intent)

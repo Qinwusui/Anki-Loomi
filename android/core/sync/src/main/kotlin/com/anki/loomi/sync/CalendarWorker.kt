@@ -65,7 +65,7 @@ internal fun notifyCalendar(context: Context, count: Int, todos: Boolean = false
         (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED)) return false
     manager.createNotificationChannel(NotificationChannel(channel, "生活日程", NotificationManager.IMPORTANCE_DEFAULT))
-    manager.notify(if (todos) 9105 else 9104, Notification.Builder(context, channel)
+    PrivateNotices.post(context, if (todos) 9105 else 9104, Notification.Builder(context, channel)
         .setSmallIcon(android.R.drawable.ic_menu_today).setContentTitle(if (todos) "恋屿 · 待办提醒" else "恋屿 · 日程提醒")
         .setContentText(if (todos) "有 $count 项待办即将截止，请到生活待办查看" else "有 $count 项日程提醒，请到生活日历查看")
         .setVisibility(Notification.VISIBILITY_SECRET).setAutoCancel(true)

@@ -30,6 +30,14 @@ class IslandWidget(private val wide: Boolean) : GlanceAppWidget(), KoinComponent
             // 冷启动与退出期间只展示占位。旧偏好不参与身份、日期、备注或电量恢复。
             val current by sync.member.collectAsState()
             val city by sync.widgetCity.collectAsState()
+            val lock by DeviceLock.state.collectAsState()
+            if (!lock.widgets) {
+                Box(GlanceModifier.fillMaxSize().background(Color(0xFFFFF0F6))
+                    .clickable(actionStartActivity<MainActivity>()), contentAlignment = Alignment.Center) {
+                    Text("解锁恋屿")
+                }
+                return@provideContent
+            }
             val member = current.takeIf { it.writable }
             val pair = member?.pair
             val owner = member?.key.orEmpty()

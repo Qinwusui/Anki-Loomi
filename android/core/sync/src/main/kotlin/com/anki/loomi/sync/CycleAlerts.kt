@@ -86,7 +86,7 @@ class CycleAlerts(private val context: Context, private val store: SecureStore) 
             .setVisibility(Notification.VISIBILITY_SECRET)
             .setTimeoutAfter(TimeUnit.HOURS.toMillis(12))
             .setAutoCancel(true).build()
-        manager.notify(notificationId, notification)
+        PrivateNotices.post(context, notificationId, notification)
         store.saveReminder(option.copy(lastDay = today.toEpochDay()), sessionId)
     }
 }

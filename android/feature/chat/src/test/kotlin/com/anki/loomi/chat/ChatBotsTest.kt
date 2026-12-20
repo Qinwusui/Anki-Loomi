@@ -389,4 +389,14 @@ class ChatBotsTest {
         assertEquals(ledger, f.state.bot.draft)
         assertEquals(2, f.sent.size)
     }
+
+    @Test fun ledgerQueryViaAnotherAssistantStillProtectsLegacyAnswer(): Unit = runTest {
+        val f = Fixture(this)
+        f.text = "/问 查账 今天"
+        f.result = BotResult(BotStatus.Answered, answer = "私人流水")
+        assertTrue(f.bots.intercept(f.text))
+        testScheduler.advanceUntilIdle()
+        assertNotNull(f.sent.single().filter)
+        assertTrue(f.state.bot.ledgerAnswer)
+    }
 }

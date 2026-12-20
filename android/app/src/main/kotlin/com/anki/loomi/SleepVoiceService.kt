@@ -1,6 +1,7 @@
 package com.anki.loomi
 
 import android.Manifest
+import com.anki.loomi.sync.PrivateNotices
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -106,20 +107,28 @@ class SleepVoiceService : Service() {
                 PendingIntent.FLAG_IMMUTABLE)
             val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE)
-            val builder = Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_island)
-                .setContentTitle("睡眠陪伴").setContentText("锁屏与后台语音中 · 不录音")
-                .setContentIntent(open).setOngoing(true).setVisibility(Notification.VISIBILITY_PRIVATE)
-            if (Build.VERSION.SDK_INT >= 31) {
-                val person = Person.Builder().setName("睡眠陪伴").build()
-                builder.setStyle(Notification.CallStyle.forOngoingCall(person, hang))
-                    .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-            } else {
-                builder.addAction(Notification.Action.Builder(null, "挂断", hang).build())
+            // 两个版本各自拥有系统挂断入口，锁定时不能把通话通知降级为普通提醒。
+            fun notice(details: Boolean): Notification.Builder {
+                val name = if (details) "睡眠陪伴" else "恋屿"
+                val builder = Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_island)
+                    .setContentTitle(name).setOnlyAlertOnce(true)
+                    .setContentIntent(open).setOngoing(true).setVisibility(Notification.VISIBILITY_PRIVATE)
+                if (details) builder.setContentText("锁屏与后台语音中 · 不录音")
+                if (Build.VERSION.SDK_INT >= 31) {
+                    val person = Person.Builder().setName(name).build()
+                    builder.setStyle(Notification.CallStyle.forOngoingCall(person, hang))
+                        .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+                } else {
+                    builder.addAction(Notification.Action.Builder(null, "挂断", hang).build())
+                }
+                return builder
             }
+            val safe = notice(false).build()
+            val current = if (PrivateNotices.visible) notice(true).setPublicVersion(safe).build() else safe
             if (Build.VERSION.SDK_INT >= 30) {
-                startForeground(NOTICE, builder.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                startForeground(NOTICE, current, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
             } else {
-                startForeground(NOTICE, builder.build())
+                startForeground(NOTICE, current)
             }
             serving = id
             SleepVoiceHost.ready(id)

@@ -104,7 +104,10 @@ private fun Links(row: TravelStop, state: TravelState, budgets: TravelBudgets?,
     Heading("${row.title} · 本机关联")
     Muted("选择来源预览后再关联。仅在本机保存引用，不改原记录。个人与共同预算仅本人本机可见。")
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val ledgerHidden = needsUnlock(LockArea.Ledger)
+        val albumHidden = needsUnlock(LockArea.Album)
         TravelSource.entries.forEach { source ->
+            if (if (source == TravelSource.Album) albumHidden else ledgerHidden) return@forEach
             LifeButton("${source.label} · ${row.links.count { it.source == source }}", "travel.browse.$source",
                 enabled = !state.busy && (source != TravelSource.Budget || budgets != null)) {
                 send(TravelIntent.Browse(row, source, budgets))
@@ -190,7 +193,7 @@ internal fun TravelPanel(state: TravelState, budgets: TravelBudgets?, openBill: 
     when (val show = page) {
         TravelPage.List -> Stops(state, sources) { page = it }
         is TravelPage.Edit -> TravelEditor(show, !state.busy, { page = it }, send = send)
-        is TravelPage.Links -> state.rows.find { it.id == show.id }?.let { Links(it, state, budgets, openBill, send) }
+        is TravelPage.Links -> state.rows.find { it.id == show.id }?.let { Links(it, state.visibleFor(LocalLock.current), budgets, openBill, send) }
         is TravelPage.Ride -> Journey(show, state, send)
         is TravelPage.Remove -> {
             Text("删除「${show.row.title}」及本机关联？原预算、流水、相册均会保留。")

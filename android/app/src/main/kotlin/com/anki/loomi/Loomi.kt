@@ -15,6 +15,7 @@ import com.anki.loomi.network.Api
 import com.anki.loomi.movie.clearOldMovies
 import com.anki.loomi.network.sameSocketOwner
 import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.PrivateNotices
 import com.anki.loomi.sync.Reporter
 import com.anki.loomi.sync.CycleAlerts
 import com.anki.loomi.sync.MediaTransfers
@@ -50,6 +51,7 @@ class LoomiDelegate(
         super.onCreate()
         val tinker = installPatches()
         if (!tinker.isMainProcess) return
+        DeviceLock.install(application, scope)
         val patches = PatchBridge(application, tinker, scope)
         SingletonImageLoader.setSafe { createLoomiImageLoader(it) }
         val providers = ServiceLoader.load(KoinModuleProvider::class.java, application.classLoader)
@@ -74,6 +76,15 @@ class LoomiDelegate(
                     }, transport::lifeAI)
                 }
             })
+        }
+        scope.launch {
+            combine(api.sessions, sync.member) { session, member ->
+                when {
+                    session == null -> "" to ""
+                    member.uid == session.user.id -> session.sessionId to "${member.key}/${member.pair.status}"
+                    else -> session.sessionId to ""
+                }
+            }.distinctUntilChanged().collect { (sid, key) -> DeviceLock.bind(sid, key) }
         }
         // 先订阅提醒，再启动同步，避免漏掉刚连上时补回的新消息。
         scope.launch {
@@ -129,8 +140,8 @@ class LoomiDelegate(
                 .collect { if (!it) application.stopService(Intent(application, KeepAliveService::class.java)) }
         }
         scope.launch(Dispatchers.IO) {
-            combine(sync.member, sync.widgetCity) { member, city ->
-                member to city
+            combine(sync.member, sync.widgetCity, DeviceLock.state) { member, city, lock ->
+                Triple(member, city, lock.widgets)
             }.distinctUntilChanged().collectLatest {
                 safely { IslandWidget(false).updateAll(application); IslandWidget(true).updateAll(application) }
             }
@@ -146,8 +157,11 @@ class KeepAliveService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("sync", "消息同步", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val notice = Notification.Builder(this, "sync").setSmallIcon(R.drawable.ic_island)
-            .setContentTitle("恋屿正在同步消息").setContentIntent(open).setOngoing(true).build()
+        val safe = Notification.Builder(this, "sync").setSmallIcon(R.drawable.ic_island)
+            .setContentTitle("恋屿").setContentIntent(open).setOngoing(true).build()
+        val notice = if (PrivateNotices.visible) Notification.Builder(this, "sync").setSmallIcon(R.drawable.ic_island)
+            .setContentTitle("恋屿正在同步消息").setContentIntent(open).setOngoing(true)
+            .setPublicVersion(safe).build() else safe
         if (Build.VERSION.SDK_INT >= 34)
             startForeground(7, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
         else startForeground(7, notice)

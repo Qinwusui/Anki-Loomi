@@ -1317,7 +1317,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                 .setContentTitle("$name 电量偏低")
                 .setContentText("当前仅剩 ${p.batteryPct}%，记得提醒 TA 充电哦")
                 .setVisibility(Notification.VISIBILITY_PRIVATE).build()
-            manager.notify(9101, n)
+            PrivateNotices.post(context, 9101, n)
         }
         if (p.geofenceLabel.isBlank() || ts - p.sampledAt >= 120) {
             lastFenceLabel.value = ""
@@ -1330,7 +1330,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                 .setTimeoutAfter((p.sampledAt + 120 - ts).coerceIn(1L, 120L) * 1000)
                 .setContentText(p.geofenceLabel)
                 .setVisibility(Notification.VISIBILITY_PRIVATE).build()
-            manager.notify(9102, n)
+            PrivateNotices.post(context, 9102, n)
         }
     }
 

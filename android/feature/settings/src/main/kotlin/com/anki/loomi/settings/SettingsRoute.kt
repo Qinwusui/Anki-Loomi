@@ -91,10 +91,14 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
     }
     fun share(value: Privacy) = send(Intent.Share(value))
     var nickEdit by remember(s.nickname) { mutableStateOf(s.nickname) }
+    var lockSettings by remember(member.key) { mutableStateOf(false) }
+    if (lockSettings) FluentSheet("应用锁与通知预览", { lockSettings = false }) { DevicePrivacy() }
     FluentPage("settings", top = {
         FluentTopBar("设置", "账号、配对与安全", leading = {
             IconPill(Icons.AutoMirrored.Rounded.ArrowBack, "返回", "settings.back", onClick = back)
-        }, showAvatar = false)
+        }, showAvatar = false) {
+            Action("应用锁", "settings.lock") { lockSettings = true }
+        }
     }, master = {
         item {
             GlassCard("个人资料", "profile") {
@@ -315,4 +319,35 @@ private fun ThemeCustomizerCard(theme: ThemeConfig, onChange: (ThemeConfig) -> U
 @Preview @Composable
 private fun SettingsPreview() {
     FluentGlassTheme { SettingsScreen(State(), {}) {} }
+}
+
+/** 本机设置与远端隐私偏好分离，不同步到对方或本人的其他设备。 */
+@Composable
+private fun DevicePrivacy(): Unit {
+    val options = LocalLock.current.options
+    val change = LocalConfigureLock.current
+    GlassCard("验证方式", "privacy.lock") {
+        Muted("仅本设备 · 使用系统生物识别或锁屏凭据。开启后最近任务隐藏预览，锁屏立即上锁。")
+        Toggle("应用锁", "appLock", options.app) { change(options.copy(app = it)) }
+        Toggle("账本二次验证", "ledgerLock", options.ledger) { change(options.copy(ledger = it)) }
+        Toggle("相册二次验证", "albumLock", options.album) { change(options.copy(album = it)) }
+        if (options.protected) {
+            Muted("离开后上锁 · 上锁后需重新验证已打开的模块")
+            val delays = remember { listOf(0L, 30_000L, 60_000L, 300_000L) }
+            FluentSegmentedControl(
+                options = remember { listOf("立即", "30 秒", "1 分钟", "5 分钟") },
+                selected = delays.indexOf(options.delayMs).coerceAtLeast(0),
+                modifier = Modifier.fillMaxWidth().testTag("privacy.delay"),
+                tags = remember { delays.map { "privacy.delay.$it" } },
+            ) { index -> change(options.copy(delayMs = delays[index])) }
+        }
+        Toggle("未锁定时显示通知预览", "previews", options.previews) { change(options.copy(previews = it)) }
+        Muted("应用锁定时，通知和桌面组件都隐藏正文。")
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun DevicePrivacyPreview(): Unit {
+    FluentGlassTheme { DevicePrivacy() }
 }

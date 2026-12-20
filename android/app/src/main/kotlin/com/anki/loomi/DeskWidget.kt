@@ -30,6 +30,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 
@@ -91,18 +92,21 @@ internal class DeskWidgets(
             val sid = login?.takeIf { it.user.id == member.uid && member.writable }?.sessionId.orEmpty()
             DeskTrigger(member, sid, online, version, slot)
         }.distinctUntilChangedBy { listOf(it.member.key, it.session, it.online, it.version, it.slot, ZoneId.systemDefault()) }
-            .collectLatest { trigger ->
+            .combine(DeviceLock.state.map { it.widgets }.distinctUntilChanged()) { trigger, show -> trigger to show }
+            .collectLatest { (trigger, show) ->
                 current.value = DeskFrame()
                 safely {
                     if (!installed()) return@safely
                     // 先覆盖桌面宿主的旧视图，再等待数据库和网络。
                     update(current.value)
-                    refresh(trigger)
+                    if (show) refresh(trigger)
                 }
             }
     }
 
     private suspend fun show(frame: DeskFrame): Unit {
+        currentCoroutineContext().ensureActive()
+        if (!DeviceLock.state.value.widgets) return
         current.value = frame
         update(frame)
     }
@@ -159,7 +163,9 @@ class DeskWidget : GlanceAppWidget(), KoinComponent {
     private val widgets: DeskWidgets by inject()
     override suspend fun provideGlance(context: Context, id: GlanceId): Unit {
         provideContent {
-            val frame by widgets.frame.collectAsState()
+            val lock by DeviceLock.state.collectAsState()
+            val stored by widgets.frame.collectAsState()
+            val frame = if (lock.widgets) stored else DeskFrame(label = "解锁恋屿")
             val row = frame.note
             val color = ColorProvider(Color(0xFF812E5D))
             val open = deskIntent(context, frame.target, DeskMode.Text)

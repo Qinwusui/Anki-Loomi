@@ -36,6 +36,7 @@ internal fun CreationSheet(view: CreationView, batch: ((String) -> Unit)?, trans
                     Modifier.weight(1f).testTag("create.$kind")) { edit(form.copy(kind = kind)) }
             }
         }
+        if (form.kind == CreationKind.Bill && needsUnlock(LockArea.Ledger)) return@FluentSheet
         val linked = remember(book, form.kind) { book.linked(form.kind) }
         if (linked != null) {
             Heading("已关联${linked.kind.label} · 仅本机引用")

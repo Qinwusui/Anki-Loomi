@@ -36,6 +36,7 @@ internal fun BotDock(ui: BotUi, text: String, member: Membership, pickReceipt: (
         else emptyList()
     }
     val pending = ui.draft
+    if (pending?.kind == BotKind.Ledger && !ui.folded && needsUnlock(LockArea.Ledger)) return
     if (pending != null && !ui.folded && (!ui.success || ui.busy != null)) {
         DraftCard(pending, ui, send)
     } else if (ui.busy != null || ui.scanning) {
@@ -77,11 +78,15 @@ internal fun BotDock(ui: BotUi, text: String, member: Membership, pickReceipt: (
         }
     } else if (pending != null) {
         if (ui.folded) Action("查看待确认草稿", "bot.unfold") { send(BotEvent.FoldDraft) }
-        else DraftCard(pending, ui, send)
+        else if (pending.kind != BotKind.Ledger || !needsUnlock(LockArea.Ledger)) DraftCard(pending, ui, send)
     }
     ui.page?.let { page ->
         val close = { send(BotEvent.Open(null)) }
         FluentSheet(page.title, close, Modifier.testTag("bot.page.$page")) {
+            val ledger = (page == BotPage.Answer && ui.ledgerAnswer) ||
+                (page == BotPage.Local && ui.local?.kind == BotKind.Ledger) ||
+                (page == BotPage.Edit && pending?.kind == BotKind.Ledger)
+            if (ledger && needsUnlock(LockArea.Ledger)) return@FluentSheet
             when (page) {
                 BotPage.Local -> {
                     Muted("未收到私有草稿回执。联网并支持私有指令后再重试，或返回修改。")

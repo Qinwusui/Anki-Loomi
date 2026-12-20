@@ -195,9 +195,16 @@ fun ChatRoute(
         onPendingTransactionQuoteConsumed()
     }
     var batch by remember(vm, hideCycleCards) { mutableStateOf<String?>(null) }
-    if (!hideCycleCards && LocalMember.current.writable) batch?.let { batchContent?.invoke(it) { batch = null } }
+    if (!hideCycleCards && LocalMember.current.writable) batch?.let { id ->
+        ProtectedSheet(LockArea.Ledger, { batch = null }) {
+            batchContent?.invoke(id) { batch = null }
+        }
+    }
     if (!hideCycleCards && LocalMember.current.writable) state.bot.form?.let { form ->
-        key(form) { commandContent?.invoke(form) { saved -> vm.accept(Intent.Bot(BotEvent.FinishForm(saved))) } }
+        val area = if (form is CommandForm.Budget) LockArea.Ledger else null
+        ProtectedSheet(area, { vm.accept(Intent.Bot(BotEvent.FinishForm(false))) }) {
+            key(form) { commandContent?.invoke(form) { saved -> vm.accept(Intent.Bot(BotEvent.FinishForm(saved))) } }
+        }
     }
     CompositionLocalProvider(LocalCycleHidden provides (hideCycleCards || !resumed)) {
         ChatScreen(
@@ -1112,6 +1119,10 @@ private fun MessageTimeline(
                 key = { it.stableKey },
                 contentType = { it.contentType },
             ) { item ->
+                if (item is BubbleItem && !item.recalled) {
+                    val area = if (item.quoteTx != null) LockArea.Ledger else item.chatCard?.protection()
+                    if (needsUnlock(area)) return@items
+                }
                 when (item) {
                     is DateDividerItem -> if (item.stableKey.startsWith("unread_")) {
                         Row(Modifier.fillMaxWidth().padding(vertical = 12.dp).testTag("chat.unread.divider"),
@@ -2802,6 +2813,7 @@ private fun FinanceQuoteCard(
     onClick: (() -> Unit)? = null,
 ) {
     val partnerName = LocalPartnerName.current.ifBlank { "TA" }
+    if (needsUnlock(LockArea.Ledger)) return
     val operator = if (q.operatorId == myUid) "我" else partnerName
     val category = q.category.ifBlank { q.accountName }
     val meta = listOf(q.accountName, transactionDateLabel(q.occurredAt), "操作人 $operator")

@@ -86,7 +86,7 @@ class ReminderWorker(context: Context, params: WorkerParameters) : LoomiWorker(c
                     .setSmallIcon(android.R.drawable.ic_menu_today).setContentTitle(entry.title)
                     .setContentText(if (days == 0L) "纪念日就在今天" else "还有 $days 天")
                     .setVisibility(Notification.VISIBILITY_PRIVATE).build()
-                manager.notify(id.hashCode(), notification)
+                PrivateNotices.post(context, id.hashCode(), notification)
                 prefs.edit { putLong(id, today.toEpochDay()) }
             }
         }

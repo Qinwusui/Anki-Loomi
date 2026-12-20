@@ -104,4 +104,13 @@ class ChatSearchTest {
         }
         assertEquals((4914L downTo 182L step 182).toList(), ids)
     }
+
+    @Test fun privateSearchHitsCarryTheirSourceProtection() {
+        val query = SearchFilters().compile(zone)
+        assertEquals(LockArea.Ledger, query.hit(tx, member)?.area)
+        val ordinary = Message("r", "pair", "partner", "n", 18, "text", "晚安", createdAt = 1710054000)
+        val card = ChatCard(BotIdentity.Ji, "reference", "合影", source = "photo")
+        assertEquals(LockArea.Album, query.hit(ordinary.copy(botCard = codec.encodeToString(card)), member)?.area)
+        assertNull(requireNotNull(query.hit(ordinary, member)).area)
+    }
 }

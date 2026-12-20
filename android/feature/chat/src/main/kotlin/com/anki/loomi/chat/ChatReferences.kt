@@ -78,7 +78,9 @@ fun ReferenceHost(
                 "transaction" -> openTransaction
                 else -> null
             }
-            ReferenceSheet(current, session, { page = it }, openChat, openCalendar, detail)
+            ProtectedSheet(protectedSource(current.source), { page = null }) {
+                ReferenceSheet(current, session, { page = it }, openChat, openCalendar, detail)
+            }
         }
     }
 }

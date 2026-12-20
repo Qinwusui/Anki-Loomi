@@ -243,7 +243,7 @@ private fun notifyMarkers(context: Context, owner: String): Unit {
         ?.putExtra(MARKER_CHAT_TARGET, owner)
     val tap = intent?.let { PendingIntent.getActivity(context, MARKER_NOTIFICATION, it,
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) }
-    manager.notify(MARKER_NOTIFICATION, Notification.Builder(context, channel).setContentIntent(tap)
+    PrivateNotices.post(context, MARKER_NOTIFICATION, Notification.Builder(context, channel).setContentIntent(tap)
         .setSmallIcon(android.R.drawable.ic_popup_reminder).setContentTitle("恋屿 · 聊天提醒")
         .setContentText("有提醒到期，请到聊天页查看").setVisibility(Notification.VISIBILITY_SECRET)
         .setAutoCancel(true).setTimeoutAfter(TimeUnit.HOURS.toMillis(1)).build())

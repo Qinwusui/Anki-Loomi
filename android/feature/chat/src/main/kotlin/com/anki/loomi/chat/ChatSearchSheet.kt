@@ -89,7 +89,7 @@ internal fun ChatSearchSheet(view: SearchView, send: (Intent) -> Unit): Unit {
         }
         view.page.hits.forEach { hit ->
             key(hit.id) {
-                GlassCard(hit.label, "chat.search.hit.${hit.id}",
+                if (!needsUnlock(hit.area)) GlassCard(hit.label, "chat.search.hit.${hit.id}",
                     Modifier.clickable(onClickLabel = "定位原消息", role = Role.Button) {
                         send(Intent.SearchResult(hit.id))
                     }) {

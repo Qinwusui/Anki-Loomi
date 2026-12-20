@@ -1,6 +1,7 @@
 package com.anki.loomi
 
 import android.Manifest
+import com.anki.loomi.sync.PrivateNotices
 import com.anki.loomi.sync.MARKER_CHAT_TARGET
 import android.app.KeyguardManager
 import android.app.Notification
@@ -85,7 +86,7 @@ internal class ChatAlerts(private val context: Context) {
         }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent): Unit {
-                if (previews.isEmpty()) return
+                if (previews.isEmpty() || !PrivateNotices.visible) return
                 val locked = intent.action == Intent.ACTION_SCREEN_OFF || keyguard.isKeyguardLocked
                 updatePreviews(locked)
             }
@@ -111,7 +112,7 @@ internal class ChatAlerts(private val context: Context) {
             if (locked == alreadyRedacted) continue
             val silent = version.clone()
             silent.flags = silent.flags or Notification.FLAG_ONLY_ALERT_ONCE
-            manager.notify(id, silent)
+            PrivateNotices.post(context, id, silent)
         }
     }
 
@@ -137,7 +138,7 @@ internal class ChatAlerts(private val context: Context) {
         val card = message.chatCard()?.takeUnless { it.kind == "reference" && it.bot != BotIdentity.Zhang }
         val weekly = card?.kind == "weekly"
         val nudge = message.contentMd == NUDGE_SENTINEL
-        val locked = keyguard.isKeyguardLocked || !power.isInteractive
+        val locked = keyguard.isKeyguardLocked || !power.isInteractive || DeviceLock.state.value.locked
         if ((visible && !locked && !weekly) || !manager.areNotificationsEnabled() ||
             (Build.VERSION.SDK_INT >= 33 &&
                 context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)) {
@@ -192,7 +193,7 @@ internal class ChatAlerts(private val context: Context) {
             .build()
         previews[id] = Preview(message.id, message.seq, notice)
         if (!quiet || manager.activeNotifications.any { it.id == id }) {
-            manager.notify(id, if (locked) redacted else notice)
+            PrivateNotices.post(context, id, if (locked) redacted else notice)
         }
     }
 

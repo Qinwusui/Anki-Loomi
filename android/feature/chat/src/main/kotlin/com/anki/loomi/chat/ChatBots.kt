@@ -40,6 +40,8 @@ data class BotUi(
     val selected: BotIdentity? = null,
     /** 失败时仅在内存中留给本次重试，不复用普通输入框。 */
     val correction: String = "",
+    // 问答可能跨机器人转交，以实际响应和请求角色共同判断。
+    val ledgerAnswer: Boolean = false,
 )
 
 /** 用户产生的操作全部走聊天模型，服务端确认前不生成普通待发消息。 */
@@ -407,6 +409,8 @@ internal class ChatBots(
                     }
                     change {
                         copy(page = BotPage.Answer, answer = result.answer, resultId = operation.id,
+                            ledgerAnswer = operation.filter != null || result.bot == "zhang" ||
+                                operation.bot == BotIdentity.Zhang,
                             prompt = original ?: prompt, suggestion = operation.action == BotAction.Consult)
                     }
                     return@launch

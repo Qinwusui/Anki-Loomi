@@ -96,6 +96,17 @@ fun PlazaScreen(
     send: (Intent) -> Unit,
 ): Unit {
     val member = LocalMember.current
+    // 只替换相册分支，保留说说和留言板。弹出的照片浏览器也随授权立即关闭。
+    if (s.tab == PlazaTab.Albums && !LocalLock.current.allowed(LockArea.Album)) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column {
+                needsUnlock(LockArea.Album)
+                Action("返回说说", "album.unlock.back") { send(Intent.SelectTab(PlazaTab.Feed)) }
+            }
+        }
+        return
+    }
+    if (s.tab == PlazaTab.Albums) PickerScope(LockArea.Album)
     val wide = LocalTablet.current
     val context = LocalContext.current
     val p = LocalFluentPalette.current

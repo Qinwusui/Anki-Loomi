@@ -190,4 +190,14 @@ class TravelControllerTest {
         val clear = travelChange(next, TravelIntent.Unlink(next.last(), bill))
         assertTrue(clear.last().links.isEmpty())
     }
+
+    @Test fun lateTravelPreviewCannotExposeLockedLabels() {
+        val open = LockSession(LockOptions(ledger = true, album = true)).grant(LockArea.Album, 0)
+        for (source in TravelSource.entries) {
+            val row = TravelChoice(TravelRef(source, "id"), "私人摘要")
+            val state = TravelState(preview = "a", source = source, choices = listOf(row))
+            assertEquals(source == TravelSource.Album, state.visibleFor(open).choices.isNotEmpty())
+            assertTrue(state.visibleFor(open.invalidate()).choices.isEmpty())
+        }
+    }
 }

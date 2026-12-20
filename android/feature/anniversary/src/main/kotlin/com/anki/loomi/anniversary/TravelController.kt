@@ -29,6 +29,12 @@ sealed interface TravelIntent {
 @Immutable
 data class TravelEstimate(val from: String, val to: String, val minutes: Int)
 
+/** 旅行预算、流水和双人相册使用原模块授权，关联本身不包含明细。 */
+internal val TravelSource.protection: LockArea get() = when (this) {
+    TravelSource.Album -> LockArea.Album
+    TravelSource.Budget, TravelSource.Bill -> LockArea.Ledger
+}
+
 /** 预览只在前台内存保留，数据源通知变化或断线即清空。 */
 @Immutable
 data class TravelState(
@@ -38,6 +44,10 @@ data class TravelState(
     val source: TravelSource? = null, val choices: List<TravelChoice> = emptyList(),
 ) {
     val clashes: Set<String> = conflicts(rows)
+
+    /** 即使旧请求晚于上锁返回，也不能继续渲染和选取来源明细。 */
+    internal fun visibleFor(lock: LockSession): TravelState =
+        if (source != null && !lock.allowed(source.protection)) hide() else this
 
     /** 不保留旧摘要给下一次预览。 */
     internal fun hide(): TravelState = copy(preview = null, choices = emptyList(), source = null, estimate = null, error = "")

@@ -34,7 +34,7 @@ data class SearchFilters(
 
 /** 摘要不持有消息、原件链接或在线授权信息。 */
 @Immutable
-data class SearchHit(val id: String, val seq: Long, val label: String, val preview: String)
+data class SearchHit(val id: String, val seq: Long, val label: String, val preview: String, val area: LockArea? = null)
 
 /** 下一页由第一条尚未展示的命中序号开始。 */
 @Immutable
@@ -154,7 +154,8 @@ internal class MessageQuery(
         val money = row.quoteTxAmountCents?.takeIf { transaction }?.let {
             " · " + row.quoteTxCurrency.orEmpty() + " " + formatMoneyCents(it)
         }.orEmpty()
-        return SearchHit(row.id, row.seq, "$sender · $time$money", preview)
+        return SearchHit(row.id, row.seq, "$sender · $time$money", preview,
+            if (transaction) LockArea.Ledger else card?.protection())
     }
 
     /** 每批最多 128 条，读到第 13 个匹配项即停止。无 OFFSET，新增消息不挤动下一页。 */

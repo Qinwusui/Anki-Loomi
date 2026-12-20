@@ -10,6 +10,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import com.anki.loomi.sync.PrivateNotices
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -25,12 +26,13 @@ class MediaShareService : Service() {
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "实时陪伴与屏幕共享", NotificationManager.IMPORTANCE_LOW),
         )
-        val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+        val safe = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_island).setContentTitle("恋屿 · 正在共享").setOngoing(true).build()
+        val notification: Notification = if (PrivateNotices.visible) NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_island)
             .setContentTitle("恋屿 Loomi · 实时陪伴中")
             .setContentText("正在与伴侣共享手机音频或画面")
-            .setOngoing(true)
-            .build()
+            .setPublicVersion(safe).setOngoing(true).build() else safe
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         } else {

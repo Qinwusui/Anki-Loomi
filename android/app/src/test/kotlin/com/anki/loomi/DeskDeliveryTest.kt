@@ -54,6 +54,15 @@ class DeskDeliveryTest {
             assertTrue(frames.all { it.note == null })
             sync.deskLocal(member, "s") { it.copy(settings = DeskSettings(reveal = true)) }
             widgets.frame.first { it.note == row }
+            DeviceLock.install(app, backgroundScope)
+            DeviceLock.configure(LockOptions(app = true))
+            DeviceLock.leave()
+            widgets.frame.first { it.note == null && it.target.isEmpty() }
+            sync.deskChanged()
+            testScheduler.runCurrent()
+            assertNull(widgets.frame.value.note)
+            DeviceLock.grant(LockArea.App, DeviceLock.state.value.epoch)
+            widgets.frame.first { it.note == row }
             val previous = frames.size
             sync.deskChanged()
             widgets.frame.first { it.note == null }

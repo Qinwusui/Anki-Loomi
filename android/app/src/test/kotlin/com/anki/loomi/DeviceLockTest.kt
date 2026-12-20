@@ -53,6 +53,28 @@ class DeviceLockTest {
         return requireNotNull(systemCode)
     }
 
+    /** 默认允许预览时，换号和登出仍须撤下旧纪念日，保留通话通知。 */
+    @Test fun dateTitlesLeaveWithSession(): Unit = runTest {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        DeviceLock.install(app, backgroundScope)
+        DeviceLock.bind("a", "me/pair/active")
+        fun post(channel: String, id: Int): Unit {
+            PrivateNotices.post(app, id, Notification.Builder(app, channel)
+                .setSmallIcon(android.R.drawable.ic_menu_today).setContentTitle("私人标题").build())
+        }
+        post("dates", 101)
+        post("calls", 102)
+        val manager = app.getSystemService(NotificationManager::class.java)
+        assertEquals(2, manager.activeNotifications.size)
+        DeviceLock.bind("b", "other/pair/active")
+        assertEquals(listOf(102), manager.activeNotifications.map { it.id })
+        val late = Notification.Builder(app, "dates").setSmallIcon(android.R.drawable.ic_menu_today).build()
+        assertFalse(PrivateNotices.postDate(app, "a", "me/pair/active", 103, late))
+        assertTrue(PrivateNotices.postDate(app, "b", "other/pair/active", 103, late))
+        DeviceLock.bind("", "")
+        assertEquals(listOf(102), manager.activeNotifications.map { it.id })
+    }
+
     @Test fun postedAndIncomingNoticesStayRedactedAfterUserPresent(): Unit = runTest {
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         DeviceLock.install(app, backgroundScope)

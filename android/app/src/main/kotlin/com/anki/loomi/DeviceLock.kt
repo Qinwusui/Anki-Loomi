@@ -56,6 +56,7 @@ internal object DeviceLock {
     fun bind(session: String, member: String): Unit {
         val next = session to member
         if (next == owner) return
+        PrivateNotices.bindDates(app, session, member)
         val old = owner
         // 登录先恢复、配对后恢复时只算同一次进入。已知身份转为未知时仍须立即失效。
         if (old != null && (old.first != session || old.second.isNotBlank())) {

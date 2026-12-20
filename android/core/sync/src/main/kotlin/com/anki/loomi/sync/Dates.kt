@@ -10,6 +10,7 @@ import androidx.work.WorkerParameters
 import com.anki.loomi.model.*
 import com.nlf.calendar.Lunar
 import com.nlf.calendar.Solar
+import kotlinx.coroutines.flow.first
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 
@@ -65,6 +66,8 @@ class ReminderWorker(context: Context, params: WorkerParameters) : LoomiWorker(c
             android.os.Build.VERSION.SDK_INT >= 33) return
         val member = sync.member.value.takeIf { it.paired } ?: sync.refresh()
         if (!member.paired) return
+        val login = api.sessions.first()?.takeIf { it.user.id == member.uid } ?: return
+        val owner = "${member.key}/${member.pair.status}"
         val archive = sync.archive()
         safely { sync.saveDates(member.key, api.anniversaries()) }
         val entries = archive.anniversaries(member.key).orEmpty() + listOfNotNull(loveDate(member.pair))
@@ -86,8 +89,12 @@ class ReminderWorker(context: Context, params: WorkerParameters) : LoomiWorker(c
                     .setSmallIcon(android.R.drawable.ic_menu_today).setContentTitle(entry.title)
                     .setContentText(if (days == 0L) "纪念日就在今天" else "还有 $days 天")
                     .setVisibility(Notification.VISIBILITY_PRIVATE).build()
-                PrivateNotices.post(context, id.hashCode(), notification)
-                prefs.edit { putLong(id, today.toEpochDay()) }
+                val active = api.sessions.first()
+                if (active?.sessionId != login.sessionId || active.user.id != member.uid ||
+                    sync.member.value.key != member.key || !sync.member.value.paired) return@safely
+                if (PrivateNotices.postDate(context, login.sessionId, owner, id.hashCode(), notification)) {
+                    prefs.edit { putLong(id, today.toEpochDay()) }
+                }
             }
         }
     }

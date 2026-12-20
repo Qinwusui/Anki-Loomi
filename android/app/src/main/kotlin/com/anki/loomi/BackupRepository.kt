@@ -3,7 +3,7 @@ package com.anki.loomi
 import android.content.Context
 import com.anki.loomi.anniversary.LifePreferences
 import com.anki.loomi.chat.ChatDraftBackup
-import com.anki.loomi.chat.chatDraftBackup
+import com.anki.loomi.chat.editorBackup
 import com.anki.loomi.chat.hasChatDraft
 import com.anki.loomi.database.ArchiveDao
 import com.anki.loomi.database.Snapshot
@@ -107,7 +107,7 @@ internal class BackupRepository(
             }.map { it.copy(enabled = false) }
             val hours = if (Part.Reminders in parts) ReminderHours(old.markers?.settings, old.desk?.settings?.hours) else null
             val chat = if (Part.Chat in parts) {
-                chatDraftBackup(context, who, Part.Media in parts) ?: old.restored
+                dao.editorBackup(context, who, Part.Media in parts) ?: old.restored
             } else null
             val ledger = if (Part.Ledger in parts && Part.Ledger !in online.unavailable)
                 LedgerBackup.capture(who, online.accounts, old.budgets, old.bills, old.excluded) else null
@@ -180,7 +180,7 @@ internal class BackupRepository(
             recalled = if (Part.Memory in parts) timeline.recalledIDs(key).toSet() else emptySet(),
             budgets = read(Part.Ledger, "budgets"),
             bills = if (Part.Ledger in parts) dao.billImports(key) else emptyList(),
-            hasDraft = Part.Chat in parts && hasChatDraft(context, who),
+            hasDraft = Part.Chat in parts && (dao.read(key, "chat.editor") != null || hasChatDraft(context, who)),
             restored = read(Part.Chat, "chat.restored")?.let { codec.decodeFromString<ChatDraftBackup>(it) },
         )
     }

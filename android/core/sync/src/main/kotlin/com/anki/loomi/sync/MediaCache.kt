@@ -200,7 +200,8 @@ private suspend fun TimelineDao.protectedIds(context: Context, owner: String): S
             part.uploaded?.let { add(it.mediaId); add(it.thumbId) }
         }
     }
-    val draft = context.getSharedPreferences("loomi_chat_drafts", Context.MODE_PRIVATE).getString(owner, null)
+    val draft = metadata(owner, "chat.editor")
+        ?: context.getSharedPreferences("loomi_chat_drafts", Context.MODE_PRIVATE).getString(owner, null)
     if (draft != null) {
         mediaLink.findAll(draft).forEach { add(it.groupValues[1]) }
         Regex(""""(?:mediaId|media_id)"\s*:\s*"([A-Za-z0-9_-]+)"""").findAll(draft).forEach { add(it.groupValues[1]) }

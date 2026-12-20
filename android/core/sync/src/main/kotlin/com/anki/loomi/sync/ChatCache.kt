@@ -105,7 +105,7 @@ private fun File.dropPartition(): Unit {
 
 /** 登出清理与在途下载失效共用入口，不影响 24 小时导出期限。 */
 fun Context.clearSessionMedia(): Unit {
-    for (name in listOf("session-media", DOWNLOADS, RECEIPT_DRAFTS)) {
+    for (name in listOf("session-media", DOWNLOADS, RECEIPT_DRAFTS, "chat-preview")) {
         val root = File(cacheDir, name)
         MediaUse.invalidate(root)
         root.dropPartition()
@@ -116,7 +116,7 @@ fun Context.clearSessionMedia(): Unit {
 internal fun Context.clearArchivedChat(uid: String, keep: String): Unit {
     require(mediaName.matches(uid))
     val roots = listOf(File(cacheDir, "session-media"), File(cacheDir, DOWNLOADS),
-        File(cacheDir, RECEIPT_DRAFTS), File(filesDir, "chat-drafts"),
+        File(cacheDir, RECEIPT_DRAFTS), File(filesDir, "chat-drafts"), File(cacheDir, "chat-preview"),
         File(noBackupFilesDir, "chat-media"))
     for (root in roots) {
         val user = File(root, uid)

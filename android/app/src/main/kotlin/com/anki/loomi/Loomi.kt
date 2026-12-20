@@ -53,6 +53,8 @@ class LoomiDelegate(
         super.onCreate()
         val tinker = installPatches()
         if (!tinker.isMainProcess) return
+        // 进程被系统终止时没有页面销毁回调。新编辑器尚未创建，旧预览可以全部回收。
+        File(application.cacheDir, "chat-preview").deleteRecursively()
         DeviceLock.install(application, scope)
         val patches = PatchBridge(application, tinker, scope)
         SingletonImageLoader.setSafe { createLoomiImageLoader(it) }
@@ -110,7 +112,12 @@ class LoomiDelegate(
         scope.launch(Dispatchers.IO) {
             application.clearOldMovies(this)
             // 仅在退出时清理已解密的临时媒体，保留隔离的加密记录。
+            var previousSession: String? = null
             api.sessions.collect { session ->
+                if (previousSession != null && previousSession != session?.sessionId) {
+                    File(application.cacheDir, "chat-preview").deleteRecursively()
+                }
+                previousSession = session?.sessionId
                 val exports = File(application.cacheDir, "chat-exports")
                 if (session == null) {
                     application.clearSessionMedia()

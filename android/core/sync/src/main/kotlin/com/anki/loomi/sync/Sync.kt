@@ -1419,9 +1419,15 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     }
 
     suspend fun enqueue(value: Outgoing) {
+        stageOutgoing(current.value.key, value)
+        safely { flush() }
+    }
+
+    /** 本机发件箱提交后即可交还输入框，防止网络等待期间清掉下一条输入。 */
+    suspend fun stageOutgoing(owner: String, value: Outgoing): Unit {
         val identity = current.value
         receiveLock.withLock {
-            require(identity.writable && current.value.key == identity.key && current.value.writable)
+            require(identity.writable && identity.key == owner && current.value.key == owner && current.value.writable)
             val dao = timeline()
             val message = if (value.quoteMsgId.isNotEmpty() &&
                 dao.metadata(identity.key, "chat-recall/${value.quoteMsgId}") != null)
@@ -1429,7 +1435,6 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
             dao.enqueue(Outbox(value.clientMsgId, identity.key, codec.encodeToString(message)))
         }
         requestFlush(context)
-        safely { flush() }
     }
 
     suspend fun retry(id: String) {

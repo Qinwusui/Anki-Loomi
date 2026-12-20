@@ -19,7 +19,7 @@ data class ChatDraftBackup(val text: String, val images: Map<String, String> = e
 
     override fun toString(): String = "ChatDraftBackup(***)"
 
-    /** 取回草稿时重新生成本机路径，使用普通的插图机制，绝不启动上传。 */
+    /** 只在当前编辑器的临时目录解码预览，持久副本由同一加密事务接管。 */
     internal fun prepare(dir: File, rows: MutableList<DraftInlineImage>): Unit {
         require(valid())
         if (images.isNotEmpty()) require(dir.mkdirs() || dir.isDirectory)

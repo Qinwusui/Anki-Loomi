@@ -187,12 +187,13 @@ fun ChatRoute(
     }
     LaunchedEffect(vm, pendingLifeText, state.cycleSending) {
         val text = pendingLifeText ?: return@LaunchedEffect
-        if (state.cycleSending) return@LaunchedEffect
+        if (state.cycleSending || !vm.awaitDraftReady()) return@LaunchedEffect
         vm.accept(Intent.Type(appendLifeText(vm.draft.value, text)))
         consumeLifeText()
     }
     LaunchedEffect(vm, pendingCycle) {
         pendingCycle ?: return@LaunchedEffect
+        if (!vm.awaitDraftReady()) return@LaunchedEffect
         vm.accept(Intent.AttachCycle(pendingCycle))
         onPendingCycleConsumed()
     }

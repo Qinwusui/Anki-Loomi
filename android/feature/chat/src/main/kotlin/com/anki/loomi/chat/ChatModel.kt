@@ -7,6 +7,8 @@ import android.content.Context
 import android.os.PersistableBundle
 import android.net.Uri
 import androidx.compose.runtime.Immutable
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import com.anki.loomi.model.*
 import com.anki.loomi.database.Snapshot
 import com.anki.loomi.network.Api
@@ -411,7 +413,8 @@ internal fun previewDraftMarkdown(text: String, blocks: List<DraftInlineImage>):
 }
 
 @Serializable
-internal data class PersistedImg(val token: String, val path: String, val mediaId: String? = null, val pick: MediaPick? = null)
+internal data class PersistedImg(val token: String, val path: String, val mediaId: String? = null,
+    val pick: MediaPick? = null, val parts: Int = 0)
 
 @Serializable
 internal data class PersistedDraft(val text: String = "", val images: List<PersistedImg> = emptyList())
@@ -655,7 +658,10 @@ class ChatViewModel(
     private var locateJob: Job? = null
     private var receiptJob: Job? = null
     private var nextInlineImgNo: Int = 1
-    private val draftDirectory = File(context.filesDir, "chat-drafts/${member.key}")
+    private val draftDirectory = context.previewDirectory(member)
+    private val outgoingDirectory = File(context.filesDir, "chat-drafts/${member.key}")
+    private var draftReady = false
+    private val draftLoad: Job
     private var draftCopy: Job? = null
     private var lastTypingSentAtMs: Long = 0L
     private var typingActiveSent: Boolean = false
@@ -709,7 +715,7 @@ class ChatViewModel(
     )
 
     init {
-        restorePersistedDraft()
+        draftLoad = restorePersistedDraft()
         perform {
             combine(api.sessions, sync.member) { session, current ->
                 session?.takeIf { it.user.id == member.uid }?.sessionId to current
@@ -1291,7 +1297,14 @@ class ChatViewModel(
                 }
                 draftSaveJob?.cancel()
                 // 保存成功后再公布草稿，失败时清理的副本不会残留在编辑器中。
+                val before = _draft.value
                 persistDraft(text, images)
+                if (_draft.value != before) {
+                    // 复制大图时允许继续输入，保留这一刻的文字及刚生成的插图。
+                    val additions = images.takeLast(staged.size)
+                    text = (_draft.value.trimEnd() + " " + additions.joinToString(" ") { it.token } + " ").trimStart()
+                    scheduleDraftPersist(text, images)
+                }
                 _draft.value = text
                 reduce { copy(draftImages = images.toList()) }
                 adopted = true
@@ -1327,37 +1340,35 @@ class ChatViewModel(
         }
     }
 
-    /** 用户明确取用或放弃才清理收件格。准备图片期间再次检查输入和登录。 */
+    /** 只在同一会话的事务里接管正文、图片并删除恢复收件格。 */
     internal fun takeRecovered(discard: Boolean): Unit {
-        fun available(): Boolean = _draft.value.isBlank() && state.value.run {
+        fun available(): Boolean = draftReady && _draft.value.isBlank() && state.value.run {
             draftImages.isEmpty() && !preparingImages && quote == null && quotePost == null &&
                 quoteQuestion == null && quoteTx == null && pendingCycle == null && !scheduleBusy
         }
-        if (takingDraft) return
+        if (takingDraft || !discard && !available()) return
+        takingDraft = true
         perform {
-            if (takingDraft) return@perform
-            takingDraft = true
             val staged = mutableListOf<DraftInlineImage>()
             var adopted = false
             try {
                 val session = currentSession() ?: return@perform
-                val raw = sync.backupTransaction(member, session, {}) { dao, _ ->
-                    dao.read(member.key, "chat.restored")?.also { saved ->
-                        if (!discard) codec.decodeFromString<ChatDraftBackup>(saved).prepare(draftDirectory, staged)
+                if (!discard) draftSaveJob?.join()
+                val result = sync.backupTransaction(member, session, { check(discard || available()) }) { dao, timeline ->
+                    val saved = dao.read(member.key, "chat.restored") ?: return@backupTransaction null
+                    val next = if (discard) null else codec.decodeFromString<ChatDraftBackup>(saved)
+                    if (next != null) {
+                        check(!draftPrefs.contains(member.key) && dao.read(member.key, EDITOR) == null)
+                        next.prepare(draftDirectory, staged)
+                        dao.writeEditor(timeline, member.key, draftDirectory, next.text, staged)
                     }
+                    timeline.dropIndex(member.key, "chat.restored")
+                    next
                 }
-                if (raw != null && !discard) {
-                    val result = codec.decodeFromString<ChatDraftBackup>(raw)
-                    check(currentSession() == session && available() && sync.member.value.writable)
-                    draftSaveJob?.cancel()
-                    persistDraft(result.text, staged)
+                if (result != null && currentSession() == session && available()) {
                     _draft.value = result.text
                     reduce { copy(draftImages = staged.toList()) }
                     adopted = true
-                }
-                // 只有显式删除或成功接管才移除副本，准备期间切换用户、编辑或取消均不丢稿。
-                if (raw != null) sync.backupTransaction(member, session, {}) { dao, timeline ->
-                    if (dao.read(member.key, "chat.restored") == raw) timeline.dropIndex(member.key, "chat.restored")
                 }
                 reduce { copy(recoveredDraft = false) }
             } finally {
@@ -1367,19 +1378,42 @@ class ChatViewModel(
         }
     }
 
-    private fun restorePersistedDraft() {
-        val raw = draftPrefs.getString(member.key, null) ?: return
-        val saved = runCatching { codec.decodeFromString<PersistedDraft>(raw) }.getOrNull() ?: return
-        val restoredImgs = saved.images.mapNotNull { img ->
-            val file = File(img.path)
-            if (file.parentFile in setOf(context.cacheDir, draftDirectory) && file.exists() && file.length() > 0L) {
-                val pick = img.pick?.takeIf { file.parentFile == draftDirectory }
-                    ?.copy(uri = Uri.fromFile(file).toString(), token = img.token, mediaId = "")
-                DraftInlineImage(
-                    token = img.token, localFile = file, mediaId = img.mediaId,
-                    failed = img.mediaId.isNullOrBlank() && pick == null, pick = pick,
-                )
-            } else DraftInlineImage(img.token, file, img.mediaId, failed = img.mediaId.isNullOrBlank())
+    /** 跨页面交接等本机输入恢复后再追加，避免覆盖已有正文。 */
+    internal suspend fun awaitDraftReady(): Boolean {
+        draftLoad.join()
+        return draftReady
+    }
+
+    /** 先读加密分区，旧偏好仅在成功迁移后清除。 */
+    private fun restorePersistedDraft(): Job = perform {
+        if (!member.writable) return@perform
+        val session = currentSession() ?: return@perform
+        val legacy = draftPrefs.getString(member.key, null)
+        val stored = sync.backupTransaction(member, session, {}) { dao, _ ->
+            dao.openEditor(member.key, draftDirectory)
+        }
+        val saved = stored ?: legacy?.let { codec.decodeFromString<PersistedDraft>(it) }
+        if (currentSession() != session) return@perform
+        if (saved != null) restoreEditor(saved)
+        draftReady = true
+        if (legacy != null) persistDraft(_draft.value, state.value.draftImages)
+    }
+
+    /** 老版本插图复制到当前预览目录。原文件在加密提交前保持可用。 */
+    private suspend fun restoreEditor(saved: PersistedDraft): Unit {
+        val restoredImgs = withContext(io) {
+            saved.images.map { img ->
+                val source = File(img.path)
+                val file = if (source.parentFile == outgoingDirectory && source.isFile &&
+                    source.canonicalFile == source && source.name.matches(Regex("[a-f0-9-]{36}\\.bin"))) {
+                    source.copyTo(File(draftDirectory, messageKey() + ".bin"))
+                } else source
+                if (file.parentFile in setOf(context.cacheDir, draftDirectory) && file.isFile && file.length() > 0L) {
+                    val pick = img.pick?.takeIf { file.parentFile == draftDirectory }
+                        ?.copy(uri = Uri.fromFile(file).toString(), token = img.token, mediaId = "")
+                    DraftInlineImage(img.token, file, img.mediaId, failed = img.mediaId.isNullOrBlank() && pick == null, pick = pick)
+                } else DraftInlineImage(img.token, file, img.mediaId, failed = img.mediaId.isNullOrBlank())
+            }
         }
         val maxIdx = restoredImgs.mapNotNull { Regex("\\[图片(\\d+)]").matchEntire(it.token)?.groupValues?.getOrNull(1)?.toIntOrNull() }.maxOrNull() ?: 0
         nextInlineImgNo = maxOf(nextInlineImgNo, maxIdx + 1)
@@ -1399,7 +1433,11 @@ class ChatViewModel(
         markers.close()
         memory?.capture(member.key, state.value)
         draftSaveJob?.cancel()
-        persistDraft(_draft.value, state.value.draftImages)
+        if (draftReady && !takingDraft && !handingOff) {
+            val text = _draft.value
+            val images = state.value.draftImages
+            perform { withContext(NonCancellable) { persistDraft(text, images) } }
+        }
     }
 
     internal fun restoreReferences(memory: ChatQuoteMemory?) {
@@ -1421,27 +1459,62 @@ class ChatViewModel(
         }
     }
 
-    private fun scheduleDraftPersist(text: String, blocks: List<DraftInlineImage>) {
+    /** 编辑防抖。空稿立即落库，避免清空后立即关闭页面复原旧稿。 */
+    private fun scheduleDraftPersist(text: String, blocks: List<DraftInlineImage>): Unit {
         draftSaveJob?.cancel()
-        if (text.isBlank() && blocks.isEmpty()) return persistDraft(text, blocks)
-        draftSaveJob = launch {
-            delay(250)
+        draftSaveJob = perform {
+            if (text.isNotBlank() || blocks.isNotEmpty()) delay(250)
             persistDraft(text, blocks)
         }
     }
 
-    private fun persistDraft(text: String, blocks: List<DraftInlineImage>) {
-        val active = sync.member.value
-        if (active.uid == member.uid && active.key != member.key) return
-        if (botInput(text) != null || text.isBlank() && blocks.isEmpty()) {
-            draftPrefs.edit().remove(member.key).apply()
-            return
+    /** 更新索引与图块共用同一事务。旧版源文件若仍由待发队列引用，交由队列释放。 */
+    private suspend fun persistDraft(text: String, blocks: List<DraftInlineImage>): Unit {
+        val session = requireNotNull(currentSession())
+        val legacy = draftPrefs.getString(member.key, null)
+        val pending = sync.backupTransaction(member, session, {}) { dao, timeline ->
+            dao.writeEditor(timeline, member.key, draftDirectory, text, blocks)
+            if (legacy == null) null else dao.read(member.key, "chat.media.jobs")
         }
-        val payload = PersistedDraft(
-            text = text,
-            images = blocks.map { PersistedImg(it.token, it.localFile.absolutePath, it.mediaId, it.pick) },
-        )
-        draftPrefs.edit().putString(member.key, codec.encodeToString(payload)).apply()
+        if (legacy != null && legacy == draftPrefs.getString(member.key, null)) withContext(io) {
+            draftPrefs.edit { remove(member.key) }
+            for (img in codec.decodeFromString<PersistedDraft>(legacy).images) {
+                val source = File(img.path)
+                if (source.parentFile == outgoingDirectory && source.canonicalFile == source &&
+                    source.name.matches(Regex("[a-f0-9-]{36}\\.bin")) && !pending.orEmpty().contains(source.name)) {
+                    source.delete()
+                }
+            }
+        }
+    }
+
+    /** 仅在明确发送后生成队列独占的文件。入队失败仅回收这次新建的文件。 */
+    private suspend fun enqueueEditor(task: MediaTransfer): Unit = withContext(io) {
+        val staged = mutableListOf<File>()
+        var accepted = false
+        try {
+            val session = requireNotNull(currentSession())
+            val parts = sync.backupTransaction(member, session, {}) { dao, _ ->
+                val saved = codec.decodeFromString<PersistedDraft>(requireNotNull(dao.read(member.key, EDITOR)))
+                task.parts.map { part ->
+                    val source = File(requireNotNull(part.pick.uri.toUri().path))
+                    require(source.parentFile == draftDirectory)
+                    val image = saved.images.single { it.path == source.name && it.token == part.pick.token }
+                    val target = dao.preview(member.key, image, outgoingDirectory, messageKey() + ".bin")
+                    staged.add(target)
+                    part.copy(pick = part.pick.copy(uri = Uri.fromFile(target).toString()))
+                }
+            }
+            transfers.enqueueDurably(member, listOf(task.copy(parts = parts)))
+            accepted = true
+        } finally {
+            if (!accepted) staged.forEach { it.delete() }
+        }
+    }
+
+    /** 预览可重新解密，不属于待发送队列。 */
+    override fun onCleared(): Unit {
+        draftDirectory.deleteRecursively()
     }
 
     private fun notifyTyping(text: String) {
@@ -1633,7 +1706,7 @@ class ChatViewModel(
     /** 保留卡片之外的原草稿，拒绝待发期间混用附件或普通发送。 */
     override fun accept(intent: Intent): Unit {
         val s = state.value
-        if (handingOff && (intent is Intent.Type || intent is Intent.Send || intent == Intent.ClearDraft ||
+        if ((handingOff || takingDraft || !draftReady) && (intent is Intent.Type || intent is Intent.Send || intent == Intent.ClearDraft ||
                 intent is Intent.RemoveInlineImage || intent is Intent.InsertImages || intent is Intent.RetryInlineImage ||
                 intent is Intent.Quote || intent is Intent.AttachCycle)) return
         if (s.cycleSending && (intent is Intent.Type || intent == Intent.ClearDraft)) return
@@ -1839,22 +1912,23 @@ class ChatViewModel(
                 require(value.contentMd.isNotBlank() && codec.encodeToString(value).toByteArray().size <= 65536)
                 val task = if (isSticker) null else inlineTransfer(member.key, value, s.draftImages, System.currentTimeMillis())
                 // 队列接收失败时保留草稿，原有文字和贴纸仍使用普通发件箱。
-                if (task != null) {
-                    handingOff = true
-                    try {
-                        // 交接只等待本机事务，不等待网络。退出页面时也必须完成写盘后才能清除原草稿。
-                        withContext(NonCancellable) {
-                            transfers.enqueueDurably(member, listOf(task.copy(urgent = s.urgent && s.partnerFocus != null)))
-                        }
-                    } finally {
-                        handingOff = false
+                handingOff = true
+                try {
+                    // 只等待本机持久交接。网络补发前允许继续输入，交接失败保留加密草稿。
+                    withContext(NonCancellable) {
+                        if (!isSticker) draftSaveJob?.cancelAndJoin()
+                        if (task == null) sync.stageOutgoing(member.key, value)
+                        else enqueueEditor(task.copy(urgent = s.urgent && s.partnerFocus != null))
+                        if (!isSticker) safely { persistDraft("", emptyList()) }
                     }
+                } finally {
+                    handingOff = false
                 }
                 if (!isSticker) {
+                    discardImages(s.draftImages)
                     _draft.value = ""
                     bots.inputChanged("")
                     nextInlineImgNo = 1
-                    scheduleDraftPersist("", emptyList())
                     notifyTyping("")
                 }
                 reduce {
@@ -1870,7 +1944,7 @@ class ChatViewModel(
                     )
                 }
                 if (task == null) {
-                    sync.enqueue(value)
+                    safely { sync.flush() }
                     if (s.urgent && s.partnerFocus != null) api.signal("chat.urgent", value)
                 }
             }
@@ -1957,8 +2031,10 @@ class ChatViewModel(
                         val pick = MediaPick(Uri.fromFile(file).toString(), "照片", "image/jpeg", "image", token = target.token)
                         val migrated = target.copy(localFile = file, failed = false, pick = pick)
                         if (target !in state.value.draftImages) return@perform discardImages(listOf(migrated))
-                        reduce { copy(draftImages = draftImages.map { if (it == target) migrated else it }) }
-                        scheduleDraftPersist(_draft.value, state.value.draftImages)
+                        val images = state.value.draftImages.map { if (it == target) migrated else it }
+                        draftSaveJob?.cancelAndJoin()
+                        persistDraft(_draft.value, images)
+                        reduce { copy(draftImages = images) }
                     } finally {
                         reduce { copy(preparingImages = false) }
                     }

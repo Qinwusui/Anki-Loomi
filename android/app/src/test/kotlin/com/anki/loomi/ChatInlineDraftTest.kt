@@ -18,6 +18,7 @@ import com.anki.loomi.database.Snapshot
 import com.anki.loomi.database.Storage
 import com.anki.loomi.finance.ChatBillAdapter
 import com.anki.loomi.model.Couple
+import com.anki.loomi.model.Membership
 import com.anki.loomi.model.MediaPick
 import com.anki.loomi.model.MediaTransfer
 import com.anki.loomi.model.Session
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -69,8 +71,9 @@ class ChatInlineDraftTest {
     @Before fun setup(): Unit { Dispatchers.setMain(main) }
     @After fun tearDown(): Unit { Dispatchers.resetMain() }
 
-    /** 用真实 Room 事务打开恢复副本，编辑、销毁、再进入，不能产生普通偏好或持久明文文件。 */
-    @Test fun recoveredDraftStaysPrivateAcrossEdits(): Unit = runTest(main) {
+    private suspend fun TestScope.withEditor(
+        block: suspend (Application, LoomiDatabase, Membership, MediaTransfers, ViewModelStore, () -> ChatViewModel) -> Unit,
+    ) {
         val app = RuntimeEnvironment.getApplication() as Application
         val db = Room.inMemoryDatabaseBuilder(app, LoomiDatabase::class.java)
             .allowMainThreadQueries().setQueryCoroutineContext(main).build()
@@ -95,6 +98,17 @@ class ChatInlineDraftTest {
             return vm
         }
         try {
+            block(app, db, member, transfers, store, ::open)
+        } finally {
+            store.clear()
+            runCurrent()
+            db.close()
+        }
+    }
+
+    /** 用真实 Room 事务打开恢复副本，编辑、销毁、再进入，不能产生普通偏好或持久明文文件。 */
+    @Test fun recoveredDraftStaysPrivateAcrossEdits(): Unit = runTest(main) {
+        withEditor { app, db, member, transfers, store, open ->
             val saved = ChatDraftBackup("私人文字 [图片1]", mapOf("[图片1]" to "AQIDBA=="))
             val raw = codec.encodeToString(saved)
             db.archive().put(Snapshot(member.key, "chat.restored", raw))
@@ -138,14 +152,22 @@ class ChatInlineDraftTest {
                     received = File(requireNotNull(Uri.parse(jobs.single().parts.single().pick.uri).path))
                     Unit
                 }
+            // 输入后立即发送，队列拒绝时即使离页也必须保留防抖窗口内的文字。
+            val latest = edited + " 刚输入"
+            reopened.accept(Intent.Type(latest))
             reopened.accept(Intent.Send())
             runCurrent()
-            assertEquals(edited, reopened.draft.value)
+            assertEquals(latest, reopened.draft.value)
+            assertEquals(latest.replace("[图片1]", ""), db.archive().editorBackup(app, member, false)?.text)
             assertTrue(File(app.filesDir, "chat-drafts/${member.key}").listFiles().isNullOrEmpty())
             assertTrue(db.archive().read(member.key, "chat.editor") != null)
-            reopened.accept(Intent.Send())
+            store.clear()
             runCurrent()
-            assertEquals("", reopened.draft.value)
+            val retry = open()
+            assertEquals(latest, retry.draft.value)
+            retry.accept(Intent.Send())
+            runCurrent()
+            assertEquals("", retry.draft.value)
             assertNull(db.archive().read(member.key, "chat.editor"))
             store.clear()
             runCurrent()
@@ -164,10 +186,36 @@ class ChatInlineDraftTest {
             assertFalse(old.exists())
             assertTrue(requireNotNull(received).exists())
             assertEquals(listOf<Byte>(5, 6), migrated.state.value.draftImages.single().localFile.readBytes().toList())
-        } finally {
+        }
+    }
+
+    /** 旧草稿损坏时提供明确的重试和清除入口，不能永久锁死输入。 */
+    @Test fun unreadableLegacyDraftCanBeRetriedOrDiscarded(): Unit = runTest(main) {
+        withEditor { app, db, member, _, store, open ->
+            val prefs = app.getSharedPreferences("loomi_chat_drafts", 0)
+            prefs.edit().putString(member.key, "{").apply()
+            val vm = open()
+            assertTrue(vm.state.value.draftUnavailable)
+            assertEquals("{", prefs.getString(member.key, null))
+            prefs.edit().putString(member.key, """{"text":"旧稿","images":[]}""").apply()
+            vm.accept(Intent.ReloadDraft(false))
+            runCurrent()
+            assertFalse(vm.state.value.draftUnavailable)
+            assertEquals("旧稿", vm.draft.value)
             store.clear()
             runCurrent()
-            db.close()
+            db.archive().put(Snapshot(member.key, "chat.editor", "{"))
+            db.archive().put(Snapshot(member.key, "chat-editor/image/0", "AA=="))
+            db.archive().put(Snapshot(member.key, "chat.restored", "保留"))
+            val broken = open()
+            assertTrue(broken.state.value.draftUnavailable)
+            broken.accept(Intent.ReloadDraft(true))
+            runCurrent()
+            assertFalse(broken.state.value.draftUnavailable)
+            assertNull(db.archive().read(member.key, "chat-editor/image/0"))
+            assertEquals("保留", db.archive().read(member.key, "chat.restored"))
+            broken.accept(Intent.Type("重新输入"))
+            assertEquals("重新输入", broken.draft.value)
         }
     }
 

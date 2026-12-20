@@ -201,6 +201,7 @@ data class State(
     val translation: TranslationView? = null,
     /** 仅提示有待用户取回的本机副本，正文留在加密存储。 */
     val recoveredDraft: Boolean = false,
+    val draftUnavailable: Boolean = false,
 )
 
 sealed interface Intent {
@@ -273,6 +274,7 @@ sealed interface Intent {
     data object ClearHighlight : Intent
     data object ClearPendingScroll : Intent
     data object ClearDraft : Intent
+    data class ReloadDraft(val discard: Boolean) : Intent
     data object ScrollToBottom : Intent
     data object LoadMore : Intent
     data object Focus : Intent
@@ -661,7 +663,7 @@ class ChatViewModel(
     private val draftDirectory = context.previewDirectory(member)
     private val outgoingDirectory = File(context.filesDir, "chat-drafts/${member.key}")
     private var draftReady = false
-    private val draftLoad: Job
+    private var draftLoad: Job
     private var draftCopy: Job? = null
     private var lastTypingSentAtMs: Long = 0L
     private var typingActiveSent: Boolean = false
@@ -1385,18 +1387,34 @@ class ChatViewModel(
     }
 
     /** 先读加密分区，旧偏好仅在成功迁移后清除。 */
-    private fun restorePersistedDraft(): Job = perform {
+    private fun restorePersistedDraft(discard: Boolean = false): Job = perform {
         if (!member.writable) return@perform
-        val session = currentSession() ?: return@perform
-        val legacy = draftPrefs.getString(member.key, null)
-        val stored = sync.backupTransaction(member, session, {}) { dao, _ ->
-            dao.openEditor(member.key, draftDirectory)
+        try {
+            val session = requireNotNull(currentSession())
+            val legacy = if (discard) null else draftPrefs.getString(member.key, null)
+            val stored = sync.backupTransaction(member, session, {}) { dao, _ ->
+                if (discard) {
+                    dao.clearEditor(member.key)
+                    null
+                } else dao.openEditor(member.key, draftDirectory)
+            }
+            val saved = stored ?: legacy?.let { codec.decodeFromString<PersistedDraft>(it) }
+            check(currentSession() == session)
+            if (discard) {
+                draftPrefs.edit { remove(member.key) }
+                withContext(io) { draftDirectory.deleteRecursively() }
+            }
+            if (saved != null) restoreEditor(saved)
+            draftReady = true
+            reduce { copy(draftUnavailable = false) }
+            if (legacy != null) persistDraft(_draft.value, state.value.draftImages)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // 损坏内容不交给日志。未读出的原件保留到本人选择清除。
+            if (!draftReady) reduce { copy(draftUnavailable = true) }
+            emit(if (draftReady) "草稿暂未迁移，请稍后再试" else "读取草稿失败，请检查剩余空间后重试")
         }
-        val saved = stored ?: legacy?.let { codec.decodeFromString<PersistedDraft>(it) }
-        if (currentSession() != session) return@perform
-        if (saved != null) restoreEditor(saved)
-        draftReady = true
-        if (legacy != null) persistDraft(_draft.value, state.value.draftImages)
     }
 
     /** 老版本插图复制到当前预览目录。原文件在加密提交前保持可用。 */
@@ -1845,6 +1863,11 @@ class ChatViewModel(
             Intent.ToggleAudioOnlyAnswer -> reduce { copy(audioOnlyAnswer = !audioOnlyAnswer) }
             Intent.ClearHighlight -> reduce { copy(jumpToMsgKey = null) }
             Intent.ClearPendingScroll -> reduce { copy(pendingScrollToKey = null) }
+            is Intent.ReloadDraft -> {
+                if (s.draftUnavailable && !draftLoad.isActive && !draftReady) {
+                    draftLoad = restorePersistedDraft(intent.discard)
+                }
+            }
             Intent.ClearDraft -> {
                 bots.inputChanged("")
                 draftCopy?.cancel()
@@ -1916,7 +1939,11 @@ class ChatViewModel(
                 try {
                     // 只等待本机持久交接。网络补发前允许继续输入，交接失败保留加密草稿。
                     withContext(NonCancellable) {
-                        if (!isSticker) draftSaveJob?.cancelAndJoin()
+                        if (!isSticker) {
+                            draftSaveJob?.cancelAndJoin()
+                            // 用户可能在输入后立即发送并离页。队列拒收时要能取回最后一次修改。
+                            persistDraft(submittedText, s.draftImages)
+                        }
                         if (task == null) sync.stageOutgoing(member.key, value)
                         else enqueueEditor(task.copy(urgent = s.urgent && s.partnerFocus != null))
                         if (!isSticker) safely { persistDraft("", emptyList()) }

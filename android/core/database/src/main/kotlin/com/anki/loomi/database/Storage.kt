@@ -318,6 +318,10 @@ interface ArchiveDao {
     @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section=:section")
     suspend fun read(key: String, section: String): String?
 
+    /** 本人确认放弃无法读取的编辑稿时，连同其图块清除，保留待取副本和发件箱。 */
+    @Query("DELETE FROM Snapshot WHERE owner=:key AND (section='chat.editor' OR section GLOB 'chat-editor/*')")
+    suspend fun clearEditor(key: String): Unit
+
     /** SQLCipher 按笔保存，按配对分区。单行始终小于 CursorWindow。 */
     @Query("SELECT payload FROM Snapshot WHERE owner=:key AND section GLOB 'board/row/*' ORDER BY section")
     suspend fun boardRows(key: String): List<String>

@@ -136,7 +136,7 @@ fun ChatRoute(
     val draft by vm.draft.collectAsStateWithLifecycle()
     var later by remember(vm) { mutableStateOf(false) }
     LaunchedEffect(vm) { vm.checkRecovered() }
-    if (state.recoveredDraft && !later && LocalMember.current.writable && !hideCycleCards) {
+    if (!state.draftUnavailable && state.recoveredDraft && !later && LocalMember.current.writable && !hideCycleCards) {
         FluentSheet("已恢复一份聊天草稿", { later = true }) {
             Muted("仅本机。请先处理当前输入和引用，取回后仍需手动发送。")
             FluentButton("放入输入框", ButtonStyle.Primary, Modifier.testTag("chat.recovered.take"),
@@ -185,13 +185,15 @@ fun ChatRoute(
             vm.accept(Intent.ClearCycle)
         }
     }
-    LaunchedEffect(vm, pendingLifeText, state.cycleSending) {
+    LaunchedEffect(vm, pendingLifeText, state.cycleSending, state.draftUnavailable) {
+        if (state.draftUnavailable) return@LaunchedEffect
         val text = pendingLifeText ?: return@LaunchedEffect
         if (state.cycleSending || !vm.awaitDraftReady()) return@LaunchedEffect
         vm.accept(Intent.Type(appendLifeText(vm.draft.value, text)))
         consumeLifeText()
     }
-    LaunchedEffect(vm, pendingCycle) {
+    LaunchedEffect(vm, pendingCycle, state.draftUnavailable) {
+        if (state.draftUnavailable) return@LaunchedEffect
         pendingCycle ?: return@LaunchedEffect
         if (!vm.awaitDraftReady()) return@LaunchedEffect
         vm.accept(Intent.AttachCycle(pendingCycle))
@@ -666,7 +668,22 @@ fun ChatScreen(
                             s.bot, if (s.botComposerEnabled()) draft else "", member,
                             pickReceipt = { receiptPicker.launch(arrayOf("image/*")) }, scanPhoto = scanPhoto,
                         ) { send(Intent.Bot(it)) }
-                        if (member.writable) ChatComposer(
+                        if (member.writable && s.draftUnavailable) {
+                            var confirm by remember(member.key) { mutableStateOf(false) }
+                            Muted("聊天草稿读取失败，原稿已保留。请检查剩余空间后重试。")
+                            Row {
+                                Action("重新读取", "draft.reload") { send(Intent.ReloadDraft(false)) }
+                                Action("清除草稿", "draft.discard") { confirm = true }
+                            }
+                            if (confirm) FluentSheet("清除当前聊天草稿？", { confirm = false }) {
+                                Muted("草稿文字和插图将无法找回。待发消息和备份恢复的待取副本会保留。")
+                                Action("确认清除", "draft.discard.confirm") {
+                                    confirm = false
+                                    send(Intent.ReloadDraft(true))
+                                }
+                                Action("取消", "draft.discard.cancel") { confirm = false }
+                            }
+                        } else if (member.writable) ChatComposer(
                             draft = draft,
                             cycle = cycle,
                             onClearCycle = { send(Intent.ClearCycle) },

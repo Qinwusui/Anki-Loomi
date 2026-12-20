@@ -274,12 +274,9 @@ internal class AndroidTransferStore(
             } catch (_: UnsupportedOperationException) {
                 // 部分设备的应用目录禁止硬链接。
             }
-            val temp = File.createTempFile("media-", ".part", dir)
-            try {
+            MediaUse.stage(target) { temp ->
                 source.copyTo(temp, overwrite = true)
                 publish { Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE) }
-            } finally {
-                temp.delete()
             }
         }
     }

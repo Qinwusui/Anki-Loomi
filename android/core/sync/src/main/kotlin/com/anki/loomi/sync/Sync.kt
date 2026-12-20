@@ -457,12 +457,12 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         if (member.value.key == identity.key) removeOriginal(timeline(), identity, id, at)
     }
 
-    /** 与撤回清理共用收件锁，每个进程只需完成一次旧版识别目录清理。 */
-    private var imageReadsCleared = false
+    /** 与撤回清理共用收件锁，每个进程只清理一次异常中断的暂存文件。 */
+    private var interruptedMediaCleared = false
 
     /** 启动即重试，不要求联网，保留未撤回的常规预览缓存。 */
     private suspend fun retryPurges(): Unit = receiveLock.withLock {
-        if (!imageReadsCleared) imageReadsCleared = withContext(io) { context.clearInterruptedImageReads() }
+        if (!interruptedMediaCleared) interruptedMediaCleared = withContext(io) { context.clearInterruptedMedia() }
         val dao = timeline()
         for (pending in dao.pendingPurges()) {
             finishPurge(dao, pending.owner, pending.section, codec.decodeFromString(pending.payload))

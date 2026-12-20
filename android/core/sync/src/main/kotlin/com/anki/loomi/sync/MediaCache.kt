@@ -60,7 +60,11 @@ class MediaCache internal constructor(
     /** 仅在广场发表或账单提交成功后交接上传预览；暂存文件从不参与常规扫描。 */
     suspend fun confirmed(who: Membership, folder: DownloadFolder, id: String, source: File): File = withContext(io) {
         require(folder == DownloadFolder.Plaza || folder == DownloadFolder.Receipt)
-        require(source.parentFile == context.cacheDir && source.canonicalFile.parentFile == context.cacheDir.canonicalFile)
+        val root = if (folder == DownloadFolder.Receipt) {
+            require(source.name.startsWith("receipt-") && source.extension == "bin")
+            ownerDirectory(File(context.cacheDir, RECEIPT_DRAFTS), who.key)
+        } else context.cacheDir
+        require(source.parentFile == root && source.canonicalFile == context.cacheDir.canonicalFile.resolve(source.relativeTo(context.cacheDir)))
         val sid = requireNotNull(api.sessions.first()).sessionId
         require(who.writable)
         verify(who, sid)

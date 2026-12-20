@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -64,7 +65,6 @@ fun PlazaRoute(
     onReplyToChat: (QuotedPost) -> Unit = {},
 ): Unit {
     val vm = koinViewModel<PlazaViewModel>()
-    LaunchedEffect(vm) { vm.resumeMedia() }
     val state by vm.state.collectAsStateWithLifecycle()
     Notices(vm.effects)
     PlazaScreen(
@@ -180,10 +180,11 @@ fun PlazaScreen(
             thread.post.id to thread.replies.filter { it.emoji.isNotBlank() }.groupBy { it.parentId.orEmpty() }
         }
     }
-    val wallByMonth = remember(s.threads, s.media) {
+    // 先按 ID 排版占位，避免用“已经下载”代替“出现在视口”。
+    val wallByMonth = remember(s.threads) {
         s.threads.flatMap { t ->
             val month = Instant.ofEpochSecond(t.post.createdAt).atZone(ZoneId.systemDefault()).format(MONTH_LABEL_FMT)
-            decodeMediaIds(t.post.mediaIdsJson).mapNotNull { mid -> s.media[mid]?.let { month to it } }
+            decodeMediaIds(t.post.mediaIdsJson).map { month to it }
         }.groupBy({ it.first }, { it.second })
     }
 
@@ -256,6 +257,10 @@ fun PlazaScreen(
             item(key = "qzone.header") {
                 SpaceHeaderCard(
                     coverFile = s.media[member.pair.spaceCoverMediaId],
+                    onVisible = {
+                        val id = member.pair.spaceCoverMediaId
+                        if (id.isNotBlank()) send(Intent.VisibleMedia(listOf(id)))
+                    },
                     myName = myName,
                     partnerName = member.partnerName,
                     loveStartDate = member.pair.loveStartDate,
@@ -335,7 +340,10 @@ fun PlazaScreen(
                             )
 
                             GlassCard(
-                                "", "post." + post.id, pick,
+                                "", "post." + post.id, pick.onVisibilityChanged(minFractionVisible = .01f) { visible ->
+                                    if (visible && (mediaIds.isNotEmpty() || "loomi://media/" in post.contentMd))
+                                        send(Intent.VisibleMedia(mediaIds, post.contentMd))
+                                },
                                 overlay = if (highlightAlpha > .001f) {
                                     Brush.linearGradient(
                                         listOf(p.primary.copy(alpha = highlightAlpha), p.loveAccent.copy(alpha = highlightAlpha))
@@ -479,7 +487,7 @@ fun PlazaScreen(
                                                 row.forEachIndexed { colIdx, ap ->
                                                     val idx = rowIdx * 3 + colIdx
                                                     Box(Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(10.dp))
-                                                        .background(p.cardSurface.copy(.5f))) {
+                                                        .background(p.cardSurface.copy(.5f)).loadVisible(ap.mediaId, send)) {
                                                         val file = s.media[ap.mediaId]
                                                         if (file != null) {
                                                             LoomiImage(file, "相册照片",
@@ -533,6 +541,7 @@ fun PlazaScreen(
                                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                                     ) {
                                                         Box(Modifier.fillMaxWidth().height(92.dp).clip(RoundedCornerShape(8.dp))
+                                                            .loadVisible(album.coverMediaId, send)
                                                             .background(Brush.linearGradient(listOf(p.primary.copy(.22f), p.secondary.copy(.22f)))),
                                                             contentAlignment = Alignment.Center) {
                                                             val cover = s.media[album.coverMediaId]
@@ -555,15 +564,20 @@ fun PlazaScreen(
                                 if (wallByMonth.isEmpty()) {
                                     Muted("发带图说说后，这里会自动按月份汇总照片墙")
                                 } else {
-                                    wallByMonth.forEach { (month, files) ->
+                                    wallByMonth.forEach { (month, ids) ->
+                                        val files = ids.mapNotNull { s.media[it] }
                                         Text(month, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = p.primary)
-                                        files.chunked(3).forEach { row ->
+                                        ids.chunked(3).forEach { row ->
                                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                row.forEach { file ->
-                                                    LoomiImage(file, "时光照片",
-                                                        Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(10.dp))
-                                                            .clickable { gallery = GalleryViewer(files, files.indexOf(file).coerceAtLeast(0)) },
-                                                        ContentScale.Crop)
+                                                row.forEach { id ->
+                                                    Box(Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(10.dp))
+                                                        .background(p.cardSurface).loadVisible(id, send)) {
+                                                        s.media[id]?.let { file ->
+                                                            LoomiImage(file, "时光照片", Modifier.fillMaxSize().clickable {
+                                                                gallery = GalleryViewer(files, files.indexOf(file).coerceAtLeast(0))
+                                                            }, ContentScale.Crop)
+                                                        }
+                                                    }
                                                 }
                                                 repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                                             }
@@ -861,6 +875,7 @@ fun PlazaScreen(
 @Composable
 private fun SpaceHeaderCard(
     coverFile: File?,
+    onVisible: () -> Unit,
     myName: String,
     partnerName: String,
     loveStartDate: String,
@@ -874,7 +889,9 @@ private fun SpaceHeaderCard(
     val days = remember(loveStartDate) {
         runCatching { ChronoUnit.DAYS.between(LocalDate.parse(loveStartDate), LocalDate.now()).coerceAtLeast(0) }.getOrNull()
     }
-    GlassSurface(Modifier.fillMaxWidth().testTag("qzone.cover")) {
+    GlassSurface(Modifier.fillMaxWidth().testTag("qzone.cover").onVisibilityChanged(minFractionVisible = .01f) {
+        if (it) onVisible()
+    }) {
         Column {
             Box(Modifier.fillMaxWidth().height(136.dp).background(
                 Brush.linearGradient(listOf(p.primary.copy(.42f), p.secondary.copy(.38f), p.loveAccent.copy(.32f))),
@@ -942,6 +959,10 @@ private fun MonthPill(label: String, active: Boolean, onClick: () -> Unit) {
         fontSize = 11.5.sp, fontWeight = FontWeight.Medium,
     )
 }
+
+/** 相册和照片墙各格单独判定，避免一整面长墙都被视为可见。 */
+private fun Modifier.loadVisible(id: String, send: (Intent) -> Unit): Modifier =
+    onVisibilityChanged(minFractionVisible = .01f) { if (it) send(Intent.VisibleMedia(listOf(id))) }
 
 /** QQ空间自适应照片排布：1张大图、2/4张两列、3/5-9张九宫格。 */
 @Composable
@@ -1026,6 +1047,9 @@ private fun LazyListScope.replies(thread: Thread, reactions: Map<String, List<Re
         val partner = member.partnerName
         val capped = row.showReplyBadge
         Column(Modifier.padding(start = (12 * row.indent).dp).testTag("reply." + row.id)
+            .onVisibilityChanged(minFractionVisible = .01f) { visible ->
+                if (visible && "loomi://media/" in row.content) send(Intent.VisibleMedia(emptyList(), row.content))
+            }
             .drawBehind {
                 drawLine(palette.primary.copy(.35f), Offset.Zero, Offset(0f, size.height), 2.dp.toPx(),
                     pathEffect = if (capped) PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())) else null)

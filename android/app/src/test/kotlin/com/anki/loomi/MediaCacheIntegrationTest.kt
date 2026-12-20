@@ -65,7 +65,8 @@ class MediaCacheIntegrationTest {
         `when`(api.couple()).thenReturn(Couple("pair", status = "active", partnerId = "other"))
         val sync = Sync(api, storage, app, io)
         val member = sync.refresh()
-        val source = File.createTempFile("receipt", ".bin", app.cacheDir).apply { writeText("image") }
+        val source = app.receiptDraft(member.key).apply { parentFile!!.mkdirs(); writeText("image") }
+        val plaza = File.createTempFile("plaza_raw", ".bin", app.cacheDir).apply { writeText("photo") }
         val cache = sync.cache
         val day = 86_400_000L
         val observer = backgroundScope.launch(io) { cache.observe() }
@@ -88,13 +89,15 @@ class MediaCacheIntegrationTest {
             runCurrent()
             assertFalse(receipt.exists())
             assertTrue(source.exists())
-            val photo = cache.confirmed(member, DownloadFolder.Plaza, "shared", source)
+            val photo = cache.confirmed(member, DownloadFolder.Plaza, "shared", plaza)
             app.clearSessionMedia()
             assertFalse(photo.exists())
-            assertTrue(source.exists())
+            assertFalse(source.exists())
+            assertTrue(plaza.exists())
         } finally {
             observer.cancel()
             source.delete()
+            plaza.delete()
             db.close()
         }
     }

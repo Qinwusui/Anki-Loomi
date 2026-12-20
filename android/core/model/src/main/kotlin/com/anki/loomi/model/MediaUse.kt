@@ -2,6 +2,7 @@ package com.anki.loomi.model
 
 import java.io.Closeable
 import java.io.File
+import java.util.UUID
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.currentCoroutineContext
@@ -57,10 +58,41 @@ object MediaUse {
         file !in active && action()
     }
 
-    /** 与发布共用临界区，撤回后旧下载即使已经完成也不得落盘。 */
-    fun revoke(file: File): Boolean = synchronized(active) {
-        active[file]?.forEach { it.revoked = true }
-        !file.exists() || file.delete()
+    /** 同一原件并发下载拥有独立暂存文件。先登记再创建，防止与启动回收交错。 */
+    suspend fun <T> stage(target: File, block: suspend (File) -> T): T {
+        val id = target.nameWithoutExtension
+        require(valid.matches(id) && direct(target))
+        val staging = File(target.parentFile, "$id.download-${UUID.randomUUID()}.part")
+        return pin(staging).use {
+            check(staging.createNewFile())
+            try { block(staging) } finally { staging.delete() }
+        }
+    }
+
+    private val partial = Regex("""([A-Za-z0-9_-]{1,128})[.]download-[a-f0-9-]+[.]part""")
+    private val legacy = Regex("""(?:media|attachment)-[A-Za-z0-9_-]+[.]part""")
+
+    /** 启动时回收进程被杀留下的完整或半写入副本。旧匿名暂存无法关联消息，全部清除。 */
+    fun discardInterrupted(file: File): Boolean {
+        if (!partial.matches(file.name) && !legacy.matches(file.name)) return true
+        return synchronized(active) { file in active || !file.exists() || file.delete() }
+    }
+
+    /** 先使进行中的发布失效，随后按精确 ID 清除多个在途副本和强杀残余。失败保留撤回重试。 */
+    fun revoke(file: File): Boolean {
+        var complete = synchronized(active) {
+            active[file]?.forEach { it.revoked = true }
+            !file.exists() || file.delete()
+        }
+        val dir = file.parentFile ?: return complete
+        if (!dir.exists()) return complete
+        val entries = dir.listFiles() ?: return false
+        for (entry in entries) {
+            val id = partial.matchEntire(entry.name)?.groupValues?.get(1)
+            if (id != file.nameWithoutExtension && !legacy.matches(entry.name)) continue
+            if (!entry.delete() && entry.exists()) complete = false
+        }
+        return complete
     }
 
     /** 登出与解除配对撤销整个分区的在途写入；实际递归删除由既有隐私清理负责。 */
@@ -83,18 +115,15 @@ object MediaUse {
             }
             if (fetch == null) return@use null
             dir.mkdirs()
-            val staging = File.createTempFile("media-", ".part", dir)
-            try {
+            stage(file) { staging ->
                 fetch(staging)
                 currentCoroutineContext().ensureActive()
-                require(staging.length() > 0)
                 synchronized(active) {
                     check(!lease.revoked)
+                    require(staging.length() > 0)
                     Files.move(staging.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
                 }
                 file
-            } finally {
-                staging.delete()
             }
         }
     }

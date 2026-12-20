@@ -108,7 +108,7 @@ class ReadingDatabaseTest {
             `when`(storage.open()).thenReturn(db)
             `when`(api.sessions).thenReturn(flowOf(Session(User("me", gender = "female"), "sid", "", "", 0)))
             val pair = Couple("pair", status = "active", partnerId = "other")
-            `when`(api.couple()).thenReturn(pair, pair, pair.copy(id = "new"))
+            `when`(api.couple()).thenReturn(pair, pair, pair, pair.copy(id = "new"))
             val io = StandardTestDispatcher(testScheduler)
             val sync = Sync(api, storage, app, io)
             val key = sync.refresh().key
@@ -120,6 +120,16 @@ class ReadingDatabaseTest {
             val audio = file("session-media/$key/audio.bin")
             // 进程被终止，未撤回原件的历史识别临时文件也不能留下。
             val interrupted = file("session-media/$key/photo.ocr/image-text-42.part")
+            val partial = file("session-media/$key/audio.download-1.part")
+            // 无法删除的同名目录模拟第一次回收失败。重试标记必须保留至目录可被清理。
+            val blocked = file("session-media/$key/audio.download-2.part/block")
+            val anonymous = file("session-media/$key/media-123.part")
+            val otherPartial = file("media-downloads/$key/plaza-media/media-456.part")
+            val unrecognized = file("session-media/$key/annual-keep.part")
+            val oldReceipt = file("receipt123.bin")
+            val receipt = file("receipt-drafts/$key/receipt-old.bin")
+            val active = file("receipt-drafts/$key/receipt-active.bin")
+            val borrowing = MediaUse.pin(active)
             val originalPhoto = file("session-media/$key/photo.bin")
             fun exported(owner: String, id: String) = app.chatExportDirectory(app.cacheDir.resolve("session-media/$owner/$id.bin"))
                 .resolve("rand/doc").also { it.parentFile!!.mkdirs(); it.writeText("export") }
@@ -130,6 +140,18 @@ class ReadingDatabaseTest {
             val restarted = Sync(api, storage, app, io)
             restarted.refresh()
             assertFalse(interrupted.exists())
+            assertFalse(partial.exists())
+            assertFalse(anonymous.exists())
+            assertFalse(otherPartial.exists())
+            assertTrue(unrecognized.isFile)
+            assertFalse(oldReceipt.exists() || receipt.exists())
+            assertTrue(active.isFile)
+            assertFalse(dao.pendingPurges().isEmpty())
+            assertTrue(blocked.delete())
+            restarted.refresh()
+            assertTrue(dao.pendingPurges().isEmpty())
+            assertTrue(active.isFile)
+            borrowing.close()
             assertTrue(originalPhoto.exists())
             assertFalse(audio.exists())
             assertFalse(exported.exists())
@@ -144,6 +166,7 @@ class ReadingDatabaseTest {
             assertEquals(4L, codec.decodeFromString<Message>(dao.storedPayload(key, 2)!!).recalledAt)
             restarted.refresh()
             assertFalse(retained.exists())
+            assertFalse(active.exists())
             assertTrue(other.exists())
         } finally { db.close() }
     }

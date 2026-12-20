@@ -24,6 +24,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.any
+import org.mockito.Mockito.eq
 import org.mockito.Mockito.`when`
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -57,6 +59,7 @@ class ChatImageIntegrationTest {
             timeline.receive(member.key, listOf(row, recording, text))
             file.parentFile!!.mkdirs()
             file.writeText("invalid")
+            val sound = File(file.parentFile, "recording.bin").apply { writeText("old") }
             val api = mock(Api::class.java)
             val sessions = MutableStateFlow<Session?>(Session(User("me"), "one", "", "", 0))
             `when`(api.sessions).thenReturn(sessions)
@@ -76,12 +79,22 @@ class ChatImageIntegrationTest {
             `when`(sync.timeline()).thenReturn(timeline)
             val transfers = mock(MediaTransfers::class.java)
             `when`(transfers.tasks).thenReturn(MutableStateFlow(emptyList()))
+            `when`(api.downloadAttachment(eq("recording") ?: "", any(File::class.java) ?: file,
+                eq("one") ?: "", any<(Int) -> Unit>() ?: {})).thenAnswer { call ->
+                call.getArgument<File>(1).writeText("new")
+            }
             val vm = ChatViewModel(api, sync, mock(Calls::class.java), app, main, transfers, ChatBillAdapter)
             store.put("chat", vm)
             val book = CreationBook("", 100, emptyList(), emptyList(), emptyMap())
             `when`(sync.chatCreation(member.key, "one", target.source, CreationChange.LoadBills, ChatBillAdapter))
                 .thenThrow(IllegalStateException()).thenReturn(book)
             advanceTimeBy(500)
+            runCurrent()
+            assertEquals(sound, vm.state.value.media["recording"])
+            assertTrue(sound.delete())
+            vm.accept(Intent.VisibleThumbnails(listOf("recording")))
+            runCurrent()
+            assertEquals("new", vm.state.value.media.getValue("recording").readText())
             // 无须连网或可用模型。真实文字和转写入口必须同时绑定当前身份与本机记录。
             val translation = TranslationTarget(member.key, ChatSource("t", 3))
             fun openTranslation() {
@@ -183,6 +196,7 @@ class ChatImageIntegrationTest {
             store.clear()
             db.close()
             file.delete()
+            File(file.parentFile, "recording.bin").delete()
         }
     }
 }

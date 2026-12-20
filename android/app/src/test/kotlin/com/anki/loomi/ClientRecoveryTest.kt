@@ -2,6 +2,8 @@ package com.anki.loomi
 
 import android.app.Application
 import android.net.Uri
+import java.io.File
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import com.anki.loomi.database.ArchiveDao
 import com.anki.loomi.finance.FinanceViewModel
@@ -14,6 +16,8 @@ import com.anki.loomi.plaza.Intent as Plaza
 import com.anki.loomi.plaza.PlazaTab
 import com.anki.loomi.plaza.PlazaViewModel
 import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.MediaCache
+import com.anki.loomi.sync.DownloadFolder
 import com.anki.loomi.sync.LedgerRead
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -71,6 +75,116 @@ class ClientRecoveryTest {
         assertEquals(ReceiptPhase.Empty, vm.state.value.receipt)
         assertEquals(Form(source = "b"), vm.state.value.form)
         vm.viewModelScope.cancel()
+    }
+
+    /** 上传成功不代表已提交。清空、更换、弃稿和窗口销毁应回收各自的唯一暂存文件。 */
+    @Test fun uploadedReceiptStaysPrivateOnlyWhileDraftLives(): Unit = runTest(main) {
+        val session = Session(User("a"), "session", "", "", 0)
+        val sessions = MutableStateFlow<Session?>(session)
+        `when`(api.sessions).thenReturn(sessions)
+        val archive = mock(ArchiveDao::class.java)
+        `when`(sync.archive()).thenReturn(archive)
+        `when`(sync.beginLedgerRead("a/pair")).thenReturn(mock(LedgerRead::class.java))
+        `when`(archive.savedReceipts("a/pair")).thenReturn(emptyList())
+        `when`(api.accounts()).thenReturn(listOf(Account("cash", ownerUserId = "a", poolType = "personal")))
+        `when`(api.transactions()).thenReturn(emptyList())
+        `when`(api.upload(any(File::class.java) ?: File("unused"))).thenReturn(Media("proof"))
+        val store = ViewModelStore()
+        val vm = FinanceViewModel(api, sync, app, main)
+        store.put("ledger", vm)
+        val original = File(app.filesDir, "user.jpg").apply { writeText("user photo") }
+        fun attach(): File {
+            vm.accept(Ledger.AttachReceipt(Uri.fromFile(original), vm.state.value.draftId))
+            runCurrent()
+            assertEquals(ReceiptPhase.Ready, vm.state.value.receipt)
+            val file = vm.state.value.media.getValue("proof")
+            assertEquals(File(app.cacheDir, "receipt-drafts/a/pair"), file.parentFile)
+            assertEquals("user photo", file.readText())
+            return file
+        }
+        try {
+            runCurrent()
+            vm.accept(Ledger.BeginRecord(Form(source = "cash", amount = "1")))
+            val first = attach()
+            val second = attach()
+            assertFalse(first.exists())
+            vm.accept(Ledger.ClearReceipt)
+            runCurrent()
+            assertFalse(second.exists())
+            assertFalse("proof" in vm.state.value.media)
+            val third = attach()
+            vm.accept(Ledger.CancelRecord)
+            runCurrent()
+            assertFalse(third.exists())
+            vm.accept(Ledger.BeginRecord(Form(source = "cash", amount = "1")))
+            val fourth = attach()
+            val request = TransactionInput("cash", "", "expense", 100, receiptMediaId = "proof")
+            `when`(api.transact(request)).thenThrow(IllegalStateException()).thenReturn(Transaction("tx"))
+            val cache = mock(MediaCache::class.java)
+            `when`(sync.cache).thenReturn(cache)
+            val saved = File(app.cacheDir, "media-downloads/a/pair/finance-receipts/proof.bin")
+            `when`(cache.confirmed(sync.member.value, DownloadFolder.Receipt, "proof", fourth)).thenAnswer {
+                saved.apply { parentFile!!.mkdirs(); writeText("saved") }
+            }
+            vm.accept(Ledger.Record)
+            runCurrent()
+            assertTrue(fourth.isFile)
+            assertEquals(ReceiptPhase.Ready, vm.state.value.receipt)
+            vm.accept(Ledger.Record)
+            runCurrent()
+            assertFalse(fourth.exists())
+            assertEquals(saved, vm.state.value.media["proof"])
+            saved.delete()
+            val logout = attach()
+            sessions.value = null
+            runCurrent()
+            assertFalse(logout.exists())
+            sessions.value = session
+            val last = attach()
+            store.clear()
+            runCurrent()
+            assertFalse(last.exists())
+            assertTrue(original.isFile)
+        } finally {
+            store.clear()
+            original.delete()
+        }
+    }
+
+    /** 返回广场不能因为列表重新绑定就下载全部刚删除的图片。 */
+    @Test fun plazaOnlyFetchesVisiblePosts(): Unit = runTest(main) {
+        val archive = mock(ArchiveDao::class.java)
+        val cache = mock(MediaCache::class.java)
+        `when`(sync.archive()).thenReturn(archive)
+        `when`(sync.cache).thenReturn(cache)
+        val files = listOf("visible", "below").associateWith { File(app.cacheDir, "$it.bin") }
+        val posts = files.keys.map { Post(id = it, mediaIdsJson = codec.encodeToString(listOf(it))) }
+        `when`(api.posts()).thenReturn(posts)
+        `when`(api.albums()).thenReturn(emptyList())
+        `when`(api.guestbook()).thenReturn(emptyList())
+        for ((id, file) in files) {
+            `when`(api.reactions(id)).thenReturn(emptyList())
+            `when`(cache.download(sync.member.value, DownloadFolder.Plaza, id)).thenAnswer {
+                file.apply { writeText(id) }
+            }
+        }
+        val vm = PlazaViewModel(api, sync, app, main)
+        try {
+            runCurrent()
+            assertTrue(vm.state.value.media.isEmpty())
+            vm.accept(Plaza.VisibleMedia(listOf("visible")))
+            runCurrent()
+            val visible = files.getValue("visible")
+            assertEquals("visible", visible.readText())
+            assertTrue(visible.delete())
+            vm.accept(Plaza.VisibleMedia(listOf("visible")))
+            runCurrent()
+            assertEquals("visible", visible.readText())
+            assertFalse(files.getValue("below").exists())
+        } finally {
+            vm.viewModelScope.cancel()
+            files.values.forEach(File::delete)
+        }
     }
 
     @Test fun partialPlazaFailurePreservesLastSuccessfulAlbums(): Unit = runTest(main) {

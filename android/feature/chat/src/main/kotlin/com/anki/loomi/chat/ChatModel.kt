@@ -644,6 +644,7 @@ class ChatViewModel(
     private val prefetching = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val thumbnailSlots = Semaphore(3)
     private var thumbnailIds: Set<String> = emptySet()
+    private var playbackIds: Set<String> = emptySet()
     private var pendingUris: Set<String> = emptySet()
     private val opened = ArrayDeque<Pair<String, OpenedMedia>>()
     private val decodedCache = HashMap<Long, Pair<String, Message>>()
@@ -922,6 +923,10 @@ class ChatViewModel(
             }.onEach { (decoded, items, _, thumbnails) ->
                 cycles.reconcile(items)
                 thumbnailIds = thumbnails
+                // 与页面一次性更新，避免每次滚动为了核对语音而遍历整段历史。
+                playbackIds = decoded.mapNotNullTo(hashSetOf()) { row ->
+                    row.mediaId?.takeIf { row.recalledAt == null && (row.msgType == "voice" || row.msgType == "sticker") }
+                }
                 prefetchMedia(decoded)
             }.combine(tasks) { page, jobs -> page.copy(items = page.items.withProgress(jobs)) }
                 .combine(sync.reading.filter { it.owner == member.key }.map { it.partnerThrough }.distinctUntilChanged()) { page, through ->
@@ -1056,6 +1061,16 @@ class ChatViewModel(
     /** 服务端声明过的可见缩略图才联网。无预览的媒体与旧消息仅查询已有缓存。 */
     private fun showThumbnails(ids: List<String>) {
         for (id in ids.distinct()) {
+            if (id in playbackIds) {
+                perform {
+                    val known = state.value.media[id]
+                    if (known != null && withContext(io) { known.isFile && known.length() > 0 }) return@perform
+                    // 先卸载旧播放器，确保同一路径重新下载后也会重新创建播放器。
+                    if (known != null) reduce { copy(media = media - id) }
+                    if (id !in expiredMedia && state.value.items.containsAttachment(id)) prefetchQuoteMedia(id)
+                }
+                continue
+            }
             if (!attachmentId.matches(id) || id in state.value.media || !prefetching.add(id)) continue
             perform {
                 try {

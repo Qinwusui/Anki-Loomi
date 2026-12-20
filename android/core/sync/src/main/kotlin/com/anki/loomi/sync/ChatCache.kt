@@ -7,6 +7,7 @@ import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.UUID
 
 private val mediaName = Regex("[A-Za-z0-9_-]{1,128}")
 
@@ -31,20 +32,45 @@ fun imageTextDirectory(cache: File, id: String): File {
     return File(cache, "$id.ocr")
 }
 
-/** 启动时清除旧版识别在进程中断时遗留的专属目录，即使原消息未被撤回。 */
-internal fun Context.clearInterruptedImageReads(): Boolean {
-    fun File.partitions(): List<File> = listFiles().orEmpty().filter {
-        mediaName.matches(it.name) && !Files.isSymbolicLink(it.toPath()) && it.isDirectory
+internal const val RECEIPT_DRAFTS = "receipt-drafts"
+
+/** 单笔账单表单独占凭证路径。交接之前不出现在常规清理范围内。 */
+fun Context.receiptDraft(owner: String): File =
+    File(ownerDirectory(File(cacheDir, RECEIPT_DRAFTS), owner), "receipt-${UUID.randomUUID()}.bin")
+
+/** 启动清理下载、旧版识别和未交接的进程暂存，当前进程正在写入或展示的凭证不能删。 */
+internal fun Context.clearInterruptedMedia(): Boolean {
+    fun File.partitions(): List<File> {
+        if (Files.isSymbolicLink(toPath())) return emptyList()
+        return listFiles().orEmpty().filter {
+            mediaName.matches(it.name) && !Files.isSymbolicLink(it.toPath()) && it.isDirectory
+        }
     }
     var complete = true
     for (account in File(cacheDir, "session-media").partitions()) {
         for (pair in account.partitions()) {
             for (entry in pair.listFiles().orEmpty()) {
+                if (!MediaUse.discardInterrupted(entry)) complete = false
                 if (entry.extension != "ocr" || !mediaName.matches(entry.nameWithoutExtension) ||
                     Files.isSymbolicLink(entry.toPath()) || !entry.isDirectory) continue
                 if (!entry.deleteRecursively()) complete = false
             }
         }
+    }
+    for (account in File(cacheDir, DOWNLOADS).partitions()) {
+        for (pair in account.partitions()) for (folder in pair.partitions()) {
+            for (file in folder.listFiles().orEmpty()) if (!MediaUse.discardInterrupted(file)) complete = false
+        }
+    }
+    for (account in File(cacheDir, RECEIPT_DRAFTS).partitions()) {
+        for (pair in account.partitions()) for (file in pair.listFiles().orEmpty()) {
+            if (file.extension == "bin" && !MediaUse.whenIdle(file) { file.delete() || !file.exists() }) complete = false
+        }
+    }
+    // 仅旧版表单使用该前缀，原始选图或系统相机文件不在此范围。
+    val oldReceipt = Regex("""receipt[0-9]+[.]bin""")
+    for (file in cacheDir.listFiles().orEmpty()) {
+        if (oldReceipt.matches(file.name) && !file.delete() && file.exists()) complete = false
     }
     return complete
 }
@@ -79,7 +105,7 @@ private fun File.dropPartition(): Unit {
 
 /** 登出清理与在途下载失效共用入口，不影响 24 小时导出期限。 */
 fun Context.clearSessionMedia(): Unit {
-    for (name in listOf("session-media", DOWNLOADS)) {
+    for (name in listOf("session-media", DOWNLOADS, RECEIPT_DRAFTS)) {
         val root = File(cacheDir, name)
         MediaUse.invalidate(root)
         root.dropPartition()
@@ -89,7 +115,8 @@ fun Context.clearSessionMedia(): Unit {
 /** 仅清理应用私有的账号分区，绝不遍历用户选择的原始文件。 */
 internal fun Context.clearArchivedChat(uid: String, keep: String): Unit {
     require(mediaName.matches(uid))
-    val roots = listOf(File(cacheDir, "session-media"), File(cacheDir, DOWNLOADS), File(filesDir, "chat-drafts"),
+    val roots = listOf(File(cacheDir, "session-media"), File(cacheDir, DOWNLOADS),
+        File(cacheDir, RECEIPT_DRAFTS), File(filesDir, "chat-drafts"),
         File(noBackupFilesDir, "chat-media"))
     for (root in roots) {
         val user = File(root, uid)

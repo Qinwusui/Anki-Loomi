@@ -161,29 +161,48 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
         upload?.cancel()
         reduce { copy(receipt = ReceiptPhase.Uploading, form = form.copy(receiptMediaId = "")) }
         upload = perform {
-            var pending: File? = null
+            val file = context.receiptDraft(owner.key)
+            val lease = MediaUse.pin(file)
+            var id = ""
             try {
-                val tmp = withContext(io) {
-                    val file = File.createTempFile("receipt", ".bin", context.cacheDir)
-                    pending = file
+                val login = requireNotNull(api.sessions.first())
+                require(login.user.id == owner.uid && owner.writable && sync.member.value.key == owner.key)
+                // 草稿没有持久化表单，生命周期绑定当前编辑、窗口、登录及配对四个边界。
+                launch {
+                    combine(sync.member, api.sessions) { who, session ->
+                        who.key == owner.key && who.writable && session?.sessionId == login.sessionId &&
+                            session.user.id == owner.uid
+                    }.first { active -> !active }
+                    this@perform.cancel()
+                }
+                withContext(io) {
+                    file.parentFile!!.mkdirs()
+                    check(file.createNewFile())
                     requireNotNull(context.contentResolver.openInputStream(intent.uri)).use { input ->
                         file.outputStream().use { out -> input.copyTo(out) }
                     }
-                    file
                 }
-                val m = api.upload(tmp)
+                id = api.upload(file).id
                 ensureActive()
-                // 账单尚未提交时，预览保留在暂存区，不交给可清理的下载目录。
-                if (state.value.draftId == intent.draftId) pending = null
-                reduce {
-                    if (draftId != intent.draftId) this else copy(receipt = ReceiptPhase.Ready,
-                        form = form.copy(receiptMediaId = m.id), media = media + (m.id to tmp))
-                }
+                require(id.isNotBlank() && state.value.draftId == intent.draftId)
+                reduce { copy(receipt = ReceiptPhase.Ready,
+                    form = form.copy(receiptMediaId = id), media = media + (id to file)) }
+                // 提交失败仍可继续编辑。交接成功、换图、移除和弃稿都由取消释放本次借用。
+                awaitCancellation()
             } finally {
-                pending?.delete()
-                if (isActive) reduce {
-                    if (draftId == intent.draftId && receipt == ReceiptPhase.Uploading) copy(receipt = ReceiptPhase.Failed) else this
+                coroutineContext.cancelChildren()
+                val failed = isActive
+                reduce {
+                    when {
+                        media[id] == file -> copy(media = media - id,
+                            receipt = if (form.receiptMediaId == id) ReceiptPhase.Empty else receipt,
+                            form = if (form.receiptMediaId == id) form.copy(receiptMediaId = "") else form)
+                        failed && draftId == intent.draftId && receipt == ReceiptPhase.Uploading ->
+                            copy(receipt = ReceiptPhase.Failed)
+                        else -> this
+                    }
                 }
+                withContext(NonCancellable + io) { lease.use { file.delete() } }
             }
         }
     }
@@ -229,10 +248,9 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
                         api.transact(s.request(sync.member.value.uid))
                         val id = s.form.receiptMediaId
                         val local = s.media[id]
-                        if (local != null && local.parentFile == context.cacheDir) safely {
+                        if (local != null && s.receipt == ReceiptPhase.Ready) safely {
                             val copy = sync.cache.confirmed(owner, DownloadFolder.Receipt, id, local)
                             reduce { copy(media = media + (id to copy)) }
-                            withContext(io) { local.delete() }
                         }
                         resetDraft(Form())
                         reload()

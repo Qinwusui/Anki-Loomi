@@ -175,6 +175,12 @@ class ChatMediaUiTest {
     }
 
     /** 引擎不可用时原气泡保留播放控件。关闭面板只恢复阅读，不自动重试或发送。 */
+    @Test fun voiceReturningToViewportRevalidatesStaleFile(): Unit {
+        state = received("voice", null).copy(pageReady = true, media = mapOf("raw" to File("/removed.bin")))
+        open()
+        ui.runOnIdle { assertTrue(events.contains(Intent.VisibleThumbnails(listOf("raw")))) }
+    }
+
     @Test fun failedVoiceRecognitionKeepsPlaybackAvailable(): Unit {
         val target = ChatVoice(member.key, ChatSource("m", 1), "raw")
         state = received("voice", null).copy(pageReady = true, media = mapOf("raw" to File("/recording.mp4")),

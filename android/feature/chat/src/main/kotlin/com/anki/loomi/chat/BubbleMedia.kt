@@ -51,6 +51,8 @@ internal fun MutableSet<String>.addVisibleThumbnails(item: BubbleItem): Unit {
     if (item.recalled) return
     item.quoteMediaId?.let { add(it) }
     if (item.transfer != null) return
+    // 语音和贴纸无独立缩略图，回到视口时需要重新核对离屏期间可能清理的副本。
+    if (item.seq > 0 && (item.msgType == "voice" || item.msgType == "sticker")) item.mediaId?.let(::add)
     if (item.msgType == "image" || item.msgType == "video" || item.msgType == "file") {
         item.attachments.previewId(item.mediaId)?.let { add(it) }
     }

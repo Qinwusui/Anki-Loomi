@@ -58,6 +58,8 @@ data class State(
 )
 
 sealed interface Intent {
+    /** 只请求当前进入视口的封面、照片或正文中的图片。 */
+    data class VisibleMedia(val ids: List<String>, val markdown: String = "") : Intent
     data class SelectTab(val tab: PlazaTab) : Intent
     data class SelectFilter(val filter: FeedFilter) : Intent
     data class SelectMonth(val month: String) : Intent
@@ -134,20 +136,17 @@ class PlazaViewModel(
         }
     }
 
-    /** 恢复导航栈保留的页面时，只补回已被清理的展示副本。 */
-    internal suspend fun resumeMedia(): Unit {
-        val known = state.value.media
-        val missing = withContext(io) { known.filterValues { !it.isFile }.keys }
-        if (missing.isEmpty() || sync.member.value.key != owner.key) return
-        reduce { copy(media = media - missing) }
-        prefetchIds(missing)
-    }
-
-    private fun prefetchIds(ids: Iterable<String>) {
+    /** 只核对可见内容。切回页面不遍历旧媒体地图，也不补回已离屏的清理项。 */
+    private fun visibleMedia(intent: Intent.VisibleMedia) {
+        val ids = intent.ids.toMutableSet()
+        for (match in mdMediaRegex.findAll(intent.markdown)) ids.add(match.groupValues[1])
         ids.forEach { id ->
-            if (id.isBlank() || state.value.media.containsKey(id) || !prefetching.add(id)) return@forEach
+            if (id.isBlank() || !prefetching.add(id)) return@forEach
             perform {
                 try {
+                    val known = state.value.media[id]
+                    if (known != null && withContext(io) { known.isFile && known.length() > 0 }) return@perform
+                    if (known != null) reduce { copy(media = media - id) }
                     val file = sync.cache.download(owner, DownloadFolder.Plaza, id)
                     reduce { copy(media = media + (id to file)) }
                 } catch (error: CancellationException) {
@@ -164,18 +163,6 @@ class PlazaViewModel(
     private fun render(posts: List<Post>, rows: List<Reaction>) {
         val grouped = rows.groupBy { it.postId }
         reduce { copy(threads = posts.map { Thread(it, grouped[it.id].orEmpty()) }) }
-        val ids = buildSet {
-            val coverId = sync.member.value.pair.spaceCoverMediaId
-            if (coverId.isNotBlank()) add(coverId)
-            posts.forEach { post ->
-                decodeMediaIds(post.mediaIdsJson).forEach(::add)
-                mdMediaRegex.findAll(post.contentMd).forEach { add(it.groupValues[1]) }
-            }
-            rows.forEach { r ->
-                mdMediaRegex.findAll(r.content).forEach { add(it.groupValues[1]) }
-            }
-        }
-        prefetchIds(ids)
     }
 
     /** 一个分区失败时保留上次成功结果，不取消其他分区的加载。 */
@@ -203,7 +190,6 @@ class PlazaViewModel(
                 val photos = api.albumPhotos(aid)
                 ensureActive()
                 reduce { copy(albumPhotos = albumPhotos + (aid to photos), failedAlbum = null) }
-                prefetchIds(photos.map { it.mediaId })
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -222,7 +208,6 @@ class PlazaViewModel(
                 section(PlazaTab.Albums) {
                     val albums = api.albums()
                     reduce { copy(albums = albums) }
-                    prefetchIds(albums.mapNotNull { it.coverMediaId.takeIf(String::isNotBlank) })
                 }
             }
             launch {
@@ -303,6 +288,7 @@ class PlazaViewModel(
 
     override fun accept(intent: Intent) {
         when (intent) {
+            is Intent.VisibleMedia -> visibleMedia(intent)
             is Intent.SelectTab -> reduce { copy(tab = intent.tab) }
             is Intent.SelectFilter -> reduce { copy(filter = intent.filter) }
             is Intent.SelectMonth -> reduce { copy(monthFilter = intent.month) }

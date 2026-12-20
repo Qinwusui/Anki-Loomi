@@ -1877,6 +1877,24 @@ class FluentHostTest {
         node("post.draft").assertIsDisplayed()
     }
 
+    /** 首次进入和长列表滚动时只请求出现在视口里的说说图片。 */
+    @Test fun plazaRecoversOnlyVisibleMedia(): Unit {
+        val state = Plaza(threads = List(40) { index ->
+            PostThread(Post(id = "row$index", mediaIdsJson = """["photo$index"]"""), emptyList())
+        })
+        val requested = mutableSetOf<String>()
+        paired {
+            PlazaScreen(state) { if (it is PlazaIntent.VisibleMedia) requested.addAll(it.ids) }
+        }
+        node("plaza.list").performScrollToNode(hasTestTag("post.row0"))
+        ui.runOnIdle {
+            assertTrue("photo0" in requested)
+            assertFalse("photo39" in requested)
+        }
+        node("plaza.list").performScrollToNode(hasTestTag("post.row39"))
+        ui.runOnIdle { assertTrue("photo39" in requested) }
+    }
+
     @Test fun publishViaSheetAndReact() {
         val post = Post(id = "a", contentMd = "日落")
         val reactions = listOf(Reaction(id = "b", postId = "a", depth = 4, emoji = "👏"))

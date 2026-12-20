@@ -4,6 +4,8 @@ import com.anki.loomi.model.MediaUse
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Rule
@@ -52,6 +54,37 @@ class MediaCacheTest {
         Files.createSymbolicLink(alias.toPath(), file.toPath())
         assertNull(alias.candidate(CacheType.Image, true))
         assertTrue(file.isFile)
+    }
+
+    /** 同一原件并发请求独立暂存，撤回即删除在途副本，其他原件仍可完成。 */
+    @Test fun withdrawalDropsAllMatchingPartialsOnly(): Unit = runTest {
+        val ready = List(3) { CompletableDeferred<File>() }
+        val release = CompletableDeferred<Unit>()
+        val downloads = listOf("one", "one", "one-more").mapIndexed { i, id ->
+            async {
+                try {
+                    MediaUse.cached(temporary.root, id) {
+                        it.writeText("partial")
+                        ready[i].complete(it)
+                        release.await()
+                    }
+                } catch (_: IllegalStateException) { null }
+            }
+        }
+        val files = ready.map { it.await() }
+        assertEquals(3, files.distinct().size)
+        for (file in files) {
+            assertTrue(MediaUse.discardInterrupted(file))
+            assertTrue(file.isFile)
+        }
+        assertTrue(MediaUse.revoke(File(temporary.root, "one.bin")))
+        assertFalse(files[0].exists() || files[1].exists())
+        assertTrue(files[2].isFile)
+        release.complete(Unit)
+        assertNull(downloads[0].await())
+        assertNull(downloads[1].await())
+        assertEquals("partial", downloads[2].await()?.readText())
+        assertFalse(File(temporary.root, "one.bin").exists())
     }
 
     @Test fun withdrawalDuringDownloadDoesNotRecreateTheFile(): Unit = runTest {

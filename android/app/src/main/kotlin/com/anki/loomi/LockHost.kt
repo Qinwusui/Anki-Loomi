@@ -59,7 +59,7 @@ private class Challenge(val before: LockSession, val target: LockArea?, val chan
 }
 
 /** 选择器结果仅暂存在发起它的 Activity，不写入 Bundle，也不在锁定期间调用业务回调。 */
-private class Picker(val code: Int, val owner: Long, val before: LockSession) {
+private class Picker(val code: Int, val registryCode: Int, val owner: Long, val before: LockSession) {
     var deliver: (() -> Unit)? = null
 }
 
@@ -129,16 +129,28 @@ internal class LockHost(
         saved?.getIntArray(REJECTED_PICKERS)?.forEach { pendingDiscard.add(it) }
     }
 
-    /** ActivityResultRegistry 的系统选择器使用非负请求码。 */
-    fun launching(code: Int): Unit {
+    /**
+     * ActivityResultRegistry 会复用注册请求码。若旧结果仍在路上，使用独立系统码，
+     * 不删除旧拒收标记。未保护且无冲突时完整沿用系统路由，启动失败也不替换原请求。
+     */
+    fun launch(registryCode: Int, start: (Int) -> Unit): Unit {
+        if (registryCode < 0 || registryCode == CREDENTIAL) return start(registryCode)
         val state = DeviceLock.state.value
-        if (code >= 0 && code != CREDENTIAL && state.options.protected && !state.locked) {
-            val area = scopes.values.lastOrNull()
-            val required = state.grants.filterTo(mutableSetOf()) { it == LockArea.App || it == area }
-            if (picker != null) abandon()
-            pendingDiscard.remove(code)
-            picker = Picker(code, DeviceLock.identity, state.copy(grants = required))
+        val collision = registryCode in pendingDiscard || picker?.code == registryCode
+        if (!state.options.protected && !collision) return start(registryCode)
+        // AndroidX 的注册从 65536 起，系统凭据码为 6012，映射优先使用两者间的空闲区间。
+        var code = if (collision) 8192 else registryCode
+        while (code in pendingDiscard || code == picker?.code) code++
+        val area = scopes.values.lastOrNull()
+        val required = state.grants.filterTo(mutableSetOf()) { it == LockArea.App || it == area }
+        val request = Picker(code, registryCode, DeviceLock.identity, state.copy(grants = required))
+        start(code)
+        if (state.locked) {
+            pendingDiscard.add(code)
+            return
         }
+        if (picker != null) abandon()
+        picker = request
     }
 
     /** 只有被遮住的选择器页面保留原注册，其他入口实时使用当前策略。 */
@@ -149,7 +161,7 @@ internal class LockHost(
     }
 
     /** 返回 true 时结果已经接管，不能再次交给原注册。 */
-    fun result(code: Int, result: Int, deliver: () -> Unit): Boolean {
+    fun result(code: Int, result: Int, deliver: (Int) -> Unit): Boolean {
         if (code == CREDENTIAL) {
             if (!credential) return true
             credential = false
@@ -163,7 +175,7 @@ internal class LockHost(
             abandon()
             return true
         }
-        pending.deliver = deliver
+        pending.deliver = { deliver(pending.registryCode) }
         updatePicker()
         return true
     }

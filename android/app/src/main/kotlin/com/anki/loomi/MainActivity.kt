@@ -122,14 +122,18 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     @Deprecated("系统入口，由 ActivityResultRegistry 调用")
     override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?): Unit {
-        super.startActivityForResult(intent, requestCode, options)
-        protection.launching(requestCode)
+        protection.launch(requestCode) { systemCode ->
+            super.startActivityForResult(intent, systemCode, options)
+        }
     }
 
     @Suppress("DEPRECATION")
     @Deprecated("系统入口，验证后交给 ActivityResultRegistry")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Unit {
-        if (!protection.result(requestCode, resultCode) { super.onActivityResult(requestCode, resultCode, data) }) {
+        val handled = protection.result(requestCode, resultCode) { registryCode ->
+            super.onActivityResult(registryCode, resultCode, data)
+        }
+        if (!handled) {
             super.onActivityResult(requestCode, resultCode, data)
         }
     }

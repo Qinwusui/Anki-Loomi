@@ -46,6 +46,13 @@ class DeviceLockTest {
     private val app: Application = RuntimeEnvironment.getApplication()
     private val options = LockOptions(app = true, ledger = true, album = true)
 
+    /** 捕获宿主真正交给系统而非注册表的请求码。 */
+    private fun LockHost.launching(registryCode: Int): Int {
+        var systemCode: Int? = null
+        launch(registryCode) { systemCode = it }
+        return requireNotNull(systemCode)
+    }
+
     @Test fun postedAndIncomingNoticesStayRedactedAfterUserPresent(): Unit = runTest {
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         DeviceLock.install(app, backgroundScope)
@@ -281,6 +288,68 @@ class DeviceLockTest {
             assertTrue(delivered)
         } finally {
             after.destroy()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    /** 重建时旧选择器仍未返回，新身份再次启动同一注册不能覆盖旧结果的拒收标记。 */
+    @Test fun reusedRegistryCodeDoesNotAcceptPreviousOwnersLateResult(): Unit = runTest {
+        DeviceLock.install(app, backgroundScope)
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val code = 91006
+        try {
+            for (oldFirst in listOf(true, false)) {
+                DeviceLock.bind("me", "pair")
+                DeviceLock.configure(options)
+                DeviceLock.grant(LockArea.App, DeviceLock.state.value.epoch)
+                val old = LockHost(controller.get()) {}
+                val staleCode = old.launching(code)
+                val saved = Bundle()
+                old.save(saved)
+                old.destroy()
+                DeviceLock.bind("other", "new")
+                DeviceLock.grant(LockArea.App, DeviceLock.state.value.epoch)
+                val current = LockHost(controller.get()) {}
+                current.restore(saved)
+                val freshCode = current.launching(code)
+                assertNotEquals(staleCode, freshCode)
+                val received = mutableListOf<Int>()
+                fun stale() = assertTrue(current.result(staleCode, -1) { fail("旧选择器的数据交给了新身份") })
+                if (oldFirst) stale()
+                assertTrue(current.result(freshCode, -1) { received.add(it) })
+                if (!oldFirst) stale()
+                assertEquals(listOf(code), received)
+                current.destroy()
+            }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    /** 无保护时普通请求直接交回注册表。停用保护前遗留的旧系统码仍隔离到原结果返回。 */
+    @Test fun unprotectedPickerBypassesMappingExceptForRestoredConflict(): Unit = runTest {
+        DeviceLock.install(app, backgroundScope)
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val host = LockHost(controller.get()) {}
+        val code = 91007
+        try {
+            DeviceLock.configure(LockOptions())
+            assertEquals(code, host.launching(code))
+            assertFalse(host.result(code, -1) { fail("普通选择被拦截") })
+            DeviceLock.configure(options)
+            val stale = host.launching(code)
+            host.abandon()
+            DeviceLock.configure(LockOptions())
+            val fresh = host.launching(code)
+            assertNotEquals(stale, fresh)
+            assertTrue(host.result(stale, -1) { fail("旧结果不应回放") })
+            var registry: Int? = null
+            assertTrue(host.result(fresh, -1) { registry = it })
+            assertEquals(code, registry)
+            assertEquals(code, host.launching(code))
+            assertFalse(host.result(code, -1) { fail("后续普通请求被拦截") })
+        } finally {
+            host.destroy()
             controller.pause().stop().destroy()
         }
     }

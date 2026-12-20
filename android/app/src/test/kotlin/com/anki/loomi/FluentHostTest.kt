@@ -95,6 +95,23 @@ import org.mockito.Mockito
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class, qualifiers = "w390dp-h844dp")
 class FluentHostTest {
+    /** 重试另一项时，当前冲突编辑器必须保留本人尚未提交的新输入。 */
+    @Test fun retryOtherRowKeepsConflictTyping(): Unit {
+        val base = TodoItem("a", "other", 1, Todo("原始"))
+        val change = taskEdit(base, Todo("我的修改"), base.task.title.changesTo("我的修改"), null)
+        val edit = LifeEdit(change, 0, state = EditState.Conflict)
+        val latest = base.copy(revision = 2, task = Todo("更新"))
+        val other = edit.copy(token = "other", state = EditState.Failed)
+        var view by mutableStateOf(LifeHomeState(preferences = LifePreferences(), edits = listOf(edit, other),
+            editsOwner = member.key, todos = TodoState(ready = true, online = true, rows = listOf(latest))))
+        paired { LifeHomeScreen(view, { view = view.copy(resolving = setOf(other.token)) }, {}, {}, {}) }
+        node("life.pending").performClick()
+        node("edit.review.${edit.token}").performScrollTo().performClick()
+        node("todo.title").performScrollTo().performTextReplacement("再编辑")
+        node("edit.retry.other").performScrollTo().performClick()
+        node("todo.title").assertTextContains("再编辑")
+        node("edit.retry.other").assertIsNotEnabled()
+    }
     /** 旧勾选不能套在移动后的行上，待处理重新点选才生成新版本提交。 */
     @Test fun reselectTaskConflictAgainstCurrentRevision(): Unit {
         val base = TodoItem("a", "other", 1, Todo("原始", listOf(TodoStep("旧内容"))))

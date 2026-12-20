@@ -267,7 +267,7 @@ fun LifeHomeScreen(
         Panel.Pending -> FluentSheet("待处理", ::close, Modifier.testTag("life.inbox")) {
             if (state.editReadFailed) LifeButton("同步记录读取失败 · 重试", "edit.reload") { send(LifeAction.Refresh) }
             edits.forEach { row ->
-                key(row.token) { EditReview(row, calendar, tasks, !state.resolving && member.writable, send) }
+                key(row.token) { EditReview(row, calendar, tasks, row.token !in state.resolving && member.writable, send) }
             }
             if (lines.pending) {
                 LifeButton("双人下棋 · ${lines.pendingLabel()}", "lines.pending") { open(LifeShortcut.Lines) }

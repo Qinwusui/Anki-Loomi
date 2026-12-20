@@ -5,6 +5,8 @@ import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.Sync
 import com.anki.loomi.sync.EditChoice
+import com.anki.loomi.sync.EditState
+import com.anki.loomi.sync.LifeEdits
 import com.anki.loomi.sync.EventEdit
 import com.anki.loomi.sync.LifeEdit
 import com.anki.loomi.sync.TaskEdit
@@ -109,7 +111,7 @@ data class LifeHomeState(
     val dates: List<AgendaDate> = emptyList(),
     val failedMessages: Int = 0,
     val edits: List<LifeEdit> = emptyList(), val editsOwner: String = "",
-    val resolving: Boolean = false,
+    val resolving: Set<String> = emptySet(),
     val editReadFailed: Boolean = false,
     val datesFailed: Boolean = false,
     val localFailed: Boolean = false,
@@ -136,7 +138,7 @@ internal class LifeHomeModel(
     private var active: Job? = null
     private var session = ""
     private var watching: Job? = null
-    private var resolving: Job? = null
+    private val resolutions = mutableMapOf<String, Job>()
     private var refresh: Job? = null
     private var rows = emptyList<Entry>()
 
@@ -193,9 +195,10 @@ internal class LifeHomeModel(
             }
             LifeAction.Stop -> {
                 watching?.cancel()
-                resolving?.cancel()
+                resolutions.values.toList().forEach { it.cancel() }
+                resolutions.clear()
                 session = ""
-                reduce { copy(edits = emptyList(), resolving = false) }
+                reduce { copy(edits = emptyList(), resolving = emptySet()) }
                 calendar.stop()
                 todos.stop()
                 travel.stop()
@@ -249,19 +252,24 @@ internal class LifeHomeModel(
         }
     }
 
-    /** 本人处理只作用于这份仍在列表里的修改，退出页面立刻停止。 */
+    /** 本人处理按提交编号独立占用，其他表单不退出组合，退出页面时一起停止。 */
     private fun resolve(intent: LifeAction.Resolve): Unit {
-        if (state.value.resolving || intent.row !in state.value.edits || session.isBlank()) return
+        val token = intent.row.token
+        if (token in state.value.resolving || intent.row !in state.value.edits || session.isBlank()) return
         val sid = session
-        reduce { copy(resolving = true) }
-        resolving = perform {
+        reduce { copy(resolving = resolving + token) }
+        val operation = perform {
             try {
-                sync.edits.resolve(owner, sid, intent.row, intent.choice)
-                if (isActive && sid == session && intent.choice == EditChoice.Copy) emit("已另存本机日程")
+                val notice = sync.edits.resolveWithNotice(owner, sid, intent)
+                if (isActive && sid == session && notice != null) emit(notice)
             } finally {
-                if (isActive && sid == session) reduce { copy(resolving = false) }
+                if (isActive && sid == session) {
+                    resolutions.remove(token)
+                    reduce { copy(resolving = resolving - token) }
+                }
             }
         }
+        if (operation.isActive) resolutions[token] = operation
     }
 
     /** 日期跨日或双方约定改变时仅重算本地日期，聊天只观察发送失败数。 */
@@ -360,5 +368,17 @@ internal class LifeHomeModel(
                 reduce { copy(preferences = next) }
             } finally { reduce { copy(saving = false) } }
         }
+    }
+}
+
+/** 失败状态未变化时也反馈本次手动重试，成功或转入其他状态由列表自身展示。 */
+internal suspend fun LifeEdits.resolveWithNotice(owner: String, session: String, intent: LifeAction.Resolve): String? {
+    resolve(owner, session, intent.row, intent.choice)
+    return when (intent.choice) {
+        EditChoice.Copy -> "已另存本机日程"
+        EditChoice.Discard -> null
+        EditChoice.Retry -> if (rows(owner, session).any {
+            it.token == intent.row.token && it.state == EditState.Failed
+        }) "本次同步仍未成功，已保留修改，请联网后重试" else null
     }
 }

@@ -46,10 +46,78 @@ import org.robolectric.annotation.SQLiteMode
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class ChatCreationStoreTest {
+    /** A 的回执挂起，B 仍可放弃且不能从批次旧快照继续投递。 */
+    @Test fun discardBeforeDispatchWhileEarlierReceiptBlocked(): Unit = database {
+        val other = event.copy(id = "second")
+        val second = LifeEdit(EventEdit(other, updated.plan), 0)
+        val book = CalendarBook("pair", listOf(event, other))
+        sync.editCalendar(member.key, "sid") { book.items.map { PersonalPlan(it) } }
+        `when`(api.calendar("sid")).thenReturn(book)
+        lateinit var reply: Continuation<CalendarBook>
+        `when`(api.changeCalendar(request, "sid")).thenAnswer { call ->
+            @Suppress("UNCHECKED_CAST")
+            reply = call.rawArguments.last() as Continuation<CalendarBook>
+            COROUTINE_SUSPENDED
+        }
+        sync.edits.submit(member.key, "sid", edit)
+        sync.edits.submit(member.key, "sid", second)
+        val flush = async { sync.edits.flush(member.key, "sid") }
+        runCurrent()
+        val discard = async { sync.edits.resolve(member.key, "sid", second, EditChoice.Discard) }
+        runCurrent()
+        val removed = discard.isCompleted
+        reply.resume(response)
+        flush.await()
+        discard.await()
+        verify(api, never()).changeCalendar(request.copy(id = other.id), "sid")
+        assertTrue(removed)
+        assertTrue(sync.edits.rows(member.key, "sid").isEmpty())
+    }
+
+    /** 核对期间放弃同一笔，读取完成也不再发起写入。 */
+    @Test fun discardBeforeDispatchDuringVersionLookup(): Unit = database {
+        lateinit var reply: Continuation<CalendarBook>
+        `when`(api.calendar("sid")).thenAnswer { call ->
+            @Suppress("UNCHECKED_CAST")
+            reply = call.rawArguments.last() as Continuation<CalendarBook>
+            COROUTINE_SUSPENDED
+        }
+        sync.edits.submit(member.key, "sid", edit)
+        val flush = async { sync.edits.flush(member.key, "sid") }
+        runCurrent()
+        val discard = async { sync.edits.resolve(member.key, "sid", edit, EditChoice.Discard) }
+        runCurrent()
+        reply.resume(CalendarBook("pair", listOf(event)))
+        flush.await()
+        discard.await()
+        verify(api, never()).changeCalendar(request, "sid")
+        assertTrue(sync.edits.rows(member.key, "sid").isEmpty())
+    }
+
+    /** 另一端的删除已在本机生效，迟到回执不恢复日程或提醒。 */
+    @Test fun lateCalendarReceiptCannotRestoreRemovedSchedule(): Unit = database {
+        sync.editCalendar(member.key, "sid") { listOf(PersonalPlan(event)) }
+        `when`(api.calendar("sid")).thenReturn(CalendarBook("pair", listOf(event)))
+        lateinit var reply: Continuation<CalendarBook>
+        `when`(api.changeCalendar(request, "sid")).thenAnswer { call ->
+            @Suppress("UNCHECKED_CAST")
+            reply = call.rawArguments.last() as Continuation<CalendarBook>
+            COROUTINE_SUSPENDED
+        }
+        sync.edits.submit(member.key, "sid", edit)
+        val flush = async { sync.edits.flush(member.key, "sid") }
+        runCurrent()
+        sync.editCalendar(member.key, "sid") { emptyList() }
+        reply.resume(response)
+        flush.await()
+        assertTrue(sync.editCalendar(member.key, "sid") { it }.isEmpty())
+        assertEquals(EditState.Removed, sync.edits.rows(member.key, "sid").single().state)
+    }
     /** 重新联网只消费明确提交。过期停到本人确认，旧弹层重复确认也只完成一次。 */
     @Test fun reconnectAndExpiredConfirmation(): Unit = database {
         val past = event.copy(plan = plan.copy(date = "2001-01-01"))
         val mine = updated.copy(plan = updated.plan.copy(date = "2001-01-01"))
+        sync.editCalendar(member.key, "sid") { listOf(PersonalPlan(past)) }
         val submitted = LifeEdit(EventEdit(past, mine.plan), 0)
         val change = request.copy(plan = mine.plan)
         val online = MutableStateFlow(false)
@@ -110,6 +178,7 @@ class ChatCreationStoreTest {
 
     /** 模拟原进程退出，两个联网通知和另一设备已完成同一修改。 */
     @Test fun queuedCalendarSurvivesRestartAndOnlyWritesOnce(): Unit = database {
+        sync.editCalendar(member.key, "sid") { listOf(PersonalPlan(event)) }
         val old = CalendarBook("pair", listOf(event))
         `when`(api.calendar("sid")).thenReturn(old, response)
         var calls = 0

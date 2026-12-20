@@ -78,31 +78,38 @@ class LifeEdits internal constructor(private val sync: Sync, private val api: Ap
 
     /** 断线取消时保持原状态。下次完整读取先认领丢失的回执，不重复写。 */
     suspend fun flush(key: String, session: String): Unit = withContext(io) {
-        delivering.withLock {
-            for (row in rows(key, session)) if (row.state == EditState.Queued) process(key, session, row)
+        val queued = rows(key, session).filter { it.state == EditState.Queued }
+        for (row in queued) delivering.withLock {
+            // 前一笔联网期间本人可能已放弃后续修改。旧批次只提供顺序，不构成发送许可。
+            val current = rows(key, session).singleOrNull { it.token == row.token && it.state == EditState.Queued }
+            if (current != null) process(key, session, current)
         }
     }
 
     /** 本人重试只放行本次核对，网络中断或进程退出不会自动延续过期授权。 */
     suspend fun resolve(key: String, session: String, row: LifeEdit, choice: EditChoice): Unit = withContext(io) {
-        delivering.withLock {
-            val current = rows(key, session).singleOrNull { it.token == row.token } ?: return@withLock
-            require(current.state == row.state)
-            when (choice) {
-                EditChoice.Retry -> {
-                    require(current.state == EditState.Failed || current.state == EditState.Expired)
-                    process(key, session, current)
+        suspend fun current(): LifeEdit? = rows(key, session).singleOrNull {
+            it.token == row.token && it.state == row.state
+        }
+        when (choice) {
+            // 放弃不排队等待网络。已经交给服务端的请求不能由本机撤销。
+            EditChoice.Discard -> {
+                update(key, session) { old -> old.filterNot { it.token == row.token && it.state == row.state } }
+            }
+            EditChoice.Retry -> delivering.withLock {
+                val pending = current() ?: return@withLock
+                require(pending.state == EditState.Failed || pending.state == EditState.Expired)
+                process(key, session, pending)
+            }
+            EditChoice.Copy -> delivering.withLock {
+                val pending = current() ?: return@withLock
+                val edit = pending.body as EventEdit
+                // 用同一个本机编号去重，避免落盘后进程中断造成多份副本。
+                val copy = CalendarItem(pending.token, sync.member.value.uid, 0, PlanStatus.Private, edit.plan)
+                sync.editCalendar(key, session) { old ->
+                    if (old.any { it.item == copy }) old else old + PersonalPlan(copy)
                 }
-                EditChoice.Copy -> {
-                    val edit = current.body as EventEdit
-                    // 用同一个本机编号去重，避免落盘后进程中断造成多份副本。
-                    val copy = CalendarItem(current.token, sync.member.value.uid, 0, PlanStatus.Private, edit.plan)
-                    sync.editCalendar(key, session) { old ->
-                        if (old.any { it.item == copy }) old else old + PersonalPlan(copy)
-                    }
-                    finish(key, session, current, null)
-                }
-                EditChoice.Discard -> finish(key, session, current, null)
+                finish(key, session, pending, null)
             }
         }
     }
@@ -138,8 +145,9 @@ class LifeEdits internal constructor(private val sync: Sync, private val api: Ap
     private class Unconfirmed : Exception()
 
     /** 网络等待不持有身份锁。写入前复核身份，服务端再次按配对及版本原子校验。 */
-    private suspend fun <T> post(member: Membership, session: String, request: suspend () -> T): T {
-        sync.editGuard(member.key, session) { Unit }
+    private suspend fun <T> post(member: Membership, session: String, row: LifeEdit, request: suspend () -> T): T? {
+        // 完整版本核对也会等待网络。派发前在身份锁内再次核对同一笔、同一状态。
+        if (rows(member.key, session).none { it.token == row.token && it.state == row.state }) return null
         return try { request() }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { throw Unconfirmed() }
@@ -166,15 +174,18 @@ class LifeEdits internal constructor(private val sync: Sync, private val api: Ap
             if (!write) return EditState.Failed
             if (row.state != EditState.Expired && edit.expired(clock())) return EditState.Expired
             val change = CalendarChange(member.pair.id, edit.id, edit.revision, PlanAction.Save, edit.plan)
-            latest = post(member, session) { api.changeCalendar(change, session) }.target() ?: return EditState.Failed
+            val response = post(member, session, row) { api.changeCalendar(change, session) } ?: return null
+            latest = response.target() ?: return EditState.Failed
             if (!latest.applied()) return EditState.Failed
         }
-        sync.editCalendar(member.key, session) { old ->
-            val prior = old.find { it.item.id == edit.id }
-            if (prior != null && (prior.item.revision == 0L || prior.item.revision > latest.revision)) old
-            else old.filterNot { it.item.id == edit.id } + PersonalPlan(latest, row.minutes, prior?.delivered.orEmpty(), row.atStart)
+        // 补传只更新已同步的日程。回执等待期间另一端可能删除或再次修改，绝不能重建或覆盖新版本。
+        val stored = sync.editCalendar(member.key, session) { old ->
+            val prior = old.find { it.item.id == edit.id } ?: return@editCalendar old
+            if (prior.item.revision == 0L || prior.item.revision > latest.revision) old
+            else old.filterNot { it.item.id == edit.id } + PersonalPlan(latest, row.minutes, prior.delivered, row.atStart)
         }
-        if (row.minutes > 0 || row.atStart) safely { sync.armCalendar(session) }
+        val item = stored.find { it.item.id == edit.id }?.item ?: return EditState.Removed
+        if (item == latest && (row.minutes > 0 || row.atStart)) safely { sync.armCalendar(session) }
         return null
     }
 
@@ -197,7 +208,7 @@ class LifeEdits internal constructor(private val sync: Sync, private val api: Ap
                 it.deadline()?.epochSecond?.let { end -> end <= clock() } == true
             }) return EditState.Expired
             val change = TodoChange(member.pair.id, edit.id, edit.revision, TodoAction.Save, task)
-            book = post(member, session) { api.changeTodo(change, session) }
+            book = post(member, session, row) { api.changeTodo(change, session) } ?: return null
             latest = book.target() ?: return EditState.Failed
             if (!latest.applied()) return EditState.Failed
         }

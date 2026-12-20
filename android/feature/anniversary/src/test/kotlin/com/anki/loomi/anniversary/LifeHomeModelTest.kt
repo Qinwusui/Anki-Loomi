@@ -6,6 +6,11 @@ import com.anki.loomi.database.TimelineDao
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.EditChoice
+import com.anki.loomi.sync.EditState
+import com.anki.loomi.sync.EventEdit
+import com.anki.loomi.sync.LifeEdit
+import com.anki.loomi.sync.LifeEdits
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,6 +59,19 @@ class LifeHomeModelTest {
                 runCurrent()
             }
         }
+    }
+
+    /** 相同失败不会引起列表变化，操作方仍应收到本次结果。 */
+    @Test fun unchangedFailureReturnsRetryNotice(): Unit = runTest(main) {
+        val plan = Plan("晚饭", "2026-01-01", "12:00", "13:00", "UTC")
+        val before = CalendarItem("one", member.uid, 1, PlanStatus.Private, plan)
+        val row = LifeEdit(EventEdit(before, plan.copy(title = "午饭")), 0, state = EditState.Failed)
+        val edits = mock(LifeEdits::class.java)
+        `when`(edits.rows(member.key, "sid")).thenReturn(listOf(row), emptyList())
+        val retry = LifeAction.Resolve(row, EditChoice.Retry)
+        assertFalse(edits.resolveWithNotice(member.key, "sid", retry).isNullOrBlank())
+        assertNull(edits.resolveWithNotice(member.key, "sid", retry))
+        verify(edits, times(2)).resolve(member.key, "sid", row, EditChoice.Retry)
     }
 
     /** 偏好损坏时日期仍可读，默认排序只在用户主动调整后落盘。 */

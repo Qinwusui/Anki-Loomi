@@ -379,6 +379,36 @@ class ClientRecoveryTest {
         }
     }
 
+    /** 摘要先带回新相册，删除确认后迟到的创建响应不能恢复或选中它。 */
+    @Test fun lateCreateCannotRestoreDeletedAlbum(): Unit = runTest(main) {
+        prepareAlbumList()
+        val created = PlazaAlbum("new", name = "旅行")
+        val existing = PlazaAlbum("existing")
+        lateinit var pending: Continuation<PlazaAlbum>
+        `when`(api.createAlbum(PlazaAlbumInput(created.name))).thenAnswer { call ->
+            @Suppress("UNCHECKED_CAST")
+            pending = call.rawArguments.last() as Continuation<PlazaAlbum>
+            COROUTINE_SUSPENDED
+        }
+        `when`(api.albums()).thenReturn(listOf(created, existing))
+        `when`(api.deleteAlbum(created.id)).thenReturn(Accepted(ok = true))
+        val vm = PlazaViewModel(api, sync, app, main)
+        try {
+            vm.accept(Plaza.CreateAlbum(created.name, ""))
+            runCurrent()
+            assertEquals(listOf(created, existing), vm.state.value.albums)
+            vm.accept(Plaza.DeleteAlbum(created.id))
+            runCurrent()
+            assertEquals(listOf(existing), vm.state.value.albums)
+            pending.resume(created)
+            runCurrent()
+            assertEquals(listOf(existing), vm.state.value.albums)
+            assertNull(vm.state.value.selectedAlbumId)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
     /** 删除封面后快速退出并重进。浏览只更新照片，仍需接收稍后返回的相册摘要。 */
     @Test fun reopeningAlbumKeepsPendingCoverUpdate(): Unit = runTest(main) {
         val album = PlazaAlbum("album", coverMediaId = "one", photoCount = 2)

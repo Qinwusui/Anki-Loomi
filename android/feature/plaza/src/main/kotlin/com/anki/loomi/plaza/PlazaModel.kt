@@ -188,6 +188,9 @@ class PlazaViewModel(
     /** 只记录当前摘要查询期间已确认增删的相册编号，结束后释放。 */
     private var pendingAlbumChanges: MutableSet<String>? = null
 
+    /** 创建响应可能晚于摘要和删除确认。各请求独立保留这段时间的删除记录。 */
+    private val albumCreations = mutableMapOf<Any, MutableSet<String>>()
+
     /** 摘要覆盖全部相册。仅接收最近一次全量刷新或照片变更的结果。 */
     private suspend fun loadAlbumSummaries(request: Any) {
         if (albumSummaryRequest !== request) return
@@ -529,7 +532,15 @@ class PlazaViewModel(
             }
             is Intent.CreateAlbum -> perform {
                 if (intent.name.isBlank()) return@perform
-                val album = api.createAlbum(PlazaAlbumInput(intent.name.trim(), intent.description.trim()))
+                val request = Any()
+                val deleted = mutableSetOf<String>()
+                albumCreations[request] = deleted
+                val album = try {
+                    api.createAlbum(PlazaAlbumInput(intent.name.trim(), intent.description.trim()))
+                } finally {
+                    albumCreations.remove(request)
+                }
+                if (album.id in deleted) return@perform
                 pendingAlbumChanges?.add(album.id)
                 reduce {
                     // 事件触发的全量刷新可能先于新建响应带回同一相册。
@@ -539,6 +550,7 @@ class PlazaViewModel(
             }
             is Intent.DeleteAlbum -> perform {
                 api.deleteAlbum(intent.id)
+                albumCreations.values.forEach { it.add(intent.id) }
                 pendingAlbumChanges?.add(intent.id)
                 reduce {
                     copy(

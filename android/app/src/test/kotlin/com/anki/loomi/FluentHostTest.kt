@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import android.app.Application
 import android.content.Intent as ActivityIntent
@@ -686,6 +687,86 @@ class FluentHostTest {
         ui.runOnIdle { state = state.copy(book = old) }
         node("cottage.reviewed").performScrollTo().performClick()
         ui.runOnIdle { assertEquals(LifeAction.CheckIn(HabitIntent.CottageReviewed("", "mine", 3)), seen) }
+    }
+
+    /** 在同一主线程回调中执行真实编辑和点击语义，避免测试框架在两者间等待重组。 */
+    private fun editQuizAndClick(text: String, input: String = "quiz.answer", button: String = "quiz.submit"): Unit {
+        val replace = requireNotNull(node(input).fetchSemanticsNode().config[SemanticsActions.SetText].action)
+        val click = requireNotNull(node(button).assertIsEnabled().fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        ui.runOnIdle {
+            assertTrue(replace(AnnotatedString(text)))
+            assertTrue(click())
+        }
+    }
+
+    /** 同一帧删光不能发出旧答案，改写则只发送最新有效文本。 */
+    @Test fun quizImmediateRemoteSubmit(): Unit {
+        val who = Membership("mine", Couple("ab", status = "active", partnerId = "other"))
+        val row = QuizRound("r", QuizKind.Match, "提问", true, false, QuizPhase.Open)
+        val book = QuizBook("ab", "mine", 1, listOf(row))
+        val actions = mutableListOf<LifeAction>()
+        paired {
+            CompositionLocalProvider(LocalMember provides who) {
+                LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), quiz = QuizState(book)), { actions.add(it) }, {}, {}, {})
+            }
+        }
+        node("life.pending").performScrollTo().performClick()
+        node("quiz.pending").performScrollTo().performClick()
+        node("quiz.answer").performTextInput("刚删除的内容")
+        editQuizAndClick("")
+        ui.runOnIdle { assertTrue(actions.isEmpty()) }
+        node("quiz.answer").performTextReplacement("旧文字")
+        editQuizAndClick("字".repeat(241))
+        ui.runOnIdle { assertTrue(actions.isEmpty()) }
+        node("quiz.answer").performTextReplacement("先前内容")
+        editQuizAndClick(" 新答案 ")
+        ui.runOnIdle {
+            val intent = (actions.single() as LifeAction.Quiz).intent as QuizIntent.Send
+            assertEquals("新答案", intent.request.answer)
+        }
+    }
+
+    /** 同机第一位清空后不能交卷，双方临交卷前改字都应进入最终揭晓。 */
+    @Test fun quizImmediateLocalSubmit(): Unit {
+        val who = Membership("mine", Couple("ab", status = "active", partnerId = "other"))
+        paired {
+            CompositionLocalProvider(LocalMember provides who) {
+                LifeHomeScreen(LifeHomeState(preferences = LifePreferences()), {}, {}, {}, {})
+            }
+        }
+        node("life.all").performScrollTo().performClick()
+        node("life.open.Quiz").performScrollTo().performClick()
+        node("quiz.local").performScrollTo().performClick()
+        node("quiz.answer").performTextInput("不应揭晓")
+        editQuizAndClick("")
+        node("quiz.handoff").assertDoesNotExist()
+        node("quiz.answer").performTextReplacement("原本的甲")
+        editQuizAndClick("甲最后一字")
+        node("quiz.handoff").performScrollTo().performClick()
+        node("quiz.answer").performTextInput("原本的乙")
+        editQuizAndClick("乙最后一字")
+        node("quiz.result").assertTextContains("甲最后一字", substring = true).assertTextContains("乙最后一字", substring = true)
+    }
+
+    /** 手动编辑推荐题后立即邀请或同机开始，同样不能沿用旧题。 */
+    @Test fun quizImmediatePromptEdit(): Unit {
+        val who = Membership("mine", Couple("ab", status = "active", partnerId = "other"))
+        val actions = mutableListOf<LifeAction>()
+        paired {
+            CompositionLocalProvider(LocalMember provides who) {
+                LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), quiz = QuizState(QuizBook("ab", "mine", 0, emptyList()))),
+                    { actions.add(it) }, {}, {}, {})
+            }
+        }
+        node("life.all").performScrollTo().performClick()
+        node("life.open.Quiz").performScrollTo().performClick()
+        editQuizAndClick("最终题目", "quiz.prompt", "quiz.invite")
+        ui.runOnIdle {
+            val intent = (actions.single() as LifeAction.Quiz).intent as QuizIntent.Send
+            assertEquals("最终题目", intent.request.question)
+        }
+        editQuizAndClick("", "quiz.prompt", "quiz.local")
+        node("quiz.answer").assertDoesNotExist()
     }
 
     /** 暂时无法核权时不展示草稿；只在原题可继续答时恢复。 */

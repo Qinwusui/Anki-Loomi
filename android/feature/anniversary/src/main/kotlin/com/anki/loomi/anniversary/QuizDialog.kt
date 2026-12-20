@@ -82,8 +82,13 @@ private fun QuizPanel(state: QuizState, send: (QuizIntent) -> Unit): Unit {
     var custom by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
     var turn by remember { mutableStateOf<Turn?>(null) }
-    val examples = remember(kind) { kind.examples }
-    val question = if (custom) draft.trimQuizText() else examples[sample]
+    val focus = LocalFocusManager.current
+    // 编辑与点击可能在同一帧内发生。题目在开局或发邀请时按最新编辑状态读取。
+    val question by remember { derivedStateOf { if (custom) draft.trimQuizText() else kind.examples[sample] } }
+    fun checkedQuestion(): String? {
+        focus.clearFocus(force = true)
+        return question.takeIf { it.validQuizText(160) }
+    }
     val step = turn
     if (step != null && step !is Turn.Shown && step !is Turn.Skipped) {
         LocalTurn(step, question) { turn = it }
@@ -101,7 +106,7 @@ private fun QuizPanel(state: QuizState, send: (QuizIntent) -> Unit): Unit {
             Heading("${open.kind.label} · " + if (open.invited) "对方邀请你" else "已邀请对方")
             Text(open.question)
             if (open.submitted) Muted("已提交，等对方答完再一起揭晓。")
-            else Answer(state.busy, "提交我的答案", remoteAnswer, { remoteAnswer = it }) { answer ->
+            else Answer(state.busy, "提交我的答案", { remoteAnswer }, { remoteAnswer = it }) { answer ->
                 send(QuizIntent.Send(book, QuizRequest(book.couple, QuizAction.Answer, id = open.id, answer = answer)))
             }
             Skip(state.busy) {
@@ -138,7 +143,7 @@ private fun QuizPanel(state: QuizState, send: (QuizIntent) -> Unit): Unit {
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         LifeButton("换一题", "quiz.next", Modifier.weight(1f)) {
-            sample = (sample + 1) % examples.size
+            sample = (sample + 1) % kind.examples.size
             custom = false
             turn = null
         }
@@ -150,11 +155,12 @@ private fun QuizPanel(state: QuizState, send: (QuizIntent) -> Unit): Unit {
     Muted("独立作答，两人都提交后揭晓。揭晓前任何一人都能跳过整题并清除答案。")
     val valid = question.validQuizText(160)
     FluentButton("本机轮流玩", ButtonStyle.Love, Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("quiz.local"),
-        enabled = valid, onClick = { turn = Turn.First })
+        enabled = valid, onClick = { if (checkedQuestion() != null) turn = Turn.First })
     if (book != null && open == null) {
         LifeButton("邀请对方稍后答题", "quiz.invite", enabled = valid && !state.busy) {
+            val latest = checkedQuestion() ?: return@LifeButton
             turn = null
-            send(QuizIntent.Send(book, QuizRequest(book.couple, QuizAction.Invite, book.revision, kind = kind, question = question)))
+            send(QuizIntent.Send(book, QuizRequest(book.couple, QuizAction.Invite, book.revision, kind = kind, question = latest)))
         }
     }
 }
@@ -168,7 +174,7 @@ private fun LocalTurn(turn: Turn, question: String, next: (Turn) -> Unit): Unit 
         Turn.First -> {
             Heading("第一位作答")
             Text(question)
-            Answer(false, "提交并隐藏", localAnswer, { localAnswer = it }) { next(Turn.Handoff(it)) }
+            Answer(false, "提交并隐藏", { localAnswer }, { localAnswer = it }) { next(Turn.Handoff(it)) }
         }
         is Turn.Handoff -> {
             Heading("答案已隐藏，请把手机交给对方")
@@ -177,7 +183,7 @@ private fun LocalTurn(turn: Turn, question: String, next: (Turn) -> Unit): Unit 
         is Turn.Second -> {
             Heading("第二位作答")
             Text(question)
-            Answer(false, "提交并揭晓", localAnswer, { localAnswer = it }) { next(Turn.Shown(QuizAnswers(turn.first, it))) }
+            Answer(false, "提交并揭晓", { localAnswer }, { localAnswer = it }) { next(Turn.Shown(QuizAnswers(turn.first, it))) }
         }
         Turn.Skipped, is Turn.Shown -> return
     }
@@ -206,13 +212,16 @@ private fun QuizInput(label: String, value: String, tag: String, edit: (String) 
 
 /** 每次交接独立创建编辑器，直接读取最新输入，交卷同步解除焦点。 */
 @Composable
-private fun Answer(busy: Boolean, label: String, value: String, edit: (String) -> Unit, submit: (String) -> Unit): Unit {
+private fun Answer(busy: Boolean, label: String, current: () -> String, edit: (String) -> Unit, submit: (String) -> Unit): Unit {
     val focus = LocalFocusManager.current
+    val value = current()
     QuizInput("独立作答（最多 240 字）", value, "quiz.answer", edit)
     FluentButton(label, ButtonStyle.Love, Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("quiz.submit"),
         enabled = !busy && value.validQuizText(240), onClick = {
             focus.clearFocus(force = true)
-            submit(value.trimQuizText())
+            // 显示值和按钮状态可能仍是上一帧，清焦后重新读取与校验本题编辑器。
+            val latest = current()
+            if (!busy && latest.validQuizText(240)) submit(latest.trimQuizText())
         })
 }
 

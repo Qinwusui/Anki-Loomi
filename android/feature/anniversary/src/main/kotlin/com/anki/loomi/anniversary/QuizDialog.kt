@@ -83,7 +83,7 @@ private fun QuizPanel(state: QuizState, send: (QuizIntent) -> Unit): Unit {
     var draft by remember { mutableStateOf("") }
     var turn by remember { mutableStateOf<Turn?>(null) }
     val examples = remember(kind) { kind.examples }
-    val question = if (custom) draft.trim() else examples[sample]
+    val question = if (custom) draft.trimQuizText() else examples[sample]
     val step = turn
     if (step != null && step !is Turn.Shown && step !is Turn.Skipped) {
         LocalTurn(step, question) { turn = it }
@@ -93,12 +93,15 @@ private fun QuizPanel(state: QuizState, send: (QuizIntent) -> Unit): Unit {
     if (step is Turn.Skipped) Muted("本题已跳过，答案已清除", Modifier.testTag("quiz.skipped"))
     val book = state.book
     val open = book?.open
+    // 上层由会话、配对、可写状态分隔。临时失败只保留同题文本，重新核权前不挂载编辑器。
+    // 进入同机步骤会从上方提前返回，此处的异步草稿随之销毁。
+    var remoteAnswer by remember(LocalMember.current.key, state.draftRound) { mutableStateOf("") }
     if (open != null) {
         key(open.id) {
             Heading("${open.kind.label} · " + if (open.invited) "对方邀请你" else "已邀请对方")
             Text(open.question)
             if (open.submitted) Muted("已提交，等对方答完再一起揭晓。")
-            else Answer(state.busy, "提交我的答案") { answer ->
+            else Answer(state.busy, "提交我的答案", remoteAnswer, { remoteAnswer = it }) { answer ->
                 send(QuizIntent.Send(book, QuizRequest(book.couple, QuizAction.Answer, id = open.id, answer = answer)))
             }
             Skip(state.busy) {
@@ -159,12 +162,13 @@ private fun QuizPanel(state: QuizState, send: (QuizIntent) -> Unit): Unit {
 /** 第一位交卷后只保留内存值；交接时销毁输入法连接，下一位使用新的安全编辑器。 */
 @Composable
 private fun LocalTurn(turn: Turn, question: String, next: (Turn) -> Unit): Unit {
+    var localAnswer by remember(turn) { mutableStateOf("") }
     Muted("仅本机 · 关闭后清除本轮，答案不会上传。")
     when (turn) {
         Turn.First -> {
             Heading("第一位作答")
             Text(question)
-            Answer(false, "提交并隐藏") { next(Turn.Handoff(it)) }
+            Answer(false, "提交并隐藏", localAnswer, { localAnswer = it }) { next(Turn.Handoff(it)) }
         }
         is Turn.Handoff -> {
             Heading("答案已隐藏，请把手机交给对方")
@@ -173,7 +177,7 @@ private fun LocalTurn(turn: Turn, question: String, next: (Turn) -> Unit): Unit 
         is Turn.Second -> {
             Heading("第二位作答")
             Text(question)
-            Answer(false, "提交并揭晓") { next(Turn.Shown(QuizAnswers(turn.first, it))) }
+            Answer(false, "提交并揭晓", localAnswer, { localAnswer = it }) { next(Turn.Shown(QuizAnswers(turn.first, it))) }
         }
         Turn.Skipped, is Turn.Shown -> return
     }
@@ -202,14 +206,13 @@ private fun QuizInput(label: String, value: String, tag: String, edit: (String) 
 
 /** 每次交接独立创建编辑器，直接读取最新输入，交卷同步解除焦点。 */
 @Composable
-private fun Answer(busy: Boolean, label: String, submit: (String) -> Unit): Unit {
-    var value by remember { mutableStateOf("") }
+private fun Answer(busy: Boolean, label: String, value: String, edit: (String) -> Unit, submit: (String) -> Unit): Unit {
     val focus = LocalFocusManager.current
-    QuizInput("独立作答（最多 240 字）", value, "quiz.answer") { value = it }
+    QuizInput("独立作答（最多 240 字）", value, "quiz.answer", edit)
     FluentButton(label, ButtonStyle.Love, Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("quiz.submit"),
         enabled = !busy && value.validQuizText(240), onClick = {
             focus.clearFocus(force = true)
-            submit(value.trim())
+            submit(value.trimQuizText())
         })
 }
 

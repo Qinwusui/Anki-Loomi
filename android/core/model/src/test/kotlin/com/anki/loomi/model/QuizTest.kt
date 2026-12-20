@@ -34,4 +34,17 @@ class QuizTest {
         assertFalse(next.acknowledges(before, QuizRequest("ab", QuizAction.Skip, id = "r")))
         assertFalse(next.acknowledges(before, q.copy(answer = "")))
     }
+
+    /** 对齐 Go TrimSpace 的 Unicode White_Space 集合；旧库可合法包含非空白的文件分隔符。 */
+    @Test fun unicodeWhitespaceMatchesServer(): Unit {
+        assertFalse("\u0085".validQuizText(160))
+        assertFalse("\u00A0\u0085\u3000".validQuizText(240))
+        assertTrue("\u001c".validQuizText(160))
+        assertTrue("🐱".repeat(160).validQuizText(160))
+        assertFalse("🐱".repeat(161).validQuizText(160))
+        val q = QuizRequest("ab", QuizAction.Invite, kind = QuizKind.Truth, question = "\u0085\u001c提问\u3000")
+        val result = before.copy(rounds = listOf(row.copy(invited = false, question = "\u001c提问")))
+        assertTrue(result.acknowledges(QuizBook("ab", "me", 0, emptyList()), q))
+        assertTrue(before.copy(rounds = listOf(row.copy(question = "\u001f"))).validFor(member))
+    }
 }

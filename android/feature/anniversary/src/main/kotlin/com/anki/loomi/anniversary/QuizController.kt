@@ -6,6 +6,7 @@ import com.anki.loomi.network.Api
 import com.anki.loomi.sync.Sync
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.distinctUntilChanged
+import java.io.IOException
 
 /** 仅限异步邀请。本机答题没有网络意图。 */
 sealed interface QuizIntent {
@@ -21,9 +22,14 @@ data class QuizState(
     val busy: Boolean = false,
     val review: Boolean = false,
     val failed: Boolean = false,
+    /** 临时读取失败时只保留原未交题号，草稿仍仅在本次弹窗内。 */
+    val retryRound: String? = null,
 ) {
+    /** 题号只决定编辑器生命周期，不赋予查看或提交权限。 */
+    internal val draftRound: String? get() = if (book == null) retryRound else book.open?.takeUnless { it.submitted }?.id
+
     /** 待处理只提示本人尚未提交的题目或未收到的回执。 */
-    val pending: Boolean get() = review || book?.open?.submitted == false
+    val pending: Boolean get() = review || draftRound != null
 }
 
 /** 与生活页同一作用域。串行收取快照，事件只触发一次补读，写入永不自动重试。 */
@@ -145,12 +151,20 @@ internal class QuizController(
                 ensureActive()
                 if (!activeMember() || session != login) return@task
                 // 不回显解析异常或服务响应，旧服务只提供同机玩法。
-                if (intent is QuizIntent.Send) {
-                    // 在线原地核对，题号未变且仍未交卷时保留本人的编辑；断线或核对失败立即移除。
+                val status = (failure as? RequestFailure)?.status
+                val temporary = failure is IOException || status == 408 || status == 429 || (status != null && status in 500..599)
+                if (status == 401 || status == 403 || status == 404) {
+                    uncertain = false
+                    refresh = false
+                    update(QuizState(failed = status != 404))
+                } else if (intent is QuizIntent.Send && temporary) {
+                    // 在线原地核对；写入结果不明且核对也失败时不保留可能已提交的答案。
                     update(current.copy(review = true))
                     refresh = true
                 } else {
-                    update(QuizState(review = uncertain, failed = failure !is RequestFailure || failure.status != 404))
+                    val retry = if (temporary && !uncertain) current.draftRound else null
+                    update(QuizState(review = uncertain, failed = true, retryRound = retry))
+                    if (intent is QuizIntent.Send) refresh = true
                 }
             }
             if (refresh) {

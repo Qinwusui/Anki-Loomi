@@ -29,8 +29,14 @@ data class QuizRequest(
     override fun toString(): String = "QuizRequest($action)"
 }
 
-/** 与服务端相同，按 Unicode 码点计数。 */
-fun String.validQuizText(limit: Int): Boolean = isNotBlank() && codePointCount(0, length) <= limit
+/** 对齐 Go strings.TrimSpace 的 Unicode White_Space，保留旧合法文本中的 U+001C 至 U+001F。 */
+fun String.trimQuizText(): String = trim { c ->
+    c in '\u0009'..'\u000D' || c == ' ' || c == '\u0085' || c == '\u00A0' || c == '\u1680' ||
+        c in '\u2000'..'\u200A' || c == '\u2028' || c == '\u2029' || c == '\u202F' || c == '\u205F' || c == '\u3000'
+}
+
+/** 与服务端相同，先按原文 Unicode 码点限制长度，裁剪后须有内容。 */
+fun String.validQuizText(limit: Int): Boolean = codePointCount(0, length) <= limit && trimQuizText().isNotEmpty()
 
 /** 本人的视角。禁止在未解锁时构造或记录单边结果。 */
 @Immutable @Serializable
@@ -77,10 +83,10 @@ data class QuizBook(val couple: String, val viewer: String, val revision: Long, 
             QuizAction.Read -> false
             QuizAction.Invite -> before.open == null && before.revision == q.revision &&
                 revision == q.revision + 1 && open != null && !r.invited && !r.submitted &&
-                r.kind == q.kind && r.question == q.question.trim() && before.rounds.none { it.id == r.id }
+                r.kind == q.kind && r.question == q.question.trimQuizText() && before.rounds.none { it.id == r.id }
             QuizAction.Answer, QuizAction.Skip -> before.open?.id == q.id && r.id == q.id &&
                 if (q.action == QuizAction.Skip) r.phase == QuizPhase.Skipped
-                else before.open?.submitted == false && r.submitted && (r.answers == null || r.answers.mine == q.answer.trim())
+                else before.open?.submitted == false && r.submitted && (r.answers == null || r.answers.mine == q.answer.trimQuizText())
         }
     }
 }

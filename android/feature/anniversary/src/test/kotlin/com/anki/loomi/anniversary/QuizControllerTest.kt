@@ -132,4 +132,43 @@ class QuizControllerTest {
         verify(api, times(1)).quiz("s", member, answer)
         controller.stop()
     }
+
+    /** 对方先交触发重读，连续网络错误只能保留未提交的题号。失权或跳过后不能恢复。 */
+    @Test fun temporaryReadFailurePreservesOnlyUnsubmittedRound(): Unit = runTest {
+        val api = mock(Api::class.java)
+        val sync = mock(Sync::class.java)
+        val events = MutableSharedFlow<Envelope>()
+        `when`(sync.member).thenReturn(MutableStateFlow(member))
+        `when`(api.events).thenReturn(events)
+        `when`(api.cardOnline).thenReturn(MutableStateFlow(true))
+        val skipped = book.copy(revision = 3, rounds = listOf(row.copy(phase = QuizPhase.Skipped)))
+        `when`(api.quiz("s", member, read)).thenReturn(book).thenAnswer { throw IOException() }
+            .thenAnswer { throw RequestFailure(503, "稍后重试") }.thenReturn(book.copy(revision = 2))
+            .thenAnswer { throw RequestFailure(403, "权限变更") }.thenReturn(skipped)
+            .thenAnswer { throw IOException() }
+        var state = QuizState()
+        val controller = QuizController(api, sync, { state }, { state = it }, { backgroundScope.launch(block = it) })
+        controller.start("s")
+        runCurrent()
+        events.emit(Envelope("quiz.changed", couple_id = "pair"))
+        runCurrent()
+        assertNull(state.book)
+        assertEquals("r", state.retryRound)
+        fun refresh() {
+            controller.dispatch(QuizIntent.Refresh)
+            runCurrent()
+        }
+        refresh()
+        assertEquals("r", state.retryRound)
+        refresh()
+        assertEquals("r", state.book?.open?.id)
+        refresh()
+        assertNull(state.retryRound)
+        assertNull(state.book)
+        refresh()
+        assertEquals(skipped, state.book)
+        refresh()
+        assertNull(state.retryRound)
+        controller.stop()
+    }
 }

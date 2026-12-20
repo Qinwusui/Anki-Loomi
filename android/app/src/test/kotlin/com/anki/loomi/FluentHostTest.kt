@@ -688,6 +688,38 @@ class FluentHostTest {
         ui.runOnIdle { assertEquals(LifeAction.CheckIn(HabitIntent.CottageReviewed("", "mine", 3)), seen) }
     }
 
+    /** 暂时无法核权时不展示草稿；只在原题可继续答时恢复。 */
+    @Test fun quizRefreshHidesDraftUntilSameOpenRound(): Unit {
+        val who = Membership("mine", Couple("ab", status = "active", partnerId = "other"))
+        val row = QuizRound("r", QuizKind.Match, "提问", true, false, QuizPhase.Open)
+        val book = QuizBook("ab", "mine", 1, listOf(row))
+        var state by mutableStateOf(QuizState(book))
+        paired {
+            CompositionLocalProvider(LocalMember provides who) {
+                LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), quiz = state), {}, {}, {}, {})
+            }
+        }
+        node("life.pending").performScrollTo().performClick()
+        node("quiz.pending").performScrollTo().performClick()
+        node("quiz.answer").performTextInput("未交答案")
+        ui.runOnIdle { state = QuizState(failed = true, retryRound = "r") }
+        node("quiz.answer").assertDoesNotExist()
+        ui.onNodeWithText("未交答案", substring = true).assertDoesNotExist()
+        ui.runOnIdle { state = QuizState(book.copy(revision = 2)) }
+        node("quiz.answer").assertTextContains("未交答案")
+        ui.runOnIdle { state = QuizState(failed = true, retryRound = "r") }
+        node("quiz.answer").assertDoesNotExist()
+        ui.runOnIdle { state = QuizState(book.copy(revision = 3, rounds = listOf(row.copy(phase = QuizPhase.Skipped)))) }
+        node("quiz.answer").assertDoesNotExist()
+        ui.runOnIdle { state = QuizState(book.copy(revision = 4, rounds = listOf(row.copy(id = "next")))) }
+        assertEquals("", node("quiz.answer").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        node("quiz.answer").performTextInput("新草稿")
+        ui.runOnIdle { state = QuizState(failed = true) }
+        node("quiz.answer").assertDoesNotExist()
+        ui.runOnIdle { state = QuizState(book.copy(revision = 4, rounds = listOf(row.copy(id = "next")))) }
+        assertEquals("", node("quiz.answer").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+    }
+
     /** 待处理不含题目；收起、跳过和切换配对后不复用答案。 */
     @Test fun quizPendingAndReveal(): Unit {
         var who by mutableStateOf(Membership("mine", Couple("ab", status = "active", partnerId = "other")))

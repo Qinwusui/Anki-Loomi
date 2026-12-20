@@ -12,6 +12,7 @@ import coil3.SingletonImageLoader
 import com.anki.loomi.designsystem.createLoomiImageLoader
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
+import com.anki.loomi.movie.clearOldMovies
 import com.anki.loomi.network.sameSocketOwner
 import com.anki.loomi.sync.Sync
 import com.anki.loomi.sync.Reporter
@@ -93,6 +94,7 @@ class LoomiDelegate(
         scope.launch { reporter.run() }
         scope.launch(Dispatchers.IO) { alerts.run() }
         scope.launch(Dispatchers.IO) {
+            application.clearOldMovies()
             // 仅在退出时清理已解密的临时媒体，保留隔离的加密记录。
             api.sessions.collect { session ->
                 val exports = File(application.cacheDir, "chat-exports")

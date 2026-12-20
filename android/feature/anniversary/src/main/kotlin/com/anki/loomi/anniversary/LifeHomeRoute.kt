@@ -26,12 +26,15 @@ import java.time.LocalDate
 import java.time.ZoneId
 import org.koin.compose.viewmodel.koinViewModel
 
+/** 宿主提供系统选择器和本机合成，生活页只控制开关。 */
+typealias MovieContent = @Composable (close: () -> Unit) -> Unit
+
 /** 路由持有模型，导航由宿主完成，避免直接依赖聊天和账本模块。 */
 @Composable
 fun LifeHomeRoute(anniversary: () -> Unit, chat: () -> Unit, finance: () -> Unit,
     session: String = "", female: Boolean = false, checkout: CheckoutContent? = null,
     openTransaction: ((String) -> Unit)? = null, budgets: TravelBudgets? = null,
-    linked: ChatLifeTarget? = null, closeLinked: () -> Unit = {}): Unit {
+    linked: ChatLifeTarget? = null, movie: MovieContent? = null, closeLinked: () -> Unit = {}): Unit {
     val vm = koinViewModel<LifeHomeModel>()
     val state by vm.state.collectAsStateWithLifecycle()
     val member = LocalMember.current
@@ -42,11 +45,11 @@ fun LifeHomeRoute(anniversary: () -> Unit, chat: () -> Unit, finance: () -> Unit
     }
     Notices(vm.effects)
     key(member.key, session, member.writable) {
-        LifeHomeScreen(state, vm::accept, anniversary, chat, finance, checkout, openTransaction, budgets, linked, closeLinked)
+        LifeHomeScreen(state, vm::accept, anniversary, chat, finance, checkout, openTransaction, budgets, linked, movie, closeLinked)
     }
 }
 
-private enum class Panel { Lines, Quiz, Cottage, Coupons, Collection, Travel, Habits, Chores, Shopping, Tasks, Exchange, Calendar, All, Pending, Device }
+private enum class Panel { Movie, Lines, Quiz, Cottage, Coupons, Collection, Travel, Habits, Chores, Shopping, Tasks, Exchange, Calendar, All, Pending, Device }
 
 /** 首页保留常驻纪念和待处理，手机单栏、平板双栏复用同一内容。 */
 @Composable
@@ -57,7 +60,7 @@ fun LifeHomeScreen(
     chat: () -> Unit,
     finance: () -> Unit,
     checkout: CheckoutContent? = null, openTransaction: ((String) -> Unit)? = null, budgets: TravelBudgets? = null,
-    linked: ChatLifeTarget? = null, closeLinked: () -> Unit = {},
+    linked: ChatLifeTarget? = null, movie: MovieContent? = null, closeLinked: () -> Unit = {},
 ): Unit {
     val member = LocalMember.current
     val decisions = LocalDecisions.current
@@ -131,6 +134,7 @@ fun LifeHomeScreen(
             LifeShortcut.Todo -> panel = Panel.Tasks
             LifeShortcut.Shopping -> panel = Panel.Shopping
             LifeShortcut.Chores -> panel = Panel.Chores
+            LifeShortcut.Movie -> panel = Panel.Movie
             LifeShortcut.Lines -> panel = Panel.Lines
             LifeShortcut.Quiz -> panel = Panel.Quiz
             LifeShortcut.Cottage -> panel = Panel.Cottage
@@ -221,6 +225,7 @@ fun LifeHomeScreen(
                 send(LifeAction.Travel(it))
             }
         }
+        Panel.Movie -> movie?.invoke(::close)
         Panel.Lines -> key(member.key, member.writable) {
             LineDialog(lines, ::close) { send(LifeAction.Lines(it)) }
         }

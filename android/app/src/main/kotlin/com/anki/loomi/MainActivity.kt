@@ -80,6 +80,7 @@ import com.anki.loomi.anniversary.LifeCommandRoute
 import com.anki.loomi.finance.travelBudgets
 import com.anki.loomi.anniversary.AnniversaryRoute
 import com.anki.loomi.anniversary.LifeHomeRoute
+import com.anki.loomi.movie.MovieRoute
 import com.anki.loomi.finance.ChatBillRoute
 import com.anki.loomi.finance.CheckoutRoute
 import com.anki.loomi.sync.DATE_TARGET
@@ -424,6 +425,7 @@ class MainActivity : ComponentActivity() {
                                             active.sessionId, active.user.gender == "female",
                                             checkout = { rows, back -> CheckoutRoute(rows, active.sessionId, back, links.openFinanceTransaction) },
                                             openTransaction = links.openFinanceTransaction, budgets = ::travelBudgets,
+                                            movie = { close -> MovieRoute(active.sessionId, close) },
                                             linked = links.lifeTarget, closeLinked = links.closeLifeTarget)
                                         Tab.Anniversary -> AnniversaryRoute(back)
                                         Tab.Me -> {

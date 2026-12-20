@@ -872,6 +872,15 @@ class FluentHostTest {
         }
     }
 
+    /** 在生活列表里可以直接固定年度视频。 */
+    @Test fun annualMovieCanBePinned(): Unit {
+        val actions = mutableListOf<LifeAction>()
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences()), actions::add, {}, {}, {}) }
+        node("life.all").performScrollTo().performClick()
+        node("life.pin.Movie").performScrollTo().performClick()
+        assertEquals("Movie", (actions.last() as LifeAction.Pin).item.name)
+    }
+
     /** 同帧暂停和恢复，中间空状态被合并，也要重载一次，保留同机棋局。 */
     @Test fun linesQuickResumeReloadsArchive(): Unit {
         val who = Membership("mine", Couple("ab", status = "active", partnerId = "other"))

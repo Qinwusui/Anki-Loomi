@@ -63,6 +63,9 @@ private class Picker(val code: Int, val registryCode: Int, val owner: Long, val 
     var deliver: (() -> Unit)? = null
 }
 
+/** 普通请求可并存，只记录发起会话和系统码对应的原注册。 */
+private class OrdinaryRequest(val owner: Long, val registryCode: Int)
+
 /** 系统认证、选择器和窗口隐私均绑定同一个宿主。 */
 internal class LockHost(
     private val activity: ComponentActivity,
@@ -75,6 +78,7 @@ internal class LockHost(
     private var stopped = false
     private var picker by mutableStateOf<Picker?>(null)
     private var cover: ComponentDialog? = null
+    private val ordinary = mutableMapOf<Int, OrdinaryRequest>()
     private val pendingDiscard = mutableSetOf<Int>()
     private val scopes = linkedMapOf<Any, LockArea>()
 
@@ -120,6 +124,7 @@ internal class LockHost(
     /** 重建只有请求码可恢复，原宿主身份和用户确认无法证明，故只能拒收。 */
     fun save(out: Bundle): Unit {
         val blocked = pendingDiscard.toMutableSet()
+        blocked.addAll(ordinary.keys)
         picker?.let { blocked.add(it.code) }
         out.putIntArray(REJECTED_PICKERS, blocked.toIntArray())
     }
@@ -136,11 +141,16 @@ internal class LockHost(
     fun launch(registryCode: Int, start: (Int) -> Unit): Unit {
         if (registryCode < 0 || registryCode == CREDENTIAL) return start(registryCode)
         val state = DeviceLock.state.value
-        val collision = registryCode in pendingDiscard || picker?.code == registryCode
-        if (!state.options.protected && !collision) return start(registryCode)
+        fun inUse(code: Int) = code in pendingDiscard || code in ordinary || picker?.code == code
         // AndroidX 的注册从 65536 起，系统凭据码为 6012，映射优先使用两者间的空闲区间。
-        var code = if (collision) 8192 else registryCode
-        while (code in pendingDiscard || code == picker?.code) code++
+        var code = if (inUse(registryCode)) 8192 else registryCode
+        while (inUse(code)) code++
+        if (!state.options.protected) {
+            val request = OrdinaryRequest(DeviceLock.identity, registryCode)
+            start(code)
+            ordinary[code] = request
+            return
+        }
         val area = scopes.values.lastOrNull()
         val required = state.grants.filterTo(mutableSetOf()) { it == LockArea.App || it == area }
         val request = Picker(code, registryCode, DeviceLock.identity, state.copy(grants = required))
@@ -169,6 +179,13 @@ internal class LockHost(
             return true
         }
         if (pendingDiscard.remove(code)) return true
+        ordinary.remove(code)?.let { request ->
+            // 未保护时发起的请求没有验证范围，换号或开启保护后须重新选择。
+            if (request.owner != DeviceLock.identity || DeviceLock.state.value.options.protected) return true
+            if (request.registryCode == code) return false
+            deliver(request.registryCode)
+            return true
+        }
         // 系统有时可恢复注册而未能恢复本宿主标记，保护开启时仍拒收来源不明的结果。
         val pending = picker?.takeIf { it.code == code } ?: return DeviceLock.state.value.options.protected
         if (pending.owner != DeviceLock.identity) {
@@ -220,6 +237,8 @@ internal class LockHost(
     fun destroy(): Unit {
         cancel()
         abandon()
+        pendingDiscard.addAll(ordinary.keys)
+        ordinary.clear()
     }
 
     private fun cancel(): Unit {

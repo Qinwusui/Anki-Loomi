@@ -298,30 +298,89 @@ class DeviceLockTest {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val code = 91006
         try {
-            for (oldFirst in listOf(true, false)) {
-                DeviceLock.bind("me", "pair")
-                DeviceLock.configure(options)
-                DeviceLock.grant(LockArea.App, DeviceLock.state.value.epoch)
-                val old = LockHost(controller.get()) {}
-                val staleCode = old.launching(code)
-                val saved = Bundle()
-                old.save(saved)
-                old.destroy()
-                DeviceLock.bind("other", "new")
-                DeviceLock.grant(LockArea.App, DeviceLock.state.value.epoch)
-                val current = LockHost(controller.get()) {}
-                current.restore(saved)
-                val freshCode = current.launching(code)
-                assertNotEquals(staleCode, freshCode)
-                val received = mutableListOf<Int>()
-                fun stale() = assertTrue(current.result(staleCode, -1) { fail("旧选择器的数据交给了新身份") })
-                if (oldFirst) stale()
-                assertTrue(current.result(freshCode, -1) { received.add(it) })
-                if (!oldFirst) stale()
-                assertEquals(listOf(code), received)
-                current.destroy()
+            val protections = listOf(options, LockOptions())
+            for (previous in protections) for (next in protections) {
+                for (oldFirst in listOf(true, false)) {
+                    DeviceLock.bind("me", "pair")
+                    DeviceLock.configure(previous)
+                    DeviceLock.grant(LockArea.App, DeviceLock.state.value.epoch)
+                    val old = LockHost(controller.get()) {}
+                    val staleCode = old.launching(code)
+                    val saved = Bundle()
+                    old.save(saved)
+                    old.destroy()
+                    DeviceLock.bind("other", "new")
+                    DeviceLock.configure(next)
+                    DeviceLock.grant(LockArea.App, DeviceLock.state.value.epoch)
+                    val current = LockHost(controller.get()) {}
+                    current.restore(saved)
+                    val freshCode = current.launching(code)
+                    assertNotEquals(staleCode, freshCode)
+                    val received = mutableListOf<Int>()
+                    fun stale() = assertTrue(current.result(staleCode, -1) { fail("旧选择器的数据交给了新身份") })
+                    if (oldFirst) stale()
+                    assertTrue(current.result(freshCode, -1) { received.add(it) })
+                    if (!oldFirst) stale()
+                    assertEquals(listOf(code), received)
+                    current.destroy()
+                }
             }
         } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    /** 未启用保护也要区分发起者，且同一身份并行选择时各注册独立返回。 */
+    @Test fun unprotectedRequestsKeepTheirOwnerAndRouteIndependently(): Unit = runTest {
+        DeviceLock.install(app, backgroundScope)
+        DeviceLock.bind("me", "pair")
+        DeviceLock.configure(LockOptions())
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val host = LockHost(controller.get()) {}
+        try {
+            val first = host.launching(91001)
+            val second = host.launching(91002)
+            assertFalse(host.result(second, -1) { fail("第二个普通请求未走系统注册") })
+            assertFalse(host.result(first, -1) { fail("第一个普通请求未走系统注册") })
+            val stale = host.launching(91001)
+            val another = host.launching(91002)
+            DeviceLock.bind("other", "new")
+            assertTrue(host.result(another, -1) { fail("换号后交付旧结果") })
+            val fresh = host.launching(91001)
+            assertNotEquals(stale, fresh)
+            assertTrue(host.result(stale, -1) { fail("旧结果交付给新注册") })
+            var received: Int? = null
+            assertTrue(host.result(fresh, -1) { received = it })
+            assertEquals(91001, received)
+            host.launching(91002)
+            DeviceLock.configure(options)
+            DeviceLock.screenOff()
+            assertTrue(host.result(91002, -1) { fail("锁定后交付未受保护的选择") })
+        } finally {
+            host.destroy()
+            controller.pause().stop().destroy()
+        }
+    }
+
+    /** 无保护重建后无法证明旧请求的发起者，显式重新选择仍使用系统注册。 */
+    @Test fun unprotectedRecreationRejectsUnverifiedResultsAndAllowsRetry(): Unit = runTest {
+        DeviceLock.install(app, backgroundScope)
+        DeviceLock.bind("me", "pair")
+        DeviceLock.configure(LockOptions())
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val before = LockHost(controller.get()) {}
+        val code = before.launching(91001)
+        val saved = Bundle()
+        before.save(saved)
+        before.destroy()
+        val after = LockHost(controller.get()) {}
+        try {
+            after.restore(saved)
+            assertTrue(after.result(code, -1) { fail("宿主重建后回放未确认的结果") })
+            assertEquals(code, after.launching(code))
+            assertFalse(after.result(code, -1) { fail("重新选择后未走系统注册") })
+        } finally {
+            after.destroy()
             controller.pause().stop().destroy()
         }
     }

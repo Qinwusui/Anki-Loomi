@@ -125,7 +125,7 @@ interface TimelineDao {
     suspend fun clearCursors(uid: String, keep: String): Unit
     @Query("""DELETE FROM Snapshot WHERE substr(owner,1,length(:uid)+1)=:uid || '/' AND owner!=:keep
         AND (section GLOB 'chat-star/*' OR section GLOB 'chat-recall/*' OR section GLOB 'receipt.*'
-        OR section GLOB 'chat-create/*' OR section GLOB 'chat-gif/*' OR section GLOB 'chat-purge/*' OR section GLOB 'chat-day-denied/*' OR section IN ('chat.media.jobs', 'chat.read.progress', 'chat.markers', 'chat.marker-notice'))""")
+        OR section GLOB 'chat-create/*' OR section GLOB 'chat-gif/*' OR section GLOB 'chat-purge/*' OR section GLOB 'chat-day-denied/*' OR section IN ('chat.restored', 'chat.media.jobs', 'chat.read.progress', 'chat.markers', 'chat.marker-notice'))""")
     suspend fun clearChatMetadata(uid: String, keep: String): Unit
 
     /** 已在线确认的归档才允许原文、索引、撤回标记与待发送记录一并销毁。 */

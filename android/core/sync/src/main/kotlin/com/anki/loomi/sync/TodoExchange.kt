@@ -40,7 +40,8 @@ data class Exchange(val tasks: List<Todo>, val plans: List<Plan>) {
 }
 
 /** 固定每版工作因子，文件不能请求任意内存或迭代数。 */
-private fun exchangeCipher(mode: Int, password: CharArray, salt: ByteArray, nonce: ByteArray): Cipher {
+internal fun exchangeCipher(mode: Int, password: CharArray, salt: ByteArray, nonce: ByteArray,
+    authenticatedHeader: ByteArray = header): Cipher {
     require(password.size in 10..128 && password.any { !it.isWhitespace() })
     val spec = PBEKeySpec(password, salt, 600_000, 256)
     val key = try { SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded }
@@ -48,7 +49,7 @@ private fun exchangeCipher(mode: Int, password: CharArray, salt: ByteArray, nonc
     try {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(128, nonce))
-        cipher.updateAAD(header)
+        cipher.updateAAD(authenticatedHeader)
         return cipher
     } finally { key.fill(0) }
 }

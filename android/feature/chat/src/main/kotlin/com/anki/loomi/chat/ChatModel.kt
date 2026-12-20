@@ -197,6 +197,8 @@ data class State(
     val voiceText: VoiceTextView? = null,
     /** 只在当前页面展示，不进入可恢复状态或聊天记录。 */
     val translation: TranslationView? = null,
+    /** 仅提示有待用户取回的本机副本，正文留在加密存储。 */
+    val recoveredDraft: Boolean = false,
 )
 
 sealed interface Intent {
@@ -409,10 +411,10 @@ internal fun previewDraftMarkdown(text: String, blocks: List<DraftInlineImage>):
 }
 
 @Serializable
-private data class PersistedImg(val token: String, val path: String, val mediaId: String? = null, val pick: MediaPick? = null)
+internal data class PersistedImg(val token: String, val path: String, val mediaId: String? = null, val pick: MediaPick? = null)
 
 @Serializable
-private data class PersistedDraft(val text: String = "", val images: List<PersistedImg> = emptyList())
+internal data class PersistedDraft(val text: String = "", val images: List<PersistedImg> = emptyList())
 
 private fun formatDateLabel(date: LocalDate, today: LocalDate): String = when (date) {
     today -> "今天"
@@ -1279,6 +1281,57 @@ class ChatViewModel(
                 images.forEach { block ->
                     if (block.localFile.parentFile == draftDirectory) block.localFile.delete()
                 }
+            }
+        }
+    }
+
+    /** 备份草稿是独立的本机收件格，不得覆盖活动输入框或沿用任何引用。 */
+    private var takingDraft = false
+
+    internal fun checkRecovered(): Unit {
+        if (!member.writable) return
+        perform {
+            val raw = sync.archive().read(member.key, "chat.restored")
+            reduce { copy(recoveredDraft = raw != null && member.key == sync.member.value.key) }
+        }
+    }
+
+    /** 用户明确取用或放弃才清理收件格。准备图片期间再次检查输入和登录。 */
+    internal fun takeRecovered(discard: Boolean): Unit {
+        fun available(): Boolean = _draft.value.isBlank() && state.value.run {
+            draftImages.isEmpty() && !preparingImages && quote == null && quotePost == null &&
+                quoteQuestion == null && quoteTx == null && pendingCycle == null && !scheduleBusy
+        }
+        if (takingDraft) return
+        perform {
+            if (takingDraft) return@perform
+            takingDraft = true
+            val staged = mutableListOf<DraftInlineImage>()
+            var adopted = false
+            try {
+                val session = currentSession() ?: return@perform
+                val raw = sync.backupTransaction(member, session, {}) { dao, _ ->
+                    dao.read(member.key, "chat.restored")?.also { saved ->
+                        if (!discard) codec.decodeFromString<ChatDraftBackup>(saved).prepare(draftDirectory, staged)
+                    }
+                }
+                if (raw != null && !discard) {
+                    val result = codec.decodeFromString<ChatDraftBackup>(raw)
+                    check(currentSession() == session && available() && sync.member.value.writable)
+                    draftSaveJob?.cancel()
+                    persistDraft(result.text, staged)
+                    _draft.value = result.text
+                    reduce { copy(draftImages = staged.toList()) }
+                    adopted = true
+                }
+                // 只有显式删除或成功接管才移除副本，准备期间切换用户、编辑或取消均不丢稿。
+                if (raw != null) sync.backupTransaction(member, session, {}) { dao, timeline ->
+                    if (dao.read(member.key, "chat.restored") == raw) timeline.dropIndex(member.key, "chat.restored")
+                }
+                reduce { copy(recoveredDraft = false) }
+            } finally {
+                takingDraft = false
+                if (!adopted) staged.forEach { it.localFile.delete() }
             }
         }
     }

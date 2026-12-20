@@ -1117,6 +1117,24 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         archive().saveAnniversaries(key, entries)
     }
 
+    /** 网络预检在锁外完成。按配对、收件、Room 顺序复核，事务内任何取消或上锁都回滚。 */
+    suspend fun <T> backupTransaction(member: Membership, session: String, guard: () -> Unit,
+        block: suspend (ArchiveDao, TimelineDao) -> T): T = withContext(io) {
+        gate.withLock {
+            checkFavoriteOwner(member.key, session)
+            receiveLock.withLock {
+                val db = storage.open()
+                db.withTransaction {
+                    guard()
+                    val result = block(db.archive(), db.timeline())
+                    checkFavoriteOwner(member.key, session)
+                    guard()
+                    result
+                }
+            }
+        }
+    }
+
     suspend fun archive(): ArchiveDao = storage.open().archive()
     /** 保存在线回执中的日历卡片占位消息。只允许当前发送者，发现序号空洞后补拉。 */
     suspend fun receiveSentCard(member: Membership, message: Message): Unit {

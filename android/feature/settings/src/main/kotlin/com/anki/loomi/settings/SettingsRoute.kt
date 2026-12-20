@@ -38,6 +38,9 @@ import kotlin.math.roundToInt
 /** 宿主注入渠道对应的版本卡片，设置模块不直接访问更新服务。 */
 val LocalUpdateCard = staticCompositionLocalOf<@Composable () -> Unit> { {} }
 
+/** 应用宿主负责跨模块备份，设置页只提供受配对约束的入口。 */
+val LocalBackupSheet = staticCompositionLocalOf<@Composable (() -> Unit) -> Unit> { {} }
+
 /** 仅路由层依赖 ViewModel。 */
 @Composable
 fun SettingsRoute(back: () -> Unit): Unit {
@@ -92,11 +95,14 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
     fun share(value: Privacy) = send(Intent.Share(value))
     var nickEdit by remember(s.nickname) { mutableStateOf(s.nickname) }
     var lockSettings by remember(member.key) { mutableStateOf(false) }
+    var backup by remember(member.key, member.writable) { mutableStateOf(false) }
+    if (backup && member.writable) LocalBackupSheet.current.invoke { backup = false }
     if (lockSettings) FluentSheet("应用锁与通知预览", { lockSettings = false }) { DevicePrivacy() }
     FluentPage("settings", top = {
         FluentTopBar("设置", "账号、配对与安全", leading = {
             IconPill(Icons.AutoMirrored.Rounded.ArrowBack, "返回", "settings.back", onClick = back)
         }, showAvatar = false) {
+            Action("加密备份", "settings.backup", enabled = member.writable) { backup = true }
             Action("应用锁", "settings.lock") { lockSettings = true }
         }
     }, master = {

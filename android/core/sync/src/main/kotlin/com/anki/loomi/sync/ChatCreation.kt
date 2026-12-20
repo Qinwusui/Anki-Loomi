@@ -200,3 +200,11 @@ internal suspend fun TimelineDao.pruneCreations(key: String, remove: (CreationKi
         else index(row.copy(payload = codec.encodeToString(old.copy(ids = kept))))
     }
 }
+
+/** 备份只读取关联目标编号，不导出聊天原文、来源链接或系统日历授权。 */
+suspend fun TimelineDao.linkedTargets(key: String, archive: ArchiveDao): Set<String> = buildSet {
+    for (row in creationLinks(key)) addAll(codec.decodeFromString<CreationLinks>(row.payload).ids.values)
+    archive.read(key, "device-calendar")?.let { raw ->
+        codec.decodeFromString<DeviceBook>(raw).links.mapTo(this) { it.item }
+    }
+}

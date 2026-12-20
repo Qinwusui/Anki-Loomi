@@ -34,7 +34,7 @@ internal object DeviceLock {
     private lateinit var scope: CoroutineScope
     private var timeout: Job? = null
     private var owner: Pair<String, String>? = null
-    var identity: Long = 0
+    @Volatile var identity: Long = 0
         private set
 
     /** 进程级监听覆盖系统选择器、认证界面以及退到后台时的锁屏。 */

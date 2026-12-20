@@ -135,6 +135,35 @@ class DeviceLockTest {
         }
     }
 
+    /** 备份同时含账本和相册时，任意单项通过都不能提前交付选择器结果。 */
+    @Test fun backupPickerNeedsEverySelectedArea(): Unit = runTest {
+        DeviceLock.install(app, backgroundScope)
+        DeviceLock.bind("sid", "me/pair")
+        DeviceLock.configure(LockOptions(ledger = true, album = true))
+        DeviceLock.grant(LockArea.Ledger, DeviceLock.state.value.epoch)
+        DeviceLock.grant(LockArea.Album, DeviceLock.state.value.epoch)
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val host = LockHost(controller.get()) {}
+        try {
+            val release = host.registerAreas(backupAreas(setOf(Part.Media, Part.Ledger)))
+            host.launching(81000)
+            release()
+            host.stop()
+            host.start()
+            var received = 0
+            assertTrue(host.result(81000, -1) { received++ })
+            DeviceLock.grant(LockArea.Album, DeviceLock.state.value.epoch)
+            host.updatePicker()
+            assertEquals(0, received)
+            DeviceLock.grant(LockArea.Ledger, DeviceLock.state.value.epoch)
+            host.updatePicker()
+            assertEquals(1, received)
+        } finally {
+            host.destroy()
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test fun protectedSheetNeverComposesDetailsUntilMatchingGrant() {
         var state by mutableStateOf(LockSession(options.copy(app = false)))
         ui.setContent {

@@ -7,6 +7,7 @@ import com.anki.loomi.database.ArchiveDao
 import com.anki.loomi.database.Snapshot
 import com.anki.loomi.model.*
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.security.MessageDigest
 import java.util.Base64
 import kotlinx.coroutines.currentCoroutineContext
@@ -140,4 +141,16 @@ internal suspend fun ArchiveDao.favoritePlan(key: String, uid: String, action: F
     }
     rows.add(snapshot(key, "favorites", codec.encodeToString(items)))
     return FavoritePlan(items, rows, remove)
+}
+
+/** 只为本人聊天草稿生成有限大小的 JPEG，清除原始路径、文件元数据和授权。 */
+fun backupThumbnail(file: File): String {
+    require(file.isFile && file.length() in 1..67_108_864L)
+    val image = requireNotNull(decodeSampled(512) { file.inputStream() })
+    return try {
+        ByteArrayOutputStream().use {
+            require(image.compress(Bitmap.CompressFormat.JPEG, 80, it))
+            Base64.getEncoder().encodeToString(it.toByteArray())
+        }
+    } finally { image.recycle() }
 }

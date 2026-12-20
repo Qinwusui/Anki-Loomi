@@ -43,6 +43,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import com.anki.loomi.update.*
 import com.anki.loomi.settings.LocalUpdateCard
+import com.anki.loomi.settings.LocalBackupSheet
 import android.widget.Toast
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
@@ -392,6 +393,11 @@ class MainActivity : ComponentActivity() {
                     LocalChatCovered provides (covered || (calling && !minimizedCall)),
                     LocalNoticeJump provides target,
                     LocalChatUnread provides if (reading.owner == member.key) reading.count else 0,
+                    LocalBackupSheet provides { close ->
+                        if (member.writable && member.uid == session?.user?.id && sid.isNotBlank() && !sharing)
+                            BackupRoute(member, sid, protection::registerAreas, close)
+                        else LaunchedEffect(Unit) { close() }
+                    },
                     LocalUpdateCard provides {
                         val progress by updates.state.collectAsStateWithLifecycle()
                         AboutUpdates(updates.running, updates.installId, updates.lastCheck, progress, updates::check)

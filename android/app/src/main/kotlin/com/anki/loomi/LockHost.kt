@@ -80,12 +80,15 @@ internal class LockHost(
     private var cover: ComponentDialog? = null
     private val ordinary = mutableMapOf<Int, OrdinaryRequest>()
     private val pendingDiscard = mutableSetOf<Int>()
-    private val scopes = linkedMapOf<Any, LockArea>()
+    private val scopes = linkedMapOf<Any, Set<LockArea>>()
 
     /** 最上层受限页面决定选择器需要的模块，不累积本次使用中其他页面的授权。 */
-    fun register(area: LockArea): () -> Unit {
+    fun register(area: LockArea): () -> Unit = registerAreas(setOf(area))
+
+    /** 一次备份可以同时包含账本和相册，返回时逐项重验。 */
+    fun registerAreas(areas: Set<LockArea>): () -> Unit {
         val ticket = Any()
-        scopes[ticket] = area
+        scopes[ticket] = areas
         return { scopes.remove(ticket) }
     }
 
@@ -151,8 +154,8 @@ internal class LockHost(
             ordinary[code] = request
             return
         }
-        val area = scopes.values.lastOrNull()
-        val required = state.grants.filterTo(mutableSetOf()) { it == LockArea.App || it == area }
+        val areas = scopes.values.lastOrNull().orEmpty()
+        val required = state.grants.filterTo(mutableSetOf()) { it == LockArea.App || it in areas }
         val request = Picker(code, registryCode, DeviceLock.identity, state.copy(grants = required))
         start(code)
         if (state.locked) {

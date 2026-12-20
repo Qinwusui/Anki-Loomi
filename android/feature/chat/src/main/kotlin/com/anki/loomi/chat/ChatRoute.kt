@@ -134,6 +134,21 @@ fun ChatRoute(
     SideEffect { vm.updateSearchAccess(searchAccess) }
     val state by vm.state.collectAsStateWithLifecycle()
     val draft by vm.draft.collectAsStateWithLifecycle()
+    var later by remember(vm) { mutableStateOf(false) }
+    LaunchedEffect(vm) { vm.checkRecovered() }
+    if (state.recoveredDraft && !later && LocalMember.current.writable && !hideCycleCards) {
+        FluentSheet("已恢复一份聊天草稿", { later = true }) {
+            Muted("仅本机。请先处理当前输入和引用，取回后仍需手动发送。")
+            FluentButton("放入输入框", ButtonStyle.Primary, Modifier.testTag("chat.recovered.take"),
+                enabled = draft.isBlank() && state.draftImages.isEmpty() && !state.preparingImages &&
+                    state.pendingCycle == null && state.quote == null && state.quoteTx == null &&
+                    state.quotePost == null && state.quoteQuestion == null && !state.scheduleBusy) {
+                vm.takeRecovered(false)
+            }
+            Action("下次再说", "chat.recovered.later") { later = true }
+            Action("删除恢复的副本", "chat.recovered.drop") { vm.takeRecovered(true) }
+        }
+    }
     Notices(vm.effects)
     val notice = LocalNoticeJump.current
     LaunchedEffect(notice?.seq) {

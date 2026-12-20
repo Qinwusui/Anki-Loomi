@@ -217,9 +217,13 @@ class BackupIntegrationTest {
             repo.apply(repo.preview(file, parts - Part.Media))
             assertNull(dao.read(who.key, "favorite-photo/fav"))
             assertEquals(listOf(PersonalPlan(item)), codec.decodeFromString<List<PersonalPlan>>(dao.read(who.key, "calendar")!!))
-            val media = repo.preview(file, parts)
+            // 本机草稿的图片即使超过导出限制，也只应跳过冲突草稿，不阻断收藏补图。
+            saveOversizeDraft(app, who)
+            val combined = file.copy(parts = parts + Part.Chat, chat = ChatDraftBackup("归档文字"))
+            val media = repo.preview(combined, combined.parts)
             assertEquals(1, media.changes)
             repo.apply(media)
+            assertNull(dao.read(who.key, "chat.restored"))
             assertEquals(data, dao.read(who.key, "favorite-photo/fav"))
             assertEquals(0, repo.preview(file, parts).changes)
         } finally { db.close() }
@@ -247,6 +251,12 @@ class BackupIntegrationTest {
     @Test fun oversizeChatImagesBlockExport(): Unit {
         val context = RuntimeEnvironment.getApplication()
         val who = Membership("me", Couple("pair", status = "active"))
+        saveOversizeDraft(context, who)
+        assertThrows(IllegalArgumentException::class.java) { chatDraftBackup(context, who, true) }
+        assertEquals("保留文字", chatDraftBackup(context, who, false)?.text)
+    }
+
+    private fun saveOversizeDraft(context: Application, who: Membership) {
         val dir = File(context.filesDir, "chat-drafts/${who.key}").apply { mkdirs() }
         val image = File(dir, "${messageKey()}.bin")
         val bitmap = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
@@ -261,7 +271,5 @@ class BackupIntegrationTest {
         val text = "保留文字" + (1..9).joinToString("") { "[图片$it]" }
         val data = """{"text":"$text","images":[$blocks]}"""
         context.getSharedPreferences("loomi_chat_drafts", 0).edit().putString(who.key, data).apply()
-        assertThrows(IllegalArgumentException::class.java) { chatDraftBackup(context, who, true) }
-        assertEquals("保留文字", chatDraftBackup(context, who, false)?.text)
     }
 }

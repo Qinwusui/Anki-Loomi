@@ -4,6 +4,7 @@ import android.content.Context
 import com.anki.loomi.anniversary.LifePreferences
 import com.anki.loomi.chat.ChatDraftBackup
 import com.anki.loomi.chat.chatDraftBackup
+import com.anki.loomi.chat.hasChatDraft
 import com.anki.loomi.database.ArchiveDao
 import com.anki.loomi.database.Snapshot
 import com.anki.loomi.database.TimelineDao
@@ -105,7 +106,9 @@ internal class BackupRepository(
                 (row.source.isEmpty() || row.source in online.verified && row.source !in old.recalled && row in sources)
             }.map { it.copy(enabled = false) }
             val hours = if (Part.Reminders in parts) ReminderHours(old.markers?.settings, old.desk?.settings?.hours) else null
-            val chat = old.chat ?: old.restored
+            val chat = if (Part.Chat in parts) {
+                chatDraftBackup(context, who, Part.Media in parts) ?: old.restored
+            } else null
             val ledger = if (Part.Ledger in parts && Part.Ledger !in online.unavailable)
                 LedgerBackup.capture(who, online.accounts, old.budgets, old.bills, old.excluded) else null
             BackupFile(who.uid, who.pair.id, parts, plans = plans, tasks = tasks,
@@ -177,7 +180,7 @@ internal class BackupRepository(
             recalled = if (Part.Memory in parts) timeline.recalledIDs(key).toSet() else emptySet(),
             budgets = read(Part.Ledger, "budgets"),
             bills = if (Part.Ledger in parts) dao.billImports(key) else emptyList(),
-            chat = if (Part.Chat in parts) chatDraftBackup(context, who, Part.Media in parts) else null,
+            hasDraft = Part.Chat in parts && hasChatDraft(context, who),
             restored = read(Part.Chat, "chat.restored")?.let { codec.decodeFromString<ChatDraftBackup>(it) },
         )
     }
@@ -188,7 +191,7 @@ internal class LocalBackup(
     val excluded: Set<String>, val plans: List<PersonalPlan>, val todos: TodoStore, val habits: List<Habit>,
     val chores: List<Chore>, val travel: List<TravelStop>, val favorites: List<Favorite>, val games: List<LineRecord>,
     val desk: DeskLocal?, val markers: ChatMarkers?, val home: LifePreferences?, val memories: MemoryBook,
-    val recalled: Set<String>, val budgets: String?, val bills: List<String>, val chat: ChatDraftBackup?,
+    val recalled: Set<String>, val budgets: String?, val bills: List<String>, val hasDraft: Boolean,
     val restored: ChatDraftBackup?,
 )
 

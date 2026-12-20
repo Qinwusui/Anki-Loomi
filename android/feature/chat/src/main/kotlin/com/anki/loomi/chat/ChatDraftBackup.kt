@@ -37,6 +37,10 @@ data class ChatDraftBackup(val text: String, val images: Map<String, String> = e
 /** 选中插图后不能静默丢失整份草稿，提示本人去掉媒体后再保存。 */
 class DraftImagesTooLarge : IllegalArgumentException()
 
+/** 恢复只检查本机是否已有输入，不能为了判断冲突读取或重新编码草稿图片。 */
+fun hasChatDraft(context: Context, who: Membership): Boolean =
+    context.getSharedPreferences("loomi_chat_drafts", Context.MODE_PRIVATE).contains(who.key)
+
 /** 只读本人配对目录中的独立选图副本。未选择媒体时移除对应占位符。 */
 fun chatDraftBackup(context: Context, who: Membership, media: Boolean): ChatDraftBackup? {
     require(who.writable && who.pair.id.isNotBlank())

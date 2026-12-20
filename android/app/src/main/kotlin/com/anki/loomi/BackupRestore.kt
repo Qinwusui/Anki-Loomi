@@ -81,7 +81,7 @@ internal fun restorePlan(who: Membership, file: BackupFile, selected: Set<Part>,
     }
     if (Part.Chat in selected && file.chat != null) {
         val chat = if (Part.Media in selected) file.chat else file.chat.withoutImages()
-        val add = chat != null && old.chat == null && old.restored == null
+        val add = chat != null && !old.hasDraft && old.restored == null
         report(Part.Chat, 1, if (add) 1 else 0)
         if (add) {
             put("chat.restored", codec.encodeToString(requireNotNull(chat)))

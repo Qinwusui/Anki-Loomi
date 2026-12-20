@@ -1,6 +1,7 @@
 package com.anki.loomi.anniversary
 
 import com.anki.loomi.model.*
+import com.anki.loomi.sync.changesTo
 import com.anki.loomi.network.Api
 import com.anki.loomi.network.Envelope
 import android.net.Uri
@@ -69,7 +70,7 @@ class TodoControllerTest {
         val online = MutableStateFlow(true)
         val local = TodoItem("local", "me", 0, Todo("个人"))
         val step = Todo("带伞")
-        val remote = TodoItem("shared", "other", 1, step)
+        val remote = TodoItem("shared", "other", 1, step, requestedBy = "other")
         val updated = remote.copy(revision = 2, task = step.copy(title = "改了"))
         `when`(sync.purchaseChanges).thenReturn(MutableStateFlow(0L))
         `when`(sync.member).thenReturn(MutableStateFlow(member))
@@ -114,7 +115,7 @@ class TodoControllerTest {
         `when`(sync.editTodos(eq(member.key) ?: "", eq("sid") ?: "", anyEdit())).thenReturn(TodoStore())
         `when`(api.events).thenReturn(MutableSharedFlow<Envelope>())
         `when`(api.cardOnline).thenReturn(MutableStateFlow(true))
-        val row = TodoItem("a", "other", 1, Todo("共享标题"))
+        val row = TodoItem("a", "other", 1, Todo("共享标题"), requestedBy = "other")
         val changed = row.copy(revision = 2, task = Todo("另一方修改"))
         val edit = TodoIntent.Save(row, Todo("我的输入"), 0, TodoFormChanges(row.task.title.changesTo("我的输入"), null))
         val change = TodoChange("pair", row.id, 1, TodoAction.Save, edit.task)

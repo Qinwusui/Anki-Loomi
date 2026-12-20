@@ -105,7 +105,8 @@ fun LifeHomeScreen(
     val tripDay = remember(travel.rows, state.nowSeconds) {
         travel.rows.firstOrNull { it.end > state.nowSeconds }
     }
-    val pending = (if (lines.pending) 1 else 0) + (if (quiz.pending) 1 else 0) + (if (favorites.problem.isNotEmpty()) 1 else 0) + (if (travelPending) 1 else 0) + couponPending + habitInbox.size + (if (habits.issue.isNotEmpty()) 1 else 0) +
+    val edits = if (member.writable && state.editsOwner == member.key) state.edits else emptyList()
+    val pending = edits.size + (if (state.editReadFailed) 1 else 0) + (if (lines.pending) 1 else 0) + (if (quiz.pending) 1 else 0) + (if (favorites.problem.isNotEmpty()) 1 else 0) + (if (travelPending) 1 else 0) + couponPending + habitInbox.size + (if (habits.issue.isNotEmpty()) 1 else 0) +
         choreInbox.size + (if (chores.problem.isNotEmpty()) 1 else 0) + tasks.inbox(uid).size + (if (tasks.problem.isNotEmpty()) 1 else 0) + devicePending + calendar.inbox.size + (if (calendar.failed) 1 else 0) + state.failedMessages + (if (next != null) 1 else 0) +
         (if (state.datesFailed || state.localFailed) 1 else 0)
     var panel by rememberSaveable(member.key) { mutableStateOf<Panel?>(null) }
@@ -264,6 +265,10 @@ fun LifeHomeScreen(
                 { send(LifeAction.Calendar(it)) }) { panel = Panel.Calendar }
         }
         Panel.Pending -> FluentSheet("待处理", ::close, Modifier.testTag("life.inbox")) {
+            if (state.editReadFailed) LifeButton("同步记录读取失败 · 重试", "edit.reload") { send(LifeAction.Refresh) }
+            edits.forEach { row ->
+                key(row.token) { EditReview(row, calendar, tasks, !state.resolving && member.writable, send) }
+            }
             if (lines.pending) {
                 LifeButton("双人下棋 · ${lines.pendingLabel()}", "lines.pending") { open(LifeShortcut.Lines) }
             }

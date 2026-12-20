@@ -87,6 +87,18 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
     /** 定时任务不进入普通发件箱。 */
     val scheduled: ScheduledQueue = ScheduledQueue(this, api, context, io)
 
+    /** 已提交的普通编辑与聊天队列分离，复用同一配对锁和加密分区。 */
+    val edits: LifeEdits = LifeEdits(this, api, io)
+
+    /** 读改写期间不允许解绑清档与旧会话交错。 */
+    internal suspend fun <T> editGuard(key: String, session: String, block: suspend (ArchiveDao) -> T): T =
+        gate.withLock {
+            checkFavoriteOwner(key, session)
+            val result = block(archive())
+            checkFavoriteOwner(key, session)
+            result
+        }
+
     /** 与 refresh 共用身份锁，防止解除配对清理后旧任务再次落盘。 */
     internal suspend fun scheduleWrite(who: MediaSession, block: suspend (ArchiveDao) -> Unit): Unit =
         gate.withLock {
@@ -276,6 +288,7 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
                 }
                 val dao = storage.open().timeline()
                 // 消息帧只使缓存失效，串行重读由连接作用域托管，不阻塞收信。
+                if (identity.writable) launch { edits.watch(identity.key, session) }
                 val invalidated = Channel<Unit>(Channel.CONFLATED)
                 if (identity.writable) launch {
                     api.cardOnline.collectLatest { online ->

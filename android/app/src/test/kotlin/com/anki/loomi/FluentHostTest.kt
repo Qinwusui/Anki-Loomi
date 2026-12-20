@@ -95,6 +95,59 @@ import org.mockito.Mockito
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class, qualifiers = "w390dp-h844dp")
 class FluentHostTest {
+    /** 旧勾选不能套在移动后的行上，待处理重新点选才生成新版本提交。 */
+    @Test fun reselectTaskConflictAgainstCurrentRevision(): Unit {
+        val base = TodoItem("a", "other", 1, Todo("原始", listOf(TodoStep("旧内容"))))
+        val marked = base.task.copy(steps = listOf(TodoStep("旧内容", true)))
+        val edit = LifeEdit(taskEdit(base, marked, null, null), 0, state = EditState.Conflict)
+        val latest = base.copy(revision = 2, task = Todo("更新", listOf(TodoStep("新项"), TodoStep("旧内容"))))
+        val sent = mutableListOf<LifeAction>()
+        val view = LifeHomeState(preferences = LifePreferences(), edits = listOf(edit), editsOwner = member.key,
+            todos = TodoState(ready = true, online = true, rows = listOf(latest)))
+        paired { LifeHomeScreen(view, { sent.add(it) }, {}, {}, {}) }
+        node("life.pending").performClick()
+        node("edit.review.${edit.token}").performScrollTo().performClick()
+        node("edit.step.${edit.token}.1").performScrollTo().performClick()
+        ui.runOnIdle {
+            val action = (sent.single() as LifeAction.Tasks).intent as TodoIntent.Queue
+            assertEquals(edit.token, action.replacing)
+            val next = (action.edit.body as TaskEdit).apply(latest)!!
+            assertEquals(listOf(TodoStep("新项"), TodoStep("旧内容", true)), next.steps)
+        }
+    }
+    /** 共享内容隐藏后只允许提交已验证的本人输入。 */
+    @Test fun submitWhileDisconnectedKeepsOnlyTaskChange(): Unit {
+        val row = TodoItem("a", "other", 1, Todo("原始", listOf(TodoStep("旧内容"))))
+        val sent = mutableListOf<LifeAction>()
+        var tasks by mutableStateOf(TodoState(ready = true, online = true, rows = listOf(row)))
+        paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(listOf("Todo")), todos = tasks),
+            { sent.add(it) }, {}, {}, {}) }
+        node("life.quick.Todo").performClick()
+        node("todo.open.a").performClick()
+        node("todo.edit").performClick()
+        node("todo.title").performTextReplacement("我的输入")
+        ui.runOnIdle { tasks = TodoState(ready = true) }
+        node("todo.title").assertDoesNotExist()
+        node("todo.steps").assertDoesNotExist()
+        node("todo.queue").performClick()
+        ui.runOnIdle {
+            val item = ((sent.single() as LifeAction.Tasks).intent as TodoIntent.Queue).edit
+            assertEquals(row.task.copy(title = "我的输入"), (item.body as TaskEdit).apply(row))
+        }
+    }
+
+    /** 待处理只重试明确选择的过期修改。 */
+    @Test fun reviewExpiredEventFromLife(): Unit {
+        val sent = mutableListOf<LifeAction>()
+        val before = CalendarItem("event", "me", 1, PlanStatus.Private, Plan("原日程", "2026-12-18", "10:00", "11:00", "UTC"))
+        val edit = LifeEdit(EventEdit(before, before.plan.copy(title = "修改")), 0, state = EditState.Expired)
+        val state = LifeHomeState(preferences = LifePreferences(), edits = listOf(edit), editsOwner = member.key,
+            calendar = CalendarState(ready = true, online = true, all = listOf(PersonalPlan(before))))
+        paired { LifeHomeScreen(state, { sent.add(it) }, {}, {}, {}) }
+        node("life.pending").performClick()
+        node("edit.retry.${edit.token}").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(LifeAction.Resolve(edit, EditChoice.Retry), sent.single()) }
+    }
     /** 手填地点期间到达的第一个定位不能清空输入，采用该点后撤回来源须丢弃坐标。 */
     @Test fun meetingManualDraftSurvivesFirstFixAndDropsLostSource() {
         val fix = Presence(userId = "mine", coupleId = "ab", locationMode = "precise", locationRevision = 5,

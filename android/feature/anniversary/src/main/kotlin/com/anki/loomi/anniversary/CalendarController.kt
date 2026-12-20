@@ -39,6 +39,7 @@ data class CalendarState(
     val soon: List<AgendaDate> = emptyList(), val inbox: List<CalendarItem> = emptyList(),
     val ownDays: List<LocalDate> = emptyList(), val partnerDays: List<LocalDate> = emptyList(),
     val device: List<DeviceChange>? = null, val deviceIssue: String = "", val deviceUnsupported: Int = 0,
+    val pendingEdits: Set<String> = emptySet(),
     val all: List<PersonalPlan> = emptyList(), val problem: String = "",
 )
 
@@ -292,8 +293,8 @@ internal class CalendarController(
         if (!valid() || state().busy || !state().ready) return
         loading?.cancel()
         val started = generation
-        remoteWrite = intent is CalendarIntent.Remote || (intent is CalendarIntent.Save &&
-            intent.before != null && intent.before.revision > 0 && intent.plan != intent.before.plan)
+        // 普通编辑的本机提交不跟随网络瞬断取消，邀请等操作仍必须在线。
+        remoteWrite = intent is CalendarIntent.Remote
         update { copy(busy = true, problem = "", device = null) }
         mutation = launchTask {
             try {
@@ -302,9 +303,14 @@ internal class CalendarController(
                         require(intent.plan.valid() && intent.minutes in 0..10080 && (!intent.atStart || intent.minutes == 0))
                         val prior = intent.before
                         if (prior != null && prior.revision > 0 && prior.plan != intent.plan) {
-                            require(state().online)
-                            consume(api.changeCalendar(CalendarChange(member.pair.id, prior.id, prior.revision,
-                                PlanAction.Save, intent.plan), session))
+                            require(prior.id == intent.id)
+                            sync.edits.submit(member.key, session, LifeEdit(EventEdit(prior, intent.plan), intent.minutes, intent.atStart))
+                            ensureActive()
+                            if (valid()) {
+                                update { copy(saved = saved + 1, failed = false) }
+                                notice("已保存修改 · 待同步")
+                            }
+                            return@launchTask
                         }
                         editLocal(intent, null)
                     }
@@ -328,7 +334,8 @@ internal class CalendarController(
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                val issue = if (e is RequestFailure && e.status == 409)
+                val issue = if (intent is CalendarIntent.Save && intent.id in state().pendingEdits)
+                    "已有修改待同步，请先到生活页的待处理核对" else if (e is RequestFailure && e.status == 409)
                     "日程已变更，已保留输入。刷新后核对，可另存本机副本。" else "未能完成，请检查输入或联网重试"
                 update { copy(problem = issue, failed = true) }
             } finally {

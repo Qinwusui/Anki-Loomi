@@ -4,6 +4,10 @@ import androidx.compose.runtime.Immutable
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.EditChoice
+import com.anki.loomi.sync.EventEdit
+import com.anki.loomi.sync.LifeEdit
+import com.anki.loomi.sync.TaskEdit
 import com.anki.loomi.sync.anniversaryDays
 import com.anki.loomi.sync.loveDate
 import kotlinx.coroutines.CancellationException
@@ -28,6 +32,7 @@ enum class LifeShortcut(val label: String, val available: Boolean = true) {
 
 /** 生活首页的宿主事件、刷新及偏好操作。 */
 sealed interface LifeAction {
+    data class Resolve(val row: LifeEdit, val choice: EditChoice) : LifeAction
     data class Favorites(val intent: FavoriteIntent) : LifeAction
     data class Travel(val intent: TravelIntent) : LifeAction
     data class Lines(val intent: LineIntent) : LifeAction
@@ -66,7 +71,7 @@ data class LifePreferences(
         LifeAction.Skip -> copy(seen = true)
         is LifeAction.Pin -> move(action.item, 0)
         is LifeAction.Move -> move(action.item, sorted.indexOf(action.item) + action.delta)
-        LifeAction.Refresh, LifeAction.Start, LifeAction.Stop, is LifeAction.Command, is LifeAction.Favorites, is LifeAction.Tasks, is LifeAction.Travel, is LifeAction.Quiz, is LifeAction.Lines, is LifeAction.CheckIn, is LifeAction.Housework, is LifeAction.Calendar -> this
+        is LifeAction.Resolve, LifeAction.Refresh, LifeAction.Start, LifeAction.Stop, is LifeAction.Command, is LifeAction.Favorites, is LifeAction.Tasks, is LifeAction.Travel, is LifeAction.Quiz, is LifeAction.Lines, is LifeAction.CheckIn, is LifeAction.Housework, is LifeAction.Calendar -> this
     }
 
     private fun move(item: LifeShortcut, position: Int): LifePreferences {
@@ -103,6 +108,9 @@ data class LifeHomeState(
     val today: LocalDate? = null,
     val dates: List<AgendaDate> = emptyList(),
     val failedMessages: Int = 0,
+    val edits: List<LifeEdit> = emptyList(), val editsOwner: String = "",
+    val resolving: Boolean = false,
+    val editReadFailed: Boolean = false,
     val datesFailed: Boolean = false,
     val localFailed: Boolean = false,
     val saving: Boolean = false,
@@ -126,6 +134,9 @@ internal class LifeHomeModel(
 ) : ScreenModel<LifeHomeState, LifeAction>(LifeHomeState()) {
     private val owner = sync.member.value.key
     private var active: Job? = null
+    private var session = ""
+    private var watching: Job? = null
+    private var resolving: Job? = null
     private var refresh: Job? = null
     private var rows = emptyList<Entry>()
 
@@ -156,6 +167,7 @@ internal class LifeHomeModel(
 
     override fun accept(intent: LifeAction): Unit {
         when (intent) {
+            is LifeAction.Resolve -> resolve(intent)
             is LifeAction.Command -> if (intent.shopping) todos.start(intent.session)
                 else calendar.dispatch(CalendarIntent.Start(intent.session, female = false))
             is LifeAction.Favorites -> favorites.dispatch(intent.intent)
@@ -169,6 +181,8 @@ internal class LifeHomeModel(
                 calendar.dispatch(intent.intent)
                 if (intent.intent is CalendarIntent.Start) {
                     todos.start(intent.intent.session)
+                    session = intent.intent.session
+                    watchEdits()
                     travel.start(intent.intent.session)
                     favorites.start(intent.intent.session)
                     habits.start(intent.intent.session)
@@ -178,6 +192,10 @@ internal class LifeHomeModel(
                 }
             }
             LifeAction.Stop -> {
+                watching?.cancel()
+                resolving?.cancel()
+                session = ""
+                reduce { copy(edits = emptyList(), resolving = false) }
                 calendar.stop()
                 todos.stop()
                 travel.stop()
@@ -193,6 +211,7 @@ internal class LifeHomeModel(
                 if (sync.member.value.key != owner) return
                 if (active?.isActive != true) observe()
                 if (intent == LifeAction.Refresh) {
+                    watchEdits()
                     calendar.dispatch(CalendarIntent.Refresh)
                     lines.dispatch(LineIntent.Refresh)
                     quizzes.dispatch(QuizIntent.Refresh)
@@ -200,6 +219,48 @@ internal class LifeHomeModel(
                 load()
             }
             LifeAction.Skip, is LifeAction.Pin, is LifeAction.Move -> save(intent)
+        }
+    }
+
+    /** 页面仅观察当前会话的待处理记录。补传回执到达时刷新所属列表。 */
+    private fun watchEdits(): Unit {
+        watching?.cancel()
+        val sid = session.takeIf { it.isNotBlank() } ?: return
+        watching = perform {
+            var observed = false
+            sync.edits.changes.collect {
+                val edits = try { sync.edits.rows(owner, sid) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) {
+                    if (isActive && sid == session) reduce { copy(editReadFailed = true) }
+                    return@collect
+                }
+                if (!isActive || sid != session || owner != sync.member.value.key) return@collect
+                val eventIds = edits.mapNotNull { (it.body as? EventEdit)?.id }.toSet()
+                val taskIds = edits.mapNotNull { (it.body as? TaskEdit)?.id }.toSet()
+                reduce { copy(edits = edits, editsOwner = owner, editReadFailed = false, calendar = calendar.copy(pendingEdits = eventIds),
+                    todos = todos.copy(pendingEdits = taskIds)) }
+                if (observed) {
+                    calendar.dispatch(CalendarIntent.Refresh)
+                    todos.dispatch(TodoIntent.Refresh)
+                }
+                observed = true
+            }
+        }
+    }
+
+    /** 本人处理只作用于这份仍在列表里的修改，退出页面立刻停止。 */
+    private fun resolve(intent: LifeAction.Resolve): Unit {
+        if (state.value.resolving || intent.row !in state.value.edits || session.isBlank()) return
+        val sid = session
+        reduce { copy(resolving = true) }
+        resolving = perform {
+            try {
+                sync.edits.resolve(owner, sid, intent.row, intent.choice)
+                if (isActive && sid == session && intent.choice == EditChoice.Copy) emit("已另存本机日程")
+            } finally {
+                if (isActive && sid == session) reduce { copy(resolving = false) }
+            }
         }
     }
 

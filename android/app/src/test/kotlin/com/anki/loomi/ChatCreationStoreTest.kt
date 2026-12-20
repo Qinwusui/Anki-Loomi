@@ -23,6 +23,7 @@ import com.anki.loomi.sync.*
 import kotlinx.serialization.json.*
 import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -30,6 +31,9 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.verify
+import org.mockito.Mockito.never
+import org.mockito.Mockito.times
 import org.mockito.Mockito.`when`
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -42,6 +46,152 @@ import org.robolectric.annotation.SQLiteMode
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class ChatCreationStoreTest {
+    /** 重新联网只消费明确提交。过期停到本人确认，旧弹层重复确认也只完成一次。 */
+    @Test fun reconnectAndExpiredConfirmation(): Unit = database {
+        val past = event.copy(plan = plan.copy(date = "2001-01-01"))
+        val mine = updated.copy(plan = updated.plan.copy(date = "2001-01-01"))
+        val submitted = LifeEdit(EventEdit(past, mine.plan), 0)
+        val change = request.copy(plan = mine.plan)
+        val online = MutableStateFlow(false)
+        `when`(api.cardOnline).thenReturn(online)
+        `when`(api.calendar("sid")).thenReturn(CalendarBook("pair", listOf(past)))
+        `when`(api.changeCalendar(change, "sid")).thenReturn(CalendarBook("pair", listOf(mine)))
+        val watch = backgroundScope.launch { sync.edits.watch(member.key, "sid") }
+        sync.edits.submit(member.key, "sid", submitted)
+        runCurrent()
+        verify(api, never()).calendar("sid")
+        repeat(2) {
+            online.value = true
+            runCurrent()
+            online.value = false
+            runCurrent()
+        }
+        val pending = sync.edits.rows(member.key, "sid").single()
+        assertEquals(EditState.Expired, pending.state)
+        verify(api, never()).changeCalendar(change, "sid")
+        online.value = true
+        runCurrent()
+        repeat(2) { sync.edits.resolve(member.key, "sid", pending, EditChoice.Retry) }
+        runCurrent()
+        verify(api, times(1)).changeCalendar(change, "sid")
+        assertTrue(sync.edits.rows(member.key, "sid").isEmpty())
+        watch.cancel()
+        runCurrent()
+    }
+
+    /** 同条编辑不能覆盖未确认的修改。配对切换后不允许旧请求落库。 */
+    @Test fun secondSaveAndSessionSwitchDuringRead(): Unit = database {
+        sync.edits.submit(member.key, "sid", edit)
+        rejected { sync.edits.submit(member.key, "sid", edit.copy(token = "other")) }
+        `when`(api.calendar("sid")).thenAnswer {
+            auth.value = auth.value!!.copy(sessionId = "new")
+            CalendarBook("pair", listOf(event))
+        }
+        rejected { sync.edits.flush(member.key, "sid") }
+        verify(api, never()).changeCalendar(request, "sid")
+        assertEquals(edit.token, sync.edits.rows(member.key, "new").single().token)
+    }
+
+    /** 首次全量、重复补拉、另一端撤回后即使读到旧页也不可复活。 */
+    @Test fun twoDevicesHistoryDeduplicationAndRecall(): Unit = database {
+        val other = Message("third", "pair", "other", "third-client", 3, "text", "新消息")
+        `when`(api.history(0)).thenReturn(listOf(row, other), listOf(row, other.copy(recalledAt = 6)), listOf(row, other))
+        repeat(3) { sync.catchUp(member, full = true) }
+        val timeline = sync.timeline()
+        assertEquals(3L, timeline.last(member.key))
+        assertEquals(6L, codec.decodeFromString<Message>(timeline.storedPayload(member.key, 3)!!).recalledAt)
+    }
+    private val plan = Plan("夜班", "2099-12-20", "23:00", "02:00", "UTC")
+    private val event = CalendarItem("one", "me", 3, PlanStatus.Private, plan)
+    private val updated = event.copy(revision = 4, plan = plan.copy(title = "日程修改"))
+    private val edit = LifeEdit(EventEdit(event, updated.plan), 15)
+    private val request = CalendarChange("pair", "one", 3, PlanAction.Save, updated.plan)
+    private val response = CalendarBook("pair", listOf(updated))
+
+    /** 模拟原进程退出，两个联网通知和另一设备已完成同一修改。 */
+    @Test fun queuedCalendarSurvivesRestartAndOnlyWritesOnce(): Unit = database {
+        val old = CalendarBook("pair", listOf(event))
+        `when`(api.calendar("sid")).thenReturn(old, response)
+        var calls = 0
+        `when`(api.changeCalendar(request, "sid")).thenAnswer { calls++; response }
+        sync.edits.submit(member.key, "sid", edit)
+        sync.edits.submit(member.key, "sid", edit)
+        val app: Application = RuntimeEnvironment.getApplication()
+        val restarted = Sync(api, storage, app, StandardTestDispatcher(testScheduler))
+        restarted.refresh()
+        val one = async { restarted.edits.flush(member.key, "sid") }
+        restarted.edits.flush(member.key, "sid")
+        one.await()
+        assertEquals(1, calls)
+        assertTrue(restarted.edits.rows(member.key, "sid").isEmpty())
+        assertEquals(PersonalPlan(updated, 15), restarted.editCalendar(member.key, "sid") { it }.single())
+        restarted.edits.submit(member.key, "sid", edit)
+        restarted.edits.flush(member.key, "sid")
+        assertTrue(restarted.edits.rows(member.key, "sid").isEmpty())
+        assertEquals(1, calls)
+    }
+
+    /** 旧服失败不重复尝试，另一设备删除后本人重试也不能复活。 */
+    @Test fun failedReadRequiresManualCheckAndDeletedTargetCannotReturn(): Unit = database {
+        sync.editCalendar(member.key, "sid") { listOf(PersonalPlan(event)) }
+        sync.edits.submit(member.key, "sid", edit)
+        `when`(api.calendar("sid")).thenAnswer { throw RequestFailure(404, "old") }
+            .thenReturn(CalendarBook("pair", emptyList()))
+        repeat(2) { sync.edits.flush(member.key, "sid") }
+        val failed = sync.edits.rows(member.key, "sid").single()
+        assertEquals(EditState.Failed, failed.state)
+        sync.edits.resolve(member.key, "sid", failed, EditChoice.Retry)
+        assertEquals(EditState.Removed, sync.edits.rows(member.key, "sid").single().state)
+        assertTrue(sync.editCalendar(member.key, "sid") { it }.isEmpty())
+        verify(api, never()).changeCalendar(request, "sid")
+    }
+
+    /** 对方先改和掉回执后再查同一版本分别走冲突及成功，保留个人草稿。 */
+    @Test fun lostTaskReceiptAndConflictDoNotRepost(): Unit = database {
+        val before = TodoItem("t", "me", 1, Todo("原文"))
+        val after = before.copy(revision = 2, task = before.task.complete())
+        val change = LifeEdit(taskEdit(before, after.task, null, null), 0)
+        val write = TodoChange("pair", "t", 1, TodoAction.Save, after.task)
+        `when`(api.todos("sid")).thenReturn(TodoBook("pair", listOf(before)), TodoBook("pair", listOf(after)),
+            TodoBook("pair", listOf(after.copy(task = Todo("另一方修改")))))
+        `when`(api.changeTodo(write, "sid")).thenAnswer { throw java.io.IOException() }
+        sync.edits.submit(member.key, "sid", change)
+        sync.edits.flush(member.key, "sid")
+        assertTrue(sync.edits.rows(member.key, "sid").isEmpty())
+        sync.edits.submit(member.key, "sid", change)
+        repeat(2) { sync.edits.flush(member.key, "sid") }
+        val problem = sync.edits.rows(member.key, "sid").single()
+        assertEquals(EditState.Conflict, problem.state)
+        val remote = after.copy(task = Todo("另一方修改"))
+        val revised = LifeEdit(taskEdit(remote, remote.task.complete(), null, null), 0)
+        rejected { sync.edits.submit(member.key, "sid", revised, "stale") }
+        sync.edits.submit(member.key, "sid", revised, problem.token)
+        assertEquals(revised.token, sync.edits.rows(member.key, "sid").single().token)
+        verify(api, times(1)).changeTodo(write, "sid")
+    }
+
+    /** 个人草稿、邀请、跨登录及不匹配的配对响应不会派发。 */
+    @Test fun ordinaryEditGuardRejectsOtherScopesAndInvitations(): Unit = database {
+        rejected { sync.edits.submit(member.key, "other", edit) }
+        rejected { sync.edits.submit("me/new", "sid", edit) }
+        for (item in listOf(event.copy(revision = 0), event.copy(status = PlanStatus.Pending),
+            event.copy(owner = "other"), event.copy(status = PlanStatus.Accepted))) {
+            rejected { sync.edits.submit(member.key, "sid", edit.copy(body = EventEdit(item, updated.plan))) }
+        }
+        sync.edits.submit(member.key, "sid", edit)
+        `when`(api.calendar("sid")).thenReturn(CalendarBook("wrong", listOf(event)))
+        sync.edits.flush(member.key, "sid")
+        assertEquals(EditState.Failed, sync.edits.rows(member.key, "sid").single().state)
+        verify(api, never()).changeCalendar(request, "sid")
+    }
+    /** 旧配对的编辑记录不能进入新配对或被再次补传。 */
+    @Test fun unpairDropsSubmittedEdits(): Unit = database {
+        dao.put(Snapshot(member.key, "life-edits", "[]"))
+        `when`(api.couple()).thenReturn(Couple("new", status = "active", partnerId = "third"))
+        sync.refresh()
+        assertNull(dao.read(member.key, "life-edits"))
+    }
+
     private val row = Message("m", "pair", "other", "client", 1, "text", "牛奶")
     private val source = ChatSource(row.id, row.seq)
     private val second = ChatSource("m2", 2)
@@ -49,6 +199,7 @@ class ChatCreationStoreTest {
     private val theirs = mine.copy(id = "other", ownerUserId = "other")
     private val auth = MutableStateFlow<Session?>(Session(User("me", gender = "female"), "sid", "", "", 0))
     private val api = mock(Api::class.java)
+    private val storage = mock(Storage::class.java)
     private lateinit var sync: Sync
     private lateinit var member: Membership
     private lateinit var dao: ArchiveDao
@@ -60,7 +211,7 @@ class ChatCreationStoreTest {
             .allowMainThreadQueries().setQueryCoroutineContext(main).build()
         Dispatchers.setMain(main)
         try {
-            val storage = mock(Storage::class.java)
+
             `when`(storage.open()).thenReturn(db)
             `when`(api.sessions).thenReturn(auth)
             `when`(api.couple()).thenReturn(Couple("pair", status = "active", partnerId = "other"))

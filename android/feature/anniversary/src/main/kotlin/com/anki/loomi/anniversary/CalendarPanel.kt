@@ -90,13 +90,13 @@ internal fun CalendarPanel(s: CalendarState, today: LocalDate, exchange: () -> U
                 LifeButton("系统日历同步", "cal.device", enabled = enabled) { device = true }
                 LifeButton("加密交换", "cal.exchange", enabled = enabled, click = exchange)
             }
-            Muted(if (s.online) "新增仅本机 · 同步或邀请前请核对内容" else "仅本机 · 联网且服务支持后可同步或邀请")
+            Muted(if (s.online) "新增仅本机 · 同步或邀请前请核对内容" else "新增仅本机 · 已同步的个人日程可离线修改")
             if (s.failed || !s.online) LifeButton("刷新日历", "cal.retry") { send(CalendarIntent.Refresh) }
         }
         if (all) {
             items(s.all, key = { it.item.id }) { row ->
                 val item = row.item
-                LifeButton("${item.plan.title} · ${item.plan.date} · ${item.syncLabel()}", "cal.manage.${item.id}") {
+                LifeButton("${item.plan.title} · ${item.plan.date} · ${item.syncLabel(s)}", "cal.manage.${item.id}") {
                     detail = item.id to null
                 }
             }
@@ -158,7 +158,11 @@ private fun DayGrid(date: LocalDate, weekly: Boolean, marked: Set<LocalDate>, pi
     }
 }
 
-private fun CalendarItem.syncLabel(): String = if (revision == 0L) "仅本机" else "已同步 · ${status.label}"
+private fun CalendarItem.syncLabel(state: CalendarState): String = when {
+    revision == 0L -> "仅本机"
+    id in state.pendingEdits -> "有修改待同步 · 见生活待处理"
+    else -> "已同步 · ${status.label}"
+}
 
 /** 邀请和迁移使用同一预览，含所有单次例外。提醒不属于预览协议。 */
 @Composable
@@ -203,11 +207,11 @@ private fun CalendarDetails(row: PersonalPlan, anchor: LocalDate?, s: CalendarSt
     val local = item.revision == 0L
     val shared = item.status == PlanStatus.Accepted || item.status == PlanStatus.Pending
     var deleting by remember { mutableStateOf(false) }
-    val enabled = !s.busy && s.ready
+    val enabled = !s.busy && s.ready && item.id !in s.pendingEdits
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         LifeButton("返回日历", "cal.back", enabled = !s.busy, click = back)
         PlanPreview(item.plan)
-        Text(item.syncLabel())
+        Text(item.syncLabel(s))
         if (row.atStart || row.minutes > 0) {
             Muted(if (row.atStart) "本机开始时提醒" else "本机提前 ${row.minutes} 分钟提醒")
             if (mine && shared) LifeButton("关闭本机提醒", "cal.mute", enabled = enabled) {
@@ -317,16 +321,16 @@ private fun CalendarEditor(edit: Editor, s: CalendarState, back: () -> Unit, sen
             }
         }
         val remote = before != null && before.revision > 0
-        Muted(if (remote) "保存会更新已同步的个人日程，提醒仅本机。" else "仅本机 · 仅自己可见")
+        Muted(if (remote) "保存后联网同步个人日程，提醒仅本机。" else "仅本机 · 仅自己可见")
         if (!valid && plan.title.isNotBlank()) Muted("请检查标题、日期、24 小时时间、时区、重复例外和提醒范围。")
         if (s.problem.isNotEmpty()) Muted(s.problem)
         if (atStart) Muted("仅本机 · 开始时提醒，系统调度可能延迟")
         val enabled = s.ready && !s.busy && valid && (allowed || !atStart && minutes.toIntOrNull() == 0)
         FluentButton("保存", ButtonStyle.Love, Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("cal.save"),
-            enabled = enabled && (!remote || s.online || before.plan == updated)) {
+            enabled = enabled) {
             send(CalendarIntent.Save(before, updated, minutes.toInt(), id, atStart))
         }
-        if (anchor != null) LifeButton("取消这一次", "cal.cancel", enabled = !s.busy && (!remote || s.online)) {
+        if (anchor != null) LifeButton("取消这一次", "cal.cancel", enabled = !s.busy) {
             send(CalendarIntent.Save(before, original.replaceChange(DayChange(anchor.toString())), edit.row?.minutes ?: 0, id, edit.row?.atStart == true))
         }
         if (remote && (!s.online || s.problem.isNotEmpty())) {

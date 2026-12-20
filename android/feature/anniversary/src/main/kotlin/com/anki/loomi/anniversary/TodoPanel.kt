@@ -17,6 +17,12 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.*
+import com.anki.loomi.sync.changesTo
+import com.anki.loomi.sync.TextEdit
+import com.anki.loomi.sync.LifeEdit
+import com.anki.loomi.sync.TaskEdit
+import com.anki.loomi.sync.taskEdit
+import com.anki.loomi.sync.ordinary
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -85,6 +91,8 @@ internal fun TodoPanel(s: TodoState, exchange: () -> Unit, initialId: String? = 
     // 系统权限弹窗会触发暂停。新建的本机输入在同一登录内保留，不进入可保存状态。
     var draft by remember(key, s.saved) { mutableStateOf<TodoEditor?>(null) }
     var editor by remember(key, s.scope, s.saved) { mutableStateOf<TodoEditor?>(null) }
+    // 离线只留下最后一次有效差异，不在编辑器保存共享内容。
+    var submission by remember(key, s.scope, s.saved, editor) { mutableStateOf<LifeEdit?>(null) }
     var detail by remember(key, s.scope) { mutableStateOf(initialId) }
     if (s.checking) {
         Muted("正在核对最新版本…")
@@ -160,11 +168,14 @@ internal fun TodoPanel(s: TodoState, exchange: () -> Unit, initialId: String? = 
                 Heading("当前版本 · 请对照确认修改")
                 TodoSummary(row.task)
             }
-            TodoForm(row, edit, s, { editor = it }, { editor = null }, send)
+            TodoForm(row, edit, s, { editor = it }, { editor = null }, send) { submission = it }
             return
         }
         if (edit.revision > 0 && !s.online) {
             Muted("共享内容已隐藏。联网重新核对后可继续编辑。")
+            submission?.let { pending ->
+                LifeButton("提交修改 · 联网后双方可见", "todo.queue", enabled = enabled) { send(TodoIntent.Queue(pending)) }
+            }
             if (s.problem.isEmpty()) LifeButton("重新连接", "todo.reconnect") { send(TodoIntent.Refresh) }
             LifeButton("放弃本次修改", "todo.discard") { editor = null; detail = null; send(TodoIntent.Dismiss) }
             return
@@ -187,6 +198,7 @@ internal fun TodoPanel(s: TodoState, exchange: () -> Unit, initialId: String? = 
         key(item.id) {
             val task = item.task
             val status = when {
+                item.id in s.pendingEdits -> "有修改待同步 · 见生活待处理"
                 item.revision == 0L -> "仅本机"
                 item.requestedBy == uid -> "已同步 · 等待对方接受"
                 item.requestedBy.isNotBlank() -> "已同步 · 请在待处理答复"
@@ -207,13 +219,14 @@ private fun TodoDetails(row: TodoItem, s: TodoState, back: () -> Unit, edit: () 
     val task = row.task
     val uid = LocalMember.current.uid
     val local = row.revision == 0L
-    val enabled = !s.busy && LocalMember.current.writable && (local || s.online)
+    val enabled = !s.busy && LocalMember.current.writable && (local || s.online) && row.id !in s.pendingEdits
     val minutes = s.minutes[row.id] ?: 0
     var deleting by remember(row) { mutableStateOf(false) }
     fun save(next: Todo) { send(TodoIntent.Save(row, next, minutes)) }
     fun change(action: TodoAction) { send(TodoIntent.Change(row, action)) }
     LifeButton("返回清单", "todo.back", click = back)
     Heading(task.title)
+    if (row.id in s.pendingEdits) Muted("修改待同步 · 请在生活页待处理核对")
     if (task.date.isNotEmpty()) Muted(task.deadlineLabel())
     if (minutes > 0) Muted("仅此设备提前 $minutes 分钟提醒")
     task.steps.forEachIndexed { index, step ->
@@ -250,10 +263,52 @@ private fun TodoDetails(row: TodoItem, s: TodoState, back: () -> Unit, edit: () 
         "todo.delete", enabled = enabled) { if (deleting) change(TodoAction.Delete) else deleting = true }
 }
 
+/** 冲突只能在重新授权的当前版本上由本人重新提交。旧行号不参与勾选。 */
+@Composable
+internal fun ReviewTaskChange(row: LifeEdit, change: TaskEdit, latest: TodoItem, state: TodoState,
+    send: (LifeAction) -> Unit): Unit {
+    var editing by remember(row.token, latest) { mutableStateOf(false) }
+    if (!editing) {
+        LifeButton("对照最新版本重新编辑", "edit.review.${row.token}") { editing = true }
+        return
+    }
+    fun submit(next: Todo, minutes: Int, changes: TodoFormChanges? = null) {
+        val body = taskEdit(latest, next, changes?.title, changes?.steps)
+        send(LifeAction.Tasks(TodoIntent.Queue(LifeEdit(body, minutes), row.token)))
+    }
+    val task = latest.task
+    if (change.complete || change.check != null) {
+        if (change.complete) {
+            val next = task.complete()
+            TodoSummary(next)
+            LifeButton("确认同步以上状态给双方", "edit.complete.${row.token}", enabled = !state.busy) { submit(next, row.minutes) }
+        } else {
+            Muted("请重新选择要更改的子任务，点击后同步给双方")
+            task.steps.forEachIndexed { index, child ->
+                val label = if (child.done) "取消完成" else "标为完成"
+                LifeButton("$label · ${child.title}", "edit.step.${row.token}.$index", enabled = !state.busy) {
+                    submit(task.copy(steps = task.steps.mapIndexed { i, step ->
+                        if (i == index) step.copy(done = !step.done) else step
+                    }), row.minutes)
+                }
+            }
+        }
+        LifeButton("返回", "edit.back.${row.token}") { editing = false }
+        return
+    }
+    var form by remember(row.token, latest) {
+        mutableStateOf(TodoEditor(latest.id, latest.revision, change.title, change.steps,
+            change.date?.isNotEmpty(), change.date, change.time, change.zone, change.repeat, row.minutes.toString()))
+    }
+    TodoForm(latest, form, state, { form = it }, { editing = false }, { intent ->
+        if (intent is TodoIntent.Save && intent.task != task) submit(intent.task, intent.minutes, intent.changes)
+    }, requireChange = true)
+}
+
 /** 默认只需标题。逐行编辑保留仍存在的子任务完成状态。 */
 @Composable
 private fun TodoForm(row: TodoItem?, edit: TodoEditor, s: TodoState, change: (TodoEditor) -> Unit,
-    back: () -> Unit, send: (TodoIntent) -> Unit): Unit {
+    back: () -> Unit, send: (TodoIntent) -> Unit, requireChange: Boolean = false, onReady: (LifeEdit?) -> Unit = {}): Unit {
     val original = row?.task ?: Todo("")
     val title = edit.title?.applyTo(original.title) ?: original.title
     val lines = remember(original.steps) { original.lines() }
@@ -308,8 +363,13 @@ private fun TodoForm(row: TodoItem?, edit: TodoEditor, s: TodoState, change: (To
     if (!valid) Muted("标题和每项子任务限 80 字，最多 50 项。请核对日期、时间、时区及提醒。")
     if (s.problem.isNotEmpty()) Muted(s.problem)
     val shared = row != null && row.revision > 0
+    val submission = remember(row, task, alarm, edit) {
+        if (row != null && row.ordinary() && row.task != task && valid && !reviewTitle && !reviewSteps)
+            LifeEdit(taskEdit(row, task, edit.title, edit.steps), requireNotNull(alarm)) else null
+    }
+    SideEffect { onReady(submission) }
     LifeButton(if (shared) "保存修改 · 双方可见" else "保存 · 仅本机", "todo.save",
-        enabled = valid && !reviewTitle && !reviewSteps && !s.busy && (!shared || s.online)) {
+        enabled = valid && !reviewTitle && !reviewSteps && !s.busy && (!shared || s.online) && (!requireChange || task != original)) {
         val changes = if (shared) TodoFormChanges(edit.title, edit.steps) else null
         send(TodoIntent.Save(row, task, requireNotNull(alarm), changes))
     }

@@ -6,6 +6,10 @@ import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.Exchange
 import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.LifeEdit
+import com.anki.loomi.sync.TaskEdit
+import com.anki.loomi.sync.taskEdit
+import com.anki.loomi.sync.ordinary
 import com.anki.loomi.sync.TodoAlarm
 import com.anki.loomi.sync.TodoStore
 import kotlinx.coroutines.*
@@ -17,6 +21,8 @@ sealed interface TodoIntent {
     data object Dismiss : TodoIntent
     data class Save(val before: TodoItem?, val task: Todo, val minutes: Int,
         val changes: TodoFormChanges? = null) : TodoIntent
+    /** 断线时可明确提交断线前已经校验的修改。 */
+    data class Queue(val edit: LifeEdit, val replacing: String? = null) : TodoIntent
     data class Change(val row: TodoItem, val action: TodoAction) : TodoIntent
     class File(val uri: Uri, val password: CharArray, val export: Exchange?) : TodoIntent
     data class Import(val selected: Exchange) : TodoIntent
@@ -30,6 +36,7 @@ data class TodoState(
     val saved: Int = 0, val problem: String = "", val conflict: TodoIntent.Save? = null,
     val preview: Exchange? = null, val checking: Boolean = false, val scope: Long = 0,
     val reselect: Boolean = false, val unresolved: String = "",
+    val pendingEdits: Set<String> = emptySet(),
     val shopping: Boolean = false, val publishing: Set<String> = emptySet(),
 ) {
     /** 已发布事项每次重读，不显示待确认的指派为已认领。 */
@@ -226,10 +233,21 @@ internal class TodoController(
         val before = when (intent) {
             is TodoIntent.Save -> intent.before
             is TodoIntent.Change -> intent.row
-            is TodoIntent.File, is TodoIntent.Import, TodoIntent.Refresh, TodoIntent.Dismiss -> null
+            is TodoIntent.Queue, is TodoIntent.File, is TodoIntent.Import, TodoIntent.Refresh, TodoIntent.Dismiss -> null
         }
         if (retry != null && state().conflict == null && connected && intent is TodoIntent.Save && before?.id == retry?.id) {
             refresh()
+            return
+        }
+        // 先落盘，网络瞬断时仍能完成明确提交。撤销指派等非普通修改仍走在线确认。
+        if (intent is TodoIntent.Save && before != null && before.ordinary() && before.task != intent.task &&
+            (before in state().rows || !connected)) {
+            val body = try { taskEdit(before, intent.task, intent.changes?.title, intent.changes?.steps) }
+            catch (_: IllegalArgumentException) {
+                update { copy(problem = "修改与当前版本不一致，请核对后重新编辑") }
+                return
+            }
+            dispatch(TodoIntent.Queue(LifeEdit(body, intent.minutes)))
             return
         }
         if (before != null && before !in state().rows) {
@@ -248,6 +266,11 @@ internal class TodoController(
         work = launchTask {
             try {
                 when (intent) {
+                    is TodoIntent.Queue -> {
+                        require(intent.edit.body is TaskEdit)
+                        sync.edits.submit(member.key, session, intent.edit, intent.replacing)
+                        finish("已保存修改 · 待同步")
+                    }
                     is TodoIntent.File -> {
                         if (intent.export == null) {
                             val file = sync.readExchange(intent.uri, intent.password)
@@ -277,6 +300,7 @@ internal class TodoController(
                 val stale = e is RequestFailure && e.status == 409
                 val hint = when {
                     intent is TodoIntent.File -> "文件或口令无效、超限或无法访问，请检查后重试"
+                    intent is TodoIntent.Queue -> "未能提交，请先核对生活页待处理或本机空间"
                     stale -> "待办有新版本，请核对后选择"
                     remote -> "未能确认变更，请联网核对后重试"
                     else -> "保存失败，请检查输入和剩余空间"

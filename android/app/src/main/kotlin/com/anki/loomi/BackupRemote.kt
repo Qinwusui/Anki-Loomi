@@ -2,6 +2,8 @@ package com.anki.loomi
 
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
+import com.anki.loomi.network.DraftKind
+import kotlinx.coroutines.CancellationException
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.Base64
@@ -13,14 +15,18 @@ import kotlinx.coroutines.flow.first
 internal data class BackupRemote(
     val marks: List<RemoteMark>, val unavailable: Set<Part>, val verified: Set<String>,
     val accounts: List<Account>, val transactions: List<Transaction>,
+    val unused: Map<Part, Set<String>>,
 ) {
     /** 仅列出分类差异，不泄漏已撤回条目的标题或正文。 */
     fun differences(file: BackupFile, selected: Set<Part>): List<String> = buildList {
         for (part in selected.sortedBy { it.ordinal }) {
             if (part in unavailable) {
-                add("${part.label} · 无权限或无法核实，跳过线上内容")
+                add("${part.label} · 无权限或无法核实，跳过未核实内容")
                 continue
             }
+            val candidates = file.candidates(part)
+            val skipped = candidates.count { it !in unused[part].orEmpty() }
+            if (skipped > 0) add("${part.label} · 曾发布或已撤回，跳过 $skipped 项")
             val old = file.remote.filter { it.part == part }.associateBy { it.id }
             val latest = marks.filter { it.part == part }.associateBy { it.id }
             if (part in file.omitted) add("${part.label} · 备份时有未核实内容，已跳过")
@@ -45,9 +51,55 @@ internal suspend fun Api.verifyBackupOwner(who: Membership, sid: String): Unit {
         sessions.first()?.let { it.sessionId == sid && it.user.id == who.uid } == true)
 }
 
+/** 这四个入口发布时沿用草稿编号。习惯邀请另建编号，原本机打卡保持私有。 */
+private fun BackupFile.candidates(part: Part): List<String> = when (part) {
+    Part.Calendar -> plans.map { it.id }
+    Part.Tasks -> tasks.map { it.id }
+    Part.Chores -> chores.map { it.id }
+    Part.Desk -> listOfNotNull(desk?.id)
+    Part.Habits, Part.Travel, Part.Favorites, Part.Games, Part.Chat, Part.Ledger, Part.Moments,
+    Part.Dates, Part.Home, Part.Reminders, Part.Media, Part.Memory -> emptyList()
+}
+
+/** 判定依据是服务器对原配对的明确未使用证明，活动列表缺少记录不代表未发布。 */
+private suspend fun Api.draftHistory(who: Membership, sid: String, file: BackupFile, selected: Set<Part>,
+    unavailable: MutableSet<Part>, guard: () -> Unit): Map<Part, Set<String>> {
+    val verified = mutableMapOf<Part, Set<String>>()
+    for (kind in DraftKind.entries) {
+        val part = when (kind) {
+            DraftKind.Calendar -> Part.Calendar
+            DraftKind.Todos -> Part.Tasks
+            DraftKind.Chores -> Part.Chores
+            DraftKind.Desk -> Part.Desk
+        }
+        if (part !in selected || part in unavailable) continue
+        val ids = file.candidates(part)
+        if (ids.isEmpty()) continue
+        val unused = mutableSetOf<String>()
+        try {
+            for (batch in ids.chunked(256)) {
+                guard()
+                unused += unusedDrafts(sid, who, kind, batch)
+            }
+            verified[part] = unused
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RequestFailure) {
+            if (e.status == 401) throw e
+            unavailable += part
+        } catch (_: IOException) {
+            unavailable += part
+        } catch (_: IllegalArgumentException) {
+            unavailable += part
+        }
+        currentCoroutineContext().ensureActive()
+    }
+    return verified
+}
+
 /** 旧服或无权的独立模块不影响无来源的私人记录。候选记忆逐项沿用原有在线核验。 */
 internal suspend fun Api.backupRemote(who: Membership, sid: String, selected: Set<Part>,
-    memories: List<PersonalMemory>, guard: () -> Unit): BackupRemote {
+    memories: List<PersonalMemory>, guard: () -> Unit, restore: BackupFile? = null): BackupRemote {
     val marks = mutableListOf<RemoteMark>()
     val unavailable = mutableSetOf<Part>()
     val verified = mutableSetOf<String>()
@@ -121,8 +173,10 @@ internal suspend fun Api.backupRemote(who: Membership, sid: String, selected: Se
             }
         }
     }
+    val unused = if (restore == null) emptyMap() else draftHistory(who, sid, restore, selected, unavailable, guard)
     guard()
     verifyBackupOwner(who, sid)
     guard()
-    return BackupRemote(marks.sortedWith(compareBy({ it.part.ordinal }, { it.id })), unavailable, verified, accounts, transactions)
+    return BackupRemote(marks.sortedWith(compareBy({ it.part.ordinal }, { it.id })), unavailable,
+        verified, accounts, transactions, unused)
 }

@@ -16,6 +16,7 @@ func (a *API) shared(v *gin.RouterGroup) {
 	v.POST("/quiz", route(a.quiz))
 	v.POST("/ldr/moment", route(a.moment))
 	v.POST("/ldr/notes", route(a.desk))
+	v.POST("/backup/drafts", route(a.backupDrafts))
 	v.POST("/ldr/board", route(a.board))
 	v.PUT("/couple/meta", route(a.coupleMeta))
 	v.PUT("/plaza/space", route(a.plazaSpace))

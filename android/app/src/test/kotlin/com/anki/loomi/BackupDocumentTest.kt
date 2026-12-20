@@ -112,6 +112,23 @@ class BackupDocumentTest {
             assertNull(db.timeline().next(who.key))
             db.timeline().clearOldChat("me", "")
             assertNull(db.archive().read(who.key, "chat.restored"))
+            // 合并后单分区超限，已验证的文件仍可重选旁边的聊天草稿。
+            val photos = List(500) { Favorite("id$it", "收藏$it", note = "x".repeat(1800)) }
+            db.archive().put(Snapshot(who.key, "favorites", codec.encodeToString(photos)))
+            val large = decoded.copy(parts = decoded.parts + Part.Favorites, favorites = photos.map {
+                it.copy(id = "next" + it.id, title = "另" + it.title)
+            })
+            file.writeBytes(large.seal(password.toCharArray()))
+            controller.edit(restore)
+            controller.startPicker { }
+            controller.selected(uri)
+            val tooLarge = ready()
+            assertNotNull(tooLarge.file)
+            assertTrue(tooLarge.message.contains("收藏"))
+            controller.edit(tooLarge.copy(parts = setOf(Part.Chat)))
+            controller.confirm()
+            assertEquals(1, ready().preview?.changes)
+            controller.stop()
             controller.edit(restore)
             controller.startPicker { }
             DeviceLock.bind("sid2", "me/other")

@@ -72,7 +72,7 @@ internal fun decodeSampled(edge: Int, open: () -> InputStream): Bitmap? {
 }
 
 /** JPEG 转码会去除 EXIF，在此之前应用其方向及镜像信息。 */
-private fun orient(source: File, decoded: Bitmap): Bitmap {
+internal fun orient(source: File, decoded: Bitmap): Bitmap {
     val orientation = previewOrNull {
         ExifInterface(source.absolutePath).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
     }

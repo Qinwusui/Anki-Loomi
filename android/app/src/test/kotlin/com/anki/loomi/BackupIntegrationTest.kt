@@ -5,6 +5,7 @@ import androidx.room.Room
 import com.anki.loomi.database.*
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
+import com.anki.loomi.network.DraftKind
 import com.anki.loomi.sync.*
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -13,6 +14,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.doReturn
 import org.mockito.Mockito.`when`
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -21,6 +23,9 @@ import com.anki.loomi.chat.chatDraftBackup
 import com.anki.loomi.chat.ChatDraftBackup
 import java.io.File
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.ExifInterface
+import java.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import org.robolectric.annotation.GraphicsMode
@@ -50,6 +55,8 @@ class BackupIntegrationTest {
             val memory = PersonalMemory("m", MemoryValue(MemoryKind.Preference, "tea"), "", 10)
             val parts = setOf(Part.Tasks, Part.Memory, Part.Desk, Part.Reminders)
             val repo = BackupRepository(app, sync, api, who, "sid") { }
+            `when`(api.unusedDrafts("sid", who, DraftKind.Todos, listOf("task"))).thenReturn(setOf("task"))
+            `when`(api.unusedDrafts("sid", who, DraftKind.Desk, listOf("id"))).thenReturn(setOf("id"))
             val desk = DeskLocal(DeskSettings(reveal = true), DeskDraft("id", "draft"), pendingNudge = "secret")
             dao.put(Snapshot(who.key, "desk", codec.encodeToString(desk)))
             dao.put(Snapshot(who.key, "todos", codec.encodeToString(TodoStore(listOf(local, remote)))))
@@ -66,6 +73,22 @@ class BackupIntegrationTest {
             `when`(api.todos("sid")).thenReturn(TodoBook(pair.id, emptyList()))
             try { repo.apply(preview); fail() } catch (_: StaleBackup) { }
             assertNull(dao.read(who.key, "desk"))
+            `when`(api.todos("sid")).thenAnswer { throw RequestFailure(403, "denied") }
+            assertEquals(0, repo.preview(file, setOf(Part.Tasks)).changes)
+            doReturn(TodoBook(pair.id, emptyList())).`when`(api).todos("sid")
+            val beforeWithdrawal = repo.preview(file, setOf(Part.Tasks, Part.Desk))
+            assertEquals(2, beforeWithdrawal.changes)
+            doReturn(emptySet<String>()).`when`(api).unusedDrafts("sid", who, DraftKind.Desk, listOf("id"))
+            doReturn(emptySet<String>()).`when`(api).unusedDrafts("sid", who, DraftKind.Todos, listOf("task"))
+            try { repo.apply(beforeWithdrawal); fail() } catch (_: StaleBackup) { }
+            assertNull(dao.read(who.key, "desk"))
+            val withdrawn = repo.preview(file, setOf(Part.Desk, Part.Tasks))
+            assertEquals(0, withdrawn.changes)
+            assertTrue(withdrawn.summary.any { it.contains("曾发布") })
+            `when`(api.unusedDrafts("sid", who, DraftKind.Desk, listOf("id"))).thenAnswer { throw RequestFailure(404, "old") }
+            assertEquals(0, repo.preview(file, setOf(Part.Desk)).changes)
+            doReturn(setOf("task")).`when`(api).unusedDrafts("sid", who, DraftKind.Todos, listOf("task"))
+            doReturn(setOf("id")).`when`(api).unusedDrafts("sid", who, DraftKind.Desk, listOf("id"))
             val changed = repo.preview(file, parts)
             assertTrue(changed.summary.any { it.contains("移除") })
             repo.apply(changed)
@@ -186,6 +209,11 @@ class BackupIntegrationTest {
             assertTrue(file.travel.single().links.isEmpty())
             assertNull(file.favorites.single().trip)
             dao.clearOldLife("me", "")
+            `when`(api.unusedDrafts("sid", who, DraftKind.Calendar, listOf("own"))).thenReturn(emptySet())
+            `when`(api.unusedDrafts("sid", who, DraftKind.Chores, listOf("chore"))).thenReturn(emptySet())
+            assertEquals(0, repo.preview(file, setOf(Part.Calendar, Part.Chores)).changes)
+            doReturn(setOf("own")).`when`(api).unusedDrafts("sid", who, DraftKind.Calendar, listOf("own"))
+            doReturn(setOf("chore")).`when`(api).unusedDrafts("sid", who, DraftKind.Chores, listOf("chore"))
             repo.apply(repo.preview(file, parts - Part.Media))
             assertNull(dao.read(who.key, "favorite-photo/fav"))
             assertEquals(listOf(PersonalPlan(item)), codec.decodeFromString<List<PersonalPlan>>(dao.read(who.key, "calendar")!!))
@@ -195,5 +223,45 @@ class BackupIntegrationTest {
             assertEquals(data, dao.read(who.key, "favorite-photo/fav"))
             assertEquals(0, repo.preview(file, parts).changes)
         } finally { db.close() }
+    }
+
+    /** JPEG 方向要在去掉元数据前应用。 */
+    @Test fun correctsRotationBeforeReencoding(): Unit {
+        val context = RuntimeEnvironment.getApplication()
+        val image = File(context.cacheDir, "rotated.jpg")
+        val bitmap = Bitmap.createBitmap(30, 70, Bitmap.Config.ARGB_8888)
+        image.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 80, it)) }
+        bitmap.recycle()
+        ExifInterface(image.absolutePath).apply {
+            setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_ROTATE_90.toString())
+            saveAttributes()
+        }
+        val bytes = Base64.getDecoder().decode(backupThumbnail(image))
+        val result = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        assertEquals(70, result.width)
+        assertEquals(30, result.height)
+        result.recycle()
+    }
+
+    /** 插图过大时不能静默把整份草稿丢掉。 */
+    @Test fun oversizeChatImagesBlockExport(): Unit {
+        val context = RuntimeEnvironment.getApplication()
+        val who = Membership("me", Couple("pair", status = "active"))
+        val dir = File(context.filesDir, "chat-drafts/${who.key}").apply { mkdirs() }
+        val image = File(dir, "${messageKey()}.bin")
+        val bitmap = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+        val random = kotlin.random.Random(33)
+        bitmap.setPixels(IntArray(512 * 512) { random.nextInt() or -16777216 }, 0, 512, 0, 0, 512, 512)
+        image.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 100, it)) }
+        bitmap.recycle()
+        val pick = MediaPick("content://private", "private", "image/jpeg", "image")
+        val blocks = (1..9).joinToString(",") {
+            """{"token":"[图片$it]","path":"${image.absolutePath}","pick":${codec.encodeToString(pick)}}"""
+        }
+        val text = "保留文字" + (1..9).joinToString("") { "[图片$it]" }
+        val data = """{"text":"$text","images":[$blocks]}"""
+        context.getSharedPreferences("loomi_chat_drafts", 0).edit().putString(who.key, data).apply()
+        assertThrows(IllegalArgumentException::class.java) { chatDraftBackup(context, who, true) }
+        assertEquals("保留文字", chatDraftBackup(context, who, false)?.text)
     }
 }

@@ -34,6 +34,9 @@ data class ChatDraftBackup(val text: String, val images: Map<String, String> = e
     }
 }
 
+/** 选中插图后不能静默丢失整份草稿，提示本人去掉媒体后再保存。 */
+class DraftImagesTooLarge : IllegalArgumentException()
+
 /** 只读本人配对目录中的独立选图副本。未选择媒体时移除对应占位符。 */
 fun chatDraftBackup(context: Context, who: Membership, media: Boolean): ChatDraftBackup? {
     require(who.writable && who.pair.id.isNotBlank())
@@ -50,6 +53,7 @@ fun chatDraftBackup(context: Context, who: Membership, media: Boolean): ChatDraf
             file.parentFile == dir && file.canonicalFile == file && file.name.matches(Regex("[a-f0-9-]{36}\\.bin")) &&
             item.token in text && file.isFile) {
             photos[item.token] = backupThumbnail(file)
+            if (photos.values.sumOf { it.length } > 1_200_000) throw DraftImagesTooLarge()
         } else text = text.replace(item.token, "")
     }
     return ChatDraftBackup(text, photos).takeIf { it.valid() }

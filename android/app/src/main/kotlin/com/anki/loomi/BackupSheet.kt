@@ -53,7 +53,7 @@ internal fun BackupRoute(member: Membership, sid: String, register: (Set<LockAre
 /** 同一个页面完成创建和恢复，预览仅显示各类差异，不展示已经失权的正文。 */
 @Composable
 internal fun BackupSheet(state: BackupState, edit: (BackupState) -> Unit, close: () -> Unit, proceed: () -> Unit): Unit {
-    var expanded by remember(state.restore, state.file) { mutableStateOf(state.file != null && state.parts.isEmpty()) }
+    var expanded by remember(state.restore, state.file) { mutableStateOf(state.file != null && state.preview == null) }
     val lock = LocalLock.current
     FluentSheet("加密备份与恢复", close, Modifier.testTag("backup.sheet")) {
         if (!state.busy) FluentSegmentedControl(listOf("创建备份", "从文件恢复"), if (state.restore) 1 else 0,
@@ -61,6 +61,7 @@ internal fun BackupSheet(state: BackupState, edit: (BackupState) -> Unit, close:
             if ((it == 1) != state.restore) edit(BackupState(restore = it == 1))
         }
         Muted("仅限原账号和原配对，需联网核实。已同步资料只比较摘要，以服务器为准。")
+        if (state.restore) Muted("预览和确认时会将日程、待办、家务、便签的候选编号交给恋屿核对发布历史，不发送草稿正文。无法核实会跳过。")
         if (state.message.isNotEmpty()) Text(state.message, Modifier.testTag("backup.status"))
         if (!state.busy) {
             if (state.file == null) {

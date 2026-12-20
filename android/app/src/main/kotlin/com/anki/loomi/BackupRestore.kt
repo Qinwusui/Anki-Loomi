@@ -31,6 +31,8 @@ internal fun restorePlan(who: Membership, file: BackupFile, selected: Set<Part>,
         existing.mapTo(blocked, id)
         val fresh = mutableListOf<T>()
         for (item in data) {
+            if ((part == Part.Tasks || part == Part.Calendar || part == Part.Chores) &&
+                id(item) !in online.unused[part].orEmpty()) continue
             if (id(item) in blocked || existing.any { duplicate(it, item) } || fresh.any { duplicate(it, item) }) continue
             fresh += item
         }
@@ -101,7 +103,7 @@ internal fun restorePlan(who: Membership, file: BackupFile, selected: Set<Part>,
     }
     var desk = old.desk ?: DeskLocal()
     if (Part.Desk in selected && file.desk != null) {
-        val add = desk.draft == DeskDraft()
+        val add = desk.draft == DeskDraft() && file.desk.id in online.unused[Part.Desk].orEmpty()
         report(Part.Desk, 1, if (add) 1 else 0)
         if (add) desk = desk.copy(draft = file.desk)
     }

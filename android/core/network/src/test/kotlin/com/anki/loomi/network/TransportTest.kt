@@ -13,6 +13,32 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 草稿核验只能带模块和编号，不允许旧会话、错配响应或夹带其他编号。 */
+    @Test fun draftHistoryOnlyEchoesUnpublishedCandidates(): Unit = runTest {
+        val who = Membership("u", Couple("pair", status = "active"))
+        val id = messageKey()
+        var viewer = "u"
+        var available = id
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/backup/drafts", request.url.encodedPath)
+            val body = codec.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+            assertEquals(setOf("couple", "kind", "ids"), body.keys)
+            assertEquals(id, body.getValue("ids").jsonArray.single().jsonPrimitive.content)
+            respondOk("""{"kind":"desk","couple":"pair","viewer":"$viewer","unused":["$available"]}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            suspend fun check(session: String): Set<String> = api.unusedDrafts(session, who, DraftKind.Desk, listOf(id))
+            assertEquals(setOf(id), check("s"))
+            try { check("old"); fail() } catch (e: RequestFailure) { assertEquals(401, e.status) }
+            viewer = "other"
+            try { check("s"); fail() } catch (_: IllegalArgumentException) { }
+            viewer = "u"
+            available = messageKey()
+            try { check("s"); fail() } catch (_: IllegalArgumentException) { }
+        }
+    }
+
     /** 坐标 0 必须发送，错误账号与无效棋局都不能进入页面。 */
     @Test fun linesSessionAndBody(): Unit = runTest {
         val member = Membership("u", Couple("pair", status = "active", partnerId = "v"))

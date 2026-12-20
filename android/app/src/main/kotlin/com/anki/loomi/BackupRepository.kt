@@ -17,6 +17,27 @@ import kotlinx.coroutines.ensureActive
 /** 与当前预览不同的输入必须重新展示。 */
 internal class StaleBackup : Exception()
 
+/** 单行超限不能拆成半份恢复，提示保留其余模块。 */
+internal class BackupSectionFull(section: String) : Exception() {
+    val hint: String = when (section.substringBefore('/')) {
+        "calendar" -> Part.Calendar
+        "todos" -> Part.Tasks
+        "habits" -> Part.Habits
+        "chores" -> Part.Chores
+        "travel" -> Part.Travel
+        "favorites" -> Part.Favorites
+        "favorite-photo" -> Part.Media
+        "line-records" -> Part.Games
+        "desk" -> Part.Desk
+        "chat.restored" -> Part.Chat
+        "budgets", "bill-import" -> Part.Ledger
+        "life-home" -> Part.Home
+        "chat.markers" -> Part.Reminders
+        "assistant-memories" -> Part.Memory
+        else -> error("未支持的备份分区")
+    }.label + "合并后超过 1.5 MB，请取消选择该模块后重新预览"
+}
+
 /** 只有已确认的、复核后一致的写入集合才能进入 Room。 */
 internal class BackupPreview(
     val file: BackupFile, val selected: Set<Part>, val marks: List<RemoteMark>,
@@ -114,13 +135,13 @@ internal class BackupRepository(
         file.checked(who)
         require(selected.isNotEmpty() && file.parts.containsAll(selected))
         verify()
-        val online = api.backupRemote(who, sid, selected, file.memories, guard)
+        val online = api.backupRemote(who, sid, selected, file.memories, guard, file)
         return sync.backupTransaction(who, sid, guard) { dao, timeline ->
             val before = local(selected, dao, timeline)
             val next = restorePlan(who, file, selected, online, before)
             val size = next.rows.sumOf { row ->
                 require(row.owner == key)
-                row.payload.encodeToByteArray().size.also { require(it <= 1_500_000) }
+                row.payload.encodeToByteArray().size.also { if (it > 1_500_000) throw BackupSectionFull(row.section) }
             }
             context.checkBackupSpace(size)
             if (confirmed != null) {

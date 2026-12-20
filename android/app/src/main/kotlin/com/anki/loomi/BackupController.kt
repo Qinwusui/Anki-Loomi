@@ -3,6 +3,7 @@ package com.anki.loomi
 import android.content.Context
 import android.net.Uri
 import com.anki.loomi.model.*
+import com.anki.loomi.chat.DraftImagesTooLarge
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.Sync
 import java.io.IOException
@@ -78,8 +79,13 @@ internal class BackupController(
                     }
                     guard()
                     val selected = file.parts.intersect(defaultParts)
-                    val preview = if (selected.isEmpty()) null else repo.preview(file, selected)
-                    BackupState(true, selected, file = file, preview = preview)
+                    val decoded = BackupState(true, selected, file = file)
+                    // 文件已经通过认证。某个分区合并后超限时，允许在当前文件重新选择其余模块。
+                    try {
+                        if (selected.isEmpty()) decoded else decoded.copy(preview = repo.preview(file, selected))
+                    } catch (e: BackupSectionFull) {
+                        decoded.copy(message = e.hint)
+                    }
                 } else {
                     val file = repo.capture(before.parts)
                     val bytes = file.seal(password)
@@ -147,6 +153,8 @@ internal class BackupController(
             catch (e: Exception) {
                 val message = when (e) {
                     is StaleBackup -> if (before.restore) "内容或权限有变化，请重新预览" else "内容或权限有变化，请重新备份"
+                    is BackupSectionFull -> e.hint
+                    is DraftImagesTooLarge -> "聊天插图过大，未保存。请取消选择媒体后备份文字草稿"
                     is InsufficientSpace -> "空间不足，请清理存储后重试"
                     is BadPaddingException -> "口令不正确或文件已损坏，请检查后重试"
                     is RequestFailure -> "无法核对账号和配对，请联网并确认登录后重试"

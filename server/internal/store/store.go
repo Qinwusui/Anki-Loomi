@@ -89,6 +89,7 @@ type Couples interface {
 	Ping(context.Context) error
 }
 type Group struct {
+	Drafts      DraftHistory
 	Duo         DuoFocus
 	Moments     Moments
 	Desk        Desk

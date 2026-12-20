@@ -18,6 +18,7 @@ import io.ktor.websocket.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.json.*
 import java.io.File
 import java.io.IOException
@@ -25,6 +26,21 @@ import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ceil
 import kotlin.time.Duration.Companion.seconds
+
+/** 仅核实会沿用草稿编号发布的四种记录。 */
+@Serializable
+enum class DraftKind {
+    @SerialName("calendar") Calendar,
+    @SerialName("todos") Todos,
+    @SerialName("chores") Chores,
+    @SerialName("desk") Desk,
+}
+
+@Serializable
+private data class DraftQuery(val couple: String, val kind: DraftKind, val ids: List<String>)
+
+@Serializable
+private data class DraftProof(val couple: String, val viewer: String, val kind: DraftKind, val unused: List<String>)
 
 /** 不接受动态主机名或第三方凭据。 */
 enum class DriveService {
@@ -301,6 +317,18 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         val book = call<QuizBook>("quiz", codec.encodeToString(request), expectedSessionId = session)
         require(book.validFor(member) && sessions.first()?.sessionId == session)
         return book
+    }
+
+    /** 只发候选编号。没有本次会话和原配对的明确未发布证明时，不可回写本机。 */
+    suspend fun unusedDrafts(session: String, member: Membership, kind: DraftKind, ids: List<String>): Set<String> {
+        require(member.writable && member.pair.id.isNotBlank() && session.isNotBlank() &&
+            ids.size in 1..256 && ids.distinct().size == ids.size && sessions.first()?.user?.id == member.uid)
+        val body = DraftQuery(member.pair.id, kind, ids)
+        val proof = call<DraftProof>("backup/drafts", codec.encodeToString(body), expectedSessionId = session)
+        require(proof.couple == member.pair.id && proof.viewer == member.uid && proof.kind == kind &&
+            proof.unused.size <= ids.size && proof.unused.all { it in ids } &&
+            proof.unused.distinct().size == proof.unused.size && sessions.first()?.sessionId == session)
+        return proof.unused.toSet()
     }
 
     /** 共享打卡由当前会话联网读取，旧服务保留本机功能。 */

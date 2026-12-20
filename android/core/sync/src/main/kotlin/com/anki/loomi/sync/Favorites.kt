@@ -146,11 +146,17 @@ internal suspend fun ArchiveDao.favoritePlan(key: String, uid: String, action: F
 /** 只为本人聊天草稿生成有限大小的 JPEG，清除原始路径、文件元数据和授权。 */
 fun backupThumbnail(file: File): String {
     require(file.isFile && file.length() in 1..67_108_864L)
-    val image = requireNotNull(decodeSampled(512) { file.inputStream() })
+    val raw = requireNotNull(decodeSampled(512) { file.inputStream() })
+    var oriented: Bitmap? = null
     return try {
+        val image = orient(file, raw)
+        oriented = image
         ByteArrayOutputStream().use {
             require(image.compress(Bitmap.CompressFormat.JPEG, 80, it))
             Base64.getEncoder().encodeToString(it.toByteArray())
         }
-    } finally { image.recycle() }
+    } finally {
+        if (oriented !== raw) oriented?.recycle()
+        raw.recycle()
+    }
 }

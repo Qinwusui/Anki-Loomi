@@ -30,6 +30,8 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import com.anki.loomi.anniversary.AnniversaryScreen
 import com.anki.loomi.anniversary.LifeHomeScreen
 import com.anki.loomi.anniversary.LifeHomeState
+import com.anki.loomi.anniversary.LineIntent
+import com.anki.loomi.anniversary.LineState
 import com.anki.loomi.anniversary.QuizIntent
 import com.anki.loomi.anniversary.QuizState
 import com.anki.loomi.anniversary.CalendarState
@@ -841,6 +843,105 @@ class FluentHostTest {
         node("quiz.result").assertTextContains("丙", substring = true).assertTextContains("丁", substring = true)
         ui.runOnIdle { who = who.copy(uid = "changed") }
         node("quiz.result").assertDoesNotExist()
+    }
+
+    /** 等待中不显示抢落按钮，批准只针对发起时的版本。 */
+    @Test fun linesPendingTakeback(): Unit {
+        val round = LineRound("game", LineKind.Five, LineMode.Async, LinePhase.Playing, true, listOf(0, 1), false)
+        val book = LineBook("ab", "mine", 5, round)
+        val actions = mutableListOf<LifeAction>()
+        var live by mutableStateOf(book)
+        paired {
+            CompositionLocalProvider(LocalMember provides Membership("mine", Couple("ab", status = "active", partnerId = "other"))) {
+                LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), lines = LineState(live)), { actions.add(it) }, {}, {}, {})
+            }
+        }
+        fun click(tag: String) { node(tag).performScrollTo().performClick() }
+        click("life.pending")
+        click("lines.pending")
+        node("lines.place").assertDoesNotExist()
+        click("lines.Approve")
+        ui.runOnIdle {
+            assertEquals(LifeAction.Lines(LineIntent.Send(book, LineRequest("ab", LineAction.Approve, 5, "game"))), actions.last())
+            live = book.copy(revision = 6, round = round.copy(undo = null, moves = listOf(0)))
+        }
+        node("lines.Approve").assertDoesNotExist()
+        node("lines.place").assertDoesNotExist()
+        ui.runOnIdle { live = book.copy(revision = 7, round = round.copy(undo = null)) }
+        click("lines.right")
+        click("lines.place")
+        ui.runOnIdle {
+            assertEquals(LifeAction.Lines(LineIntent.Send(live, LineRequest("ab", LineAction.Play, 7, "game", cell = 113))), actions.last())
+        }
+    }
+
+    /** 每次换手后继续接受触控，保存只取当前棋谱，复盘不回写。 */
+    @Test fun linesFiveTouchSave(): Unit {
+        val actions = mutableListOf<LifeAction>()
+        var records by mutableStateOf(emptyList<LineRecord>())
+        paired {
+            CompositionLocalProvider(LocalMember provides Membership("mine", Couple("ab", status = "active", partnerId = "other"))) {
+                LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), lines = LineState(records = records)),
+                    { actions.add(it) }, {}, {}, {})
+            }
+        }
+        fun press(tag: String) { node(tag).performScrollTo().performClick() }
+        press("life.all")
+        press("life.open.Lines")
+        press("lines.local")
+        node("lines.board").performScrollTo().performTouchInput { click(center) }
+        press("lines.place")
+        node("lines.board").performScrollTo().performTouchInput { click(center.copy(x = width * .7f)) }
+        node("lines.place").assertIsEnabled()
+        press("lines.place")
+        press("lines.save")
+        val record = LineRecord(LineKind.Five, listOf(112, 115), LinePhase.Playing)
+        ui.runOnIdle {
+            assertEquals(LifeAction.Lines(LineIntent.Save(record)), actions.last())
+            records = listOf(record)
+        }
+        press("lines.replay")
+        press("lines.next")
+        press("lines.return")
+        node("lines.turn").assertTextContains("第 3 手", substring = true)
+        press("lines.leave")
+        press("lines.records")
+        press("lines.record.0")
+        press("lines.end")
+        node("lines.step").assertTextContains("2 / 2", substring = true)
+        press("lines.return")
+        press("lines.remove.0")
+        press("lines.delete")
+        ui.runOnIdle { assertEquals(LifeAction.Lines(LineIntent.Delete(record)), actions.last()) }
+    }
+
+    /** 旧服仍可同机轮流下棋；点选不立即落子，终局只能复盘。 */
+    @Test fun linesLocalPlay(): Unit {
+        paired {
+            CompositionLocalProvider(LocalMember provides Membership("mine", Couple("ab", status = "active", partnerId = "other"))) {
+                LifeHomeScreen(LifeHomeState(preferences = LifePreferences()), {}, {}, {}, {})
+            }
+        }
+        fun click(tag: String) { node(tag).performScrollTo().performClick() }
+        click("life.all")
+        click("life.open.Lines")
+        node("lines.invite").assertDoesNotExist()
+        click("lines.Three")
+        click("lines.local")
+        click("lines.cell.7")
+        for (cell in listOf(0, 3, 1, 4, 2)) {
+            click("lines.cell.$cell")
+            click("lines.place")
+        }
+        node("lines.result").assertTextContains("先手胜", substring = true)
+        node("lines.place").assertDoesNotExist()
+        click("lines.replay")
+        click("lines.next")
+        node("lines.step").assertTextContains("1 / 5", substring = true)
+        click("lines.previous")
+        node("lines.step").assertTextContains("0 / 5", substring = true)
+        click("lines.return")
+        node("lines.result").assertTextContains("先手胜", substring = true)
     }
 
     /** 旧服仅同机轮流。交接、第二人输入和整题跳过均不留上个人的答案。 */

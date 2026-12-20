@@ -315,6 +315,12 @@ class ReadingDatabaseTest {
             val owner = sync.refresh().key
             val dao = db.archive()
             dao.put(Snapshot(owner, "device-calendar", "secret"))
+            val record = LineRecord(LineKind.Three, listOf(0, 1), LinePhase.Playing)
+            try { sync.editLines(owner, "old") { listOf(record) }; fail() } catch (_: IllegalArgumentException) {}
+            assertEquals(listOf(record), sync.editLines(owner, "sid") { listOf(record) })
+            assertEquals(listOf(record), sync.editLines(owner, "sid") { it })
+            try { sync.editLines(owner, "sid") { listOf(record.copy(moves = listOf(1,1))) }; fail() } catch (_: IllegalArgumentException) {}
+            dao.put(Snapshot("other/pair", "line-records", "other"))
             dao.put(Snapshot("other/pair", "life-home", "other"))
             val plan = Plan("私有", "2026-01-01", "09:00", "10:00", "UTC")
             val local = PersonalPlan(CalendarItem("one", "me", 0, PlanStatus.Private, plan))
@@ -413,6 +419,9 @@ class ReadingDatabaseTest {
             assertNull(dao.read(owner, "habits"))
             assertNull(dao.read(owner, "chores"))
             assertNull(dao.read(owner, "device-calendar"))
+            try { sync.editLines(owner, "sid") { listOf(record) }; fail() } catch (_: IllegalArgumentException) {}
+            assertNull(dao.read(owner, "line-records"))
+            assertEquals("other", dao.read("other/pair", "line-records"))
             assertNull(dao.read(owner, "life-home"))
             assertNull(dao.anniversaries(owner))
             assertEquals("other", dao.read("other/pair", "life-home"))

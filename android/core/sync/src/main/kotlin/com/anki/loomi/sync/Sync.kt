@@ -1085,6 +1085,24 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
         withContext(io) { queuePlanReminder(context, next, now) }
     }
 
+    /** 只在当前登录与配对下编辑本机加密棋谱。满额须手动删除，绝不覆盖旧局。 */
+    suspend fun editLines(key: String, session: String, edit: (List<LineRecord>) -> List<LineRecord>): List<LineRecord> =
+        withContext(io) {
+            gate.withLock {
+                val member = current.value
+                require(member.writable && member.key == key && member.pair.id.isNotBlank() && session.isNotBlank())
+                require(api.sessions.first()?.let { it.user.id == member.uid && it.sessionId == session } == true)
+                val dao = archive()
+                val old = dao.read(key, "line-records")?.let { codec.decodeFromString<List<LineRecord>>(it) }.orEmpty()
+                val rows = edit(old)
+                require(rows.size <= 12 && rows.distinct().size == rows.size && rows.all { it.moves.isNotEmpty() && it.valid() })
+                require(current.value.key == key && api.sessions.first()?.sessionId == session)
+                currentCoroutineContext().ensureActive()
+                if (rows != old) dao.put(lifeSnapshot(key, "line-records", codec.encodeToString(rows)))
+                rows
+            }
+        }
+
     /** 生活偏好只写入当前可写配对的加密档案，与解绑共用同一把锁。 */
     suspend fun saveLifeHome(key: String, payload: String): Unit = gate.withLock {
         val active = current.value

@@ -13,6 +13,28 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 坐标 0 必须发送，错误账号与无效棋局都不能进入页面。 */
+    @Test fun linesSessionAndBody(): Unit = runTest {
+        val member = Membership("u", Couple("pair", status = "active", partnerId = "v"))
+        val q = LineRequest("pair", LineAction.Play, 2, "r", cell = 0)
+        var cell = 0
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/lines", request.url.encodedPath)
+            val body = codec.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+            assertEquals(setOf("couple","action","revision","id","cell"), body.keys)
+            assertEquals(0, body.getValue("cell").jsonPrimitive.int)
+            respondOk("""{"couple":"pair","viewer":"u","revision":3,"round":{"id":"r","kind":"Three","mode":"Async","phase":"Playing","first":true,"moves":[$cell]}}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            try { api.lines("s", member.copy(uid = "v"), q); fail() } catch (_: IllegalArgumentException) {}
+            try { api.lines("old", member, q); fail() } catch (e: RequestFailure) { assertEquals(401, e.status) }
+            assertEquals(listOf(0), api.lines("s", member, q).round?.moves)
+            cell = 9
+            try { api.lines("s", member, q); fail() } catch (_: IllegalArgumentException) {}
+        }
+    }
+
     /** 私密答题只发独立接口。换号、旧会话和服务端意外回传未揭晓答案均拒绝。 */
     @Test fun quizSessionAndProjection(): Unit = runTest {
         val member = Membership("u", Couple("pair", status = "active", partnerId = "v"))

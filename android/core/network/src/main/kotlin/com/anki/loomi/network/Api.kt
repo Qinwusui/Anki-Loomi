@@ -285,6 +285,15 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         }
     }
 
+    /** 对局只走当前会话的独立接口，拒绝错误身份和非法棋谱。 */
+    suspend fun lines(session: String, member: Membership, request: LineRequest): LineBook {
+        require(member.writable && member.pair.id == request.couple && request.valid() && session.isNotBlank())
+        require(sessions.first()?.user?.id == member.uid)
+        val book = call<LineBook>("lines", codec.encodeToString(request), expectedSessionId = session)
+        require(book.validFor(member) && sessions.first()?.sessionId == session)
+        return book
+    }
+
     /** 双人答题独立通道，不复用每日一问、聊天或助手素材。 */
     suspend fun quiz(session: String, member: Membership, request: QuizRequest): QuizBook {
         require(member.writable && member.pair.id == request.couple && request.valid() && session.isNotBlank())

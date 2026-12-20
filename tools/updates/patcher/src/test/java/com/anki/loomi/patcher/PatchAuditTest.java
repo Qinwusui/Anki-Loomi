@@ -9,6 +9,8 @@ import org.jf.dexlib2.immutable.ImmutableMethod;
 import org.jf.dexlib2.immutable.ImmutableMethodImplementation;
 import org.jf.dexlib2.immutable.instruction.ImmutableInstruction21c;
 import org.jf.dexlib2.immutable.reference.ImmutableTypeReference;
+import org.jf.dexlib2.immutable.instruction.ImmutableInstruction35c;
+import org.jf.dexlib2.immutable.reference.ImmutableMethodReference;
 import org.junit.Test;
 
 import java.util.List;
@@ -117,6 +119,19 @@ public final class PatchAuditTest {
         assertThrows(IllegalArgumentException.class, () -> PatchAudit.coverage(one, one, both, one));
         assertThrows(IllegalArgumentException.class, () -> PatchAudit.coverage(one, one, one, both));
         assertThrows(IllegalArgumentException.class, () -> PatchAudit.coverage(both, one, one, one));
+    }
+
+    /** 已知类型用尽时，区分平台 Object 方法与再次回到本类。 */
+    @Test public void externalSuperclassAfterLastKnownType() {
+        var ref = new ImmutableMethodReference(TYPE, "hashCode", List.of(), "I");
+        var call = new ImmutableInstruction35c(Opcode.INVOKE_VIRTUAL, 1, 0, 0, 0, 0, 0, ref);
+        var body = new ImmutableMethodImplementation(1, List.of(call), null, null);
+        var method = new ImmutableMethod(TYPE, "read", null, "V", 1, null, body);
+        var methods = List.of(method);
+        var valid = new ImmutableClassDef(TYPE, 1, "Ljava/lang/Object;", null, null, null, null, methods);
+        DexAudit.inspect(Map.of(TYPE, valid), Set.of());
+        var loop = new ImmutableClassDef(TYPE, 1, TYPE, null, null, null, null, methods);
+        assertThrows(IllegalArgumentException.class, () -> DexAudit.inspect(Map.of(TYPE, loop), Set.of()));
     }
 
     /** 构造一个注册器或调用该注册器的类。 */

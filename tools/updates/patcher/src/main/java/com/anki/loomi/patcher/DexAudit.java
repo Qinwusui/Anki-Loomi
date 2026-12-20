@@ -166,7 +166,8 @@ final class DexAudit {
             if (descriptor.startsWith("-><init>(")) return;
             name = owner.getSuperclass();
         }
-        if (name != null) throw new IllegalArgumentException("继承链循环 " + name);
+        // 已查完全部可能的包内定义，只有下一跳仍是已知类型才说明重复访问。
+        if (name != null && types.containsKey(name)) throw new IllegalArgumentException("继承链循环 " + name);
     }
 
     /** @return DEX 描述符中的包名前缀，兼容 R8 移入默认包的类。 */

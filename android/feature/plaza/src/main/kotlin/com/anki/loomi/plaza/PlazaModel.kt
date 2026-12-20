@@ -103,6 +103,7 @@ class PlazaViewModel(
     private val io: CoroutineDispatcher,
 ) : ScreenModel<State, Intent>(State()) {
     private var loading: Job? = null
+    private var restoreFeed = true
     private val owner = sync.member.value
     private val editing = mutableListOf<Closeable>()
 
@@ -181,15 +182,35 @@ class PlazaViewModel(
     }
 
     private var photosJob: Job? = null
+    private val photoRequests = mutableMapOf<String, Any>()
+
+    /** 浏览、上传及删除共享每个相册的请求顺序。后一次查询即使失败，也不接收前一次的旧照片。 */
+    private suspend fun loadPhotos(aid: String, updateAlbums: Boolean) {
+        val request = Any()
+        photoRequests[aid] = request
+        try {
+            val photos = api.albumPhotos(aid)
+            val summary = if (updateAlbums) api.albums() else null
+            currentCoroutineContext().ensureActive()
+            if (photoRequests[aid] !== request) return
+            reduce {
+                copy(
+                    albumPhotos = albumPhotos + (aid to photos),
+                    albums = summary ?: albums,
+                    failedAlbum = failedAlbum?.takeUnless { it == aid },
+                )
+            }
+        } finally {
+            photoRequests.remove(aid, request)
+        }
+    }
 
     private fun refreshPhotos(aid: String?) {
         photosJob?.cancel()
         if (aid == null) return
         photosJob = perform {
             try {
-                val photos = api.albumPhotos(aid)
-                ensureActive()
-                reduce { copy(albumPhotos = albumPhotos + (aid to photos), failedAlbum = null) }
+                loadPhotos(aid, updateAlbums = false)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -217,15 +238,25 @@ class PlazaViewModel(
                 }
             }
             section(PlazaTab.Feed) {
-                val key = sync.member.value.key
+                val key = owner.key
+                if (sync.member.value.key != key) return@section
                 val archive = sync.archive()
-                if (!state.value.loaded) render(archive.posts(key).orEmpty(), archive.reactions(key).orEmpty())
+                val revision = archive.plazaRevision(key)
+                // 本机快照只用于首次恢复。首次联网失败时也不重复覆盖页面上的删除结果。
+                if (restoreFeed) {
+                    val saved = archive.posts(key).orEmpty()
+                    val replies = archive.reactions(key).orEmpty()
+                    currentCoroutineContext().ensureActive()
+                    render(saved, replies)
+                    restoreFeed = false
+                }
                 val posts = api.posts()
                 val replies = posts.chunked(4).flatMap { batch ->
                     coroutineScope { batch.map { async { api.reactions(it.id) } }.awaitAll().flatten() }
                 }
-                archive.savePosts(key, posts)
-                archive.saveReactions(key, replies)
+                currentCoroutineContext().ensureActive()
+                if (sync.member.value.key != key || !archive.savePlaza(key, revision, posts, replies)) return@section
+                currentCoroutineContext().ensureActive()
                 render(posts, replies)
                 reduce { copy(loaded = true) }
             }
@@ -421,7 +452,12 @@ class PlazaViewModel(
             }
             is Intent.DeletePost -> perform {
                 api.deletePost(intent.id)
+                loading?.cancel()
+                restoreFeed = false
                 reduce { copy(threads = threads.filterNot { it.post.id == intent.id }) }
+                // 服务端已经确认删除，即使离开页面也要完成本机的短事务。
+                withContext(NonCancellable + io) { sync.archive().removePost(owner.key, intent.id) }
+                ensureActive()
                 reload()
             }
             is Intent.React -> perform {
@@ -498,9 +534,7 @@ class PlazaViewModel(
                                 file.delete()
                             }
                         }
-                        val photos = api.albumPhotos(intent.albumId)
-                        val albums = api.albums()
-                        reduce { copy(albumPhotos = albumPhotos + (intent.albumId to photos), albums = albums) }
+                        loadPhotos(intent.albumId, updateAlbums = true)
                     } finally {
                         reduce { copy(uploadingAlbumPhotos = (uploadingAlbumPhotos - intent.uris.size).coerceAtLeast(0)) }
                     }
@@ -514,9 +548,7 @@ class PlazaViewModel(
                     val remaining = albumPhotos[intent.albumId].orEmpty().filterNot { it.id == intent.photoId }
                     copy(albumPhotos = albumPhotos + (intent.albumId to remaining))
                 }
-                val photos = api.albumPhotos(intent.albumId)
-                val albums = api.albums()
-                reduce { copy(albumPhotos = albumPhotos + (intent.albumId to photos), albums = albums) }
+                loadPhotos(intent.albumId, updateAlbums = true)
             }
             is Intent.PostGuestbook -> perform {
                 if (intent.content.isBlank()) return@perform

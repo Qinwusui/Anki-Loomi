@@ -423,6 +423,27 @@ interface ArchiveDao {
         read(key, "reactions")?.let { codec.decodeFromString<List<Reaction>>(it) }
     suspend fun saveReactions(key: String, value: List<Reaction>): Unit =
         put(Snapshot(key, "reactions", codec.encodeToString(value)))
+
+    /** 每个账号与配对只记录最近一次删除的版本，刷新发起前读取。 */
+    suspend fun plazaRevision(key: String): String? = read(key, "plaza-revision")
+
+    /** 删除确认后同时清除说说和回复，撤销已发出刷新请求的写入资格。 */
+    @Atomic
+    suspend fun removePost(key: String, id: String): Unit {
+        savePosts(key, posts(key).orEmpty().filterNot { it.id == id })
+        saveReactions(key, reactions(key).orEmpty().filterNot { it.postId == id })
+        put(Snapshot(key, "plaza-revision", messageKey()))
+    }
+
+    /** 版本核对与整组替换在同一事务内，避免迟到的旧页面覆盖删除结果。 */
+    @Atomic
+    suspend fun savePlaza(key: String, revision: String?, posts: List<Post>, replies: List<Reaction>): Boolean {
+        if (plazaRevision(key) != revision) return false
+        savePosts(key, posts)
+        saveReactions(key, replies)
+        return true
+    }
+
     /** accounts 的最近一次同步结果。 */
     suspend fun accounts(key: String): List<Account>? =
         read(key, "accounts")?.let { codec.decodeFromString<List<Account>>(it) }

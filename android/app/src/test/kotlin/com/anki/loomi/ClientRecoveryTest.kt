@@ -5,6 +5,11 @@ import android.net.Uri
 import java.io.File
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
+import androidx.room.Room
+import com.anki.loomi.database.LoomiDatabase
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
+import kotlin.coroutines.resume
 import com.anki.loomi.database.ArchiveDao
 import com.anki.loomi.finance.FinanceViewModel
 import com.anki.loomi.finance.Form
@@ -160,6 +165,7 @@ class ClientRecoveryTest {
         val files = listOf("visible", "below").associateWith { File(app.cacheDir, "$it.bin") }
         val posts = files.keys.map { Post(id = it, mediaIdsJson = codec.encodeToString(listOf(it))) }
         `when`(api.posts()).thenReturn(posts)
+        `when`(archive.savePlaza(sync.member.value.key, null, posts, emptyList())).thenReturn(true)
         `when`(api.albums()).thenReturn(emptyList())
         `when`(api.guestbook()).thenReturn(emptyList())
         for ((id, file) in files) {
@@ -189,9 +195,11 @@ class ClientRecoveryTest {
 
     /** 删除已确认后，即使后续刷新离线，全屏页也不能从旧列表取得授权。 */
     @Test fun deletedGallerySourcesStayRemovedWhenRefreshFails(): Unit = runTest(main) {
-        `when`(sync.archive()).thenReturn(mock(ArchiveDao::class.java))
+        val archive = mock(ArchiveDao::class.java)
+        `when`(sync.archive()).thenReturn(archive)
         val photo = PlazaAlbumPhoto("photo", "album", mediaId = "image")
         val post = Post(id = "post", mediaIdsJson = """["other"]""")
+        `when`(archive.savePlaza(sync.member.value.key, null, listOf(post), emptyList())).thenReturn(true)
         `when`(api.posts()).thenReturn(listOf(post)).thenThrow(IllegalStateException())
         `when`(api.reactions("post")).thenReturn(emptyList())
         `when`(api.albums()).thenReturn(listOf(PlazaAlbum("album")))
@@ -215,9 +223,104 @@ class ClientRecoveryTest {
         }
     }
 
+    /** 同步尚未完成时删除，用原数据库离线重建页面，照片墙和回复都不能恢复旧授权。 */
+    @Test fun deletedPostStaysRemovedAfterOfflineRestart(): Unit = runTest(main) {
+        val name = "plaza-${messageKey()}.db"
+        fun open(): LoomiDatabase = Room.databaseBuilder(app, LoomiDatabase::class.java, name)
+            .allowMainThreadQueries().setQueryCoroutineContext(main).build()
+        var db = open()
+        val archive = db.archive()
+        val key = sync.member.value.key
+        val removed = Post(id = "old", mediaIdsJson = """["image"]""")
+        val kept = Post(id = "kept")
+        val reply = Reaction(id = "reply", postId = kept.id)
+        val revision = archive.plazaRevision(key)
+        assertTrue(archive.savePlaza(key, revision, listOf(removed, kept), listOf(Reaction(postId = removed.id), reply)))
+        archive.savePosts("other/pair", listOf(removed))
+        `when`(sync.archive()).thenReturn(archive)
+        `when`(api.albums()).thenReturn(emptyList())
+        `when`(api.guestbook()).thenReturn(emptyList())
+        lateinit var late: Continuation<List<Post>>
+        `when`(api.posts()).thenAnswer { call ->
+            @Suppress("UNCHECKED_CAST")
+            late = call.rawArguments.last() as Continuation<List<Post>>
+            COROUTINE_SUSPENDED
+        }.thenThrow(IllegalStateException())
+        val vm = PlazaViewModel(api, sync, app, main)
+        try {
+            runCurrent()
+            assertEquals(listOf(removed, kept), vm.state.value.threads.map { it.post })
+            vm.accept(Plaza.DeletePost(removed.id))
+            runCurrent()
+            late.resume(listOf(removed, kept))
+            runCurrent()
+            assertEquals(listOf(kept), vm.state.value.threads.map { it.post })
+            assertFalse(vm.state.value.loaded)
+            assertTrue(PlazaTab.Feed in vm.state.value.failures)
+            vm.viewModelScope.cancel()
+            db.close()
+            db = open()
+            val reopened = db.archive()
+            assertFalse(reopened.savePlaza(key, revision, listOf(removed, kept), emptyList()))
+            `when`(sync.archive()).thenReturn(reopened)
+            val restarted = PlazaViewModel(api, sync, app, main)
+            try {
+                runCurrent()
+                assertEquals(listOf(kept), restarted.state.value.threads.map { it.post })
+                assertEquals(listOf(reply), reopened.reactions(key))
+                assertEquals(listOf(removed), reopened.posts("other/pair"))
+            } finally {
+                restarted.viewModelScope.cancel()
+            }
+        } finally {
+            vm.viewModelScope.cancel()
+            db.close()
+            app.deleteDatabase(name)
+        }
+    }
+
+    /** 删除 A 后的查询先看到 B，等相册详情回来时 B 也已删除且刷新失败。 */
+    @Test fun deletedAlbumPhotoCannotReturnWithEarlierAlbumResponse(): Unit = runTest(main) {
+        val album = PlazaAlbum("album")
+        val first = PlazaAlbumPhoto("A", album.id, mediaId = "one")
+        val second = PlazaAlbumPhoto("B", album.id, mediaId = "two")
+        val keep = PlazaAlbumPhoto("C", album.id, mediaId = "three")
+        val archive = mock(ArchiveDao::class.java)
+        `when`(sync.archive()).thenReturn(archive)
+        `when`(archive.savePlaza(sync.member.value.key, null, emptyList(), emptyList())).thenReturn(true)
+        `when`(api.posts()).thenReturn(emptyList())
+        `when`(api.guestbook()).thenReturn(emptyList())
+        `when`(api.albumPhotos(album.id)).thenReturn(listOf(first, second, keep))
+            .thenReturn(listOf(second, keep)).thenThrow(IllegalStateException())
+        lateinit var late: Continuation<List<PlazaAlbum>>
+        `when`(api.albums()).thenReturn(listOf(album)).thenAnswer { call ->
+            @Suppress("UNCHECKED_CAST")
+            late = call.rawArguments.last() as Continuation<List<PlazaAlbum>>
+            COROUTINE_SUSPENDED
+        }
+        val vm = PlazaViewModel(api, sync, app, main)
+        try {
+            runCurrent()
+            vm.accept(Plaza.OpenAlbum(album.id))
+            runCurrent()
+            vm.accept(Plaza.DeleteAlbumPhoto(album.id, first.id))
+            runCurrent()
+            assertEquals(listOf(second, keep), vm.state.value.albumPhotos[album.id])
+            vm.accept(Plaza.DeleteAlbumPhoto(album.id, second.id))
+            runCurrent()
+            assertEquals(listOf(keep), vm.state.value.albumPhotos[album.id])
+            late.resume(listOf(album))
+            runCurrent()
+            assertEquals(listOf(keep), vm.state.value.albumPhotos[album.id])
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
     @Test fun partialPlazaFailurePreservesLastSuccessfulAlbums(): Unit = runTest(main) {
         val archive = mock(ArchiveDao::class.java)
         `when`(sync.archive()).thenReturn(archive)
+        `when`(archive.savePlaza(sync.member.value.key, null, emptyList(), emptyList())).thenReturn(true)
         `when`(api.posts()).thenReturn(emptyList())
         val albums = listOf(PlazaAlbum("first"))
         val entries = listOf(GuestbookEntry("new"))

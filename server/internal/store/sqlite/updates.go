@@ -197,7 +197,8 @@ func (d *DB) UpdateConfig(ctx context.Context, q updates.Query) ([]byte, error) 
 	defer closeUpdateRows(rows)
 	var out []byte
 	var full, patch, withdrawalSent bool
-	var delivered, updated int64
+	var offer patchOffer
+	var start, end int
 	for rows.Next() {
 		var id, version, number, stamp int64
 		var state updates.Status
@@ -236,10 +237,14 @@ func (d *DB) UpdateConfig(ctx context.Context, q updates.Query) ([]byte, error) 
 			}
 			*selected = true
 			if number > 0 {
-				delivered, updated = id, stamp
+				offer = patchOffer{id: id, updated: stamp, percent: r.Percent, devices: devices, accounts: accounts}
+				start = len(out)
 			}
 		}
 		out = protowire.AppendBytes(protowire.AppendTag(out, 1, protowire.BytesType), envelope)
+		if number > 0 && state == updates.Published {
+			end = len(out)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -247,23 +252,44 @@ func (d *DB) UpdateConfig(ctx context.Context, q updates.Query) ([]byte, error) 
 	// Recheck the selected release atomically when recording delivery. A
 	// concurrent pause, withdrawal or scope change must not hand out old bytes.
 	// The common no-patch path stays read-only. Duplicate offers are idempotent.
-	if delivered != 0 {
-		device := sha256.Sum256([]byte(q.Device))
-		result, err := d.db.ExecContext(ctx, `INSERT INTO update_patch_reports(release,installation,event)
-  SELECT id,?,'offered' FROM update_releases WHERE id=? AND status='published' AND updated_at=?
-  ON CONFLICT DO UPDATE SET event=excluded.event`, device[:], delivered, updated)
-		if err != nil {
-			return nil, fmt.Errorf("record patch offer: %w", err)
+	if offer.id != 0 {
+		allowed, err := d.recordPatchOffer(ctx, offer, q.Device)
+		if !allowed {
+			out = append(out[:start], out[end:]...)
 		}
-		count, err := result.RowsAffected()
 		if err != nil {
-			return nil, fmt.Errorf("check patch offer: %w", err)
-		}
-		if count == 0 {
-			return nil, nil
+			if len(out) == 0 || ctx.Err() != nil {
+				return nil, err
+			}
+			slog.Warn("patch offer unavailable, retaining signed updates")
 		}
 	}
 	return out, nil
+}
+
+// patchOffer keeps the exact scope used by Includes, including both ID lists.
+type patchOffer struct {
+	id, updated       int64
+	percent           int
+	devices, accounts string
+}
+
+// recordPatchOffer returns false for stale selections. It never records an
+// install ID when a release is paused or its rollout narrowed during selection.
+func (d *DB) recordPatchOffer(ctx context.Context, offer patchOffer, installation string) (bool, error) {
+	device := sha256.Sum256([]byte(installation))
+	result, err := d.db.ExecContext(ctx, `INSERT INTO update_patch_reports(release,installation,event)
+ SELECT id,?,'offered' FROM update_releases WHERE id=? AND status='published' AND updated_at=?
+ AND percent=? AND devices=? AND accounts=?
+ ON CONFLICT DO UPDATE SET event=excluded.event`, device[:], offer.id, offer.updated, offer.percent, offer.devices, offer.accounts)
+	if err != nil {
+		return false, fmt.Errorf("record patch offer: %w", err)
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("check patch offer: %w", err)
+	}
+	return count == 1, nil
 }
 
 // closeUpdateRows covers early returns; successful iteration already checks Rows.Err.

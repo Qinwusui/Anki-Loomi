@@ -80,6 +80,34 @@ public final class PatchAuditTest {
                 DexAudit.inspect(Map.of(TYPE, target, caller, other), Set.of()));
     }
 
+    /** 父类自身需对直接继承者可见，即使继承者不含方法。 */
+    @Test public void inaccessibleSuperclass() {
+        var parent = type(0, 1, null);
+        String child = "Lother/Child;";
+        var subclass = new ImmutableClassDef(child, 1, TYPE, null, null, null, null, null);
+        assertThrows(IllegalArgumentException.class, () ->
+                DexAudit.inspect(Map.of(TYPE, parent, child, subclass), Set.of()));
+    }
+
+    /** 通过公开子类访问受限成员须按真正的声明类判断，同包子类也不能隐藏父类限制。 */
+    @Test public void inheritedProtectedField() {
+        var field = new ImmutableField(TYPE, "value", "I", 12, null, null);
+        var parent = new ImmutableClassDef(TYPE, 1, "Ljava/lang/Object;", null, null, null, List.of(field), null);
+        String child = "Lother/Child;";
+        String caller = "Lother/Caller;";
+        var subclass = new ImmutableClassDef(child, 1, TYPE, null, null, null, null, null);
+        var body = new ImmutableMethodImplementation(1,
+                List.of(new ImmutableInstruction21c(Opcode.SGET, 0, new ImmutableFieldReference(child, "value", "I"))),
+                null, null);
+        var method = new ImmutableMethod(caller, "read", null, "V", 1, null, body);
+        var other = new ImmutableClassDef(caller, 1, "Ljava/lang/Object;", null, null, null, null, List.of(method));
+        assertThrows(IllegalArgumentException.class, () ->
+                DexAudit.inspect(Map.of(TYPE, parent, child, subclass, caller, other), Set.of()));
+        var ownField = new ImmutableField(child, "value", "I", 9, null, null);
+        var shadow = new ImmutableClassDef(child, 1, TYPE, null, null, null, List.of(ownField), null);
+        DexAudit.inspect(Map.of(TYPE, parent, child, shadow, caller, other), Set.of());
+    }
+
     /** 合成元数据必须覆盖基准、补丁和目标内的全部 DEX。 */
     @Test public void incompleteDexSet() {
         var both = Set.of("classes.dex", "classes2.dex");

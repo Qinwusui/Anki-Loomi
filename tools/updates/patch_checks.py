@@ -41,7 +41,7 @@ def dump(apk, kind, *args):
 
 
 def inspect_apk(apk, ids, info):
-    """核对软件包身份、实际保留的资源编号，并返回通过类名反射的清单入口。"""
+    """核对软件包身份、实际保留的资源编号，并返回反射入口和真实打包的资源集合。"""
     package = info["packageName"]
     badging = dump(apk, "badging")
     require(badging.startswith(f"package: name='{package}' versionCode='{info['version']}' "
@@ -54,7 +54,7 @@ def inspect_apk(apk, ids, info):
     metadata = re.split(r"^\s*E: meta-data\b", xml, flags=re.M)[1:]
     entries = {}
     for element in metadata:
-        attributes = re.split(r"^\s*E:", element, 1, flags=re.M)[0]
+        attributes = re.split(r"^\s*E:", element, maxsplit=1, flags=re.M)[0]
         fields = dict(re.findall(r':(name|value)\(0x[0-9a-f]+\)="([^"]+)"', attributes))
         if "name" in fields and "value" in fields:
             entries[fields["name"]] = fields["value"]
@@ -63,7 +63,7 @@ def inspect_apk(apk, ids, info):
     names = sorted(key[len(prefix):] for key, value in entries.items()
                    if key.startswith(prefix) and value == "com.google.firebase.components.ComponentRegistrar")
     require(len(names) == xml.count('"com.google.firebase.components.ComponentRegistrar" (Raw:'), "反射入口不完整")
-    return names
+    return names, set(resources)
 
 
 def check_boot(identity, evidence):

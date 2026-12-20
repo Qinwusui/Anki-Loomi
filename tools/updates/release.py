@@ -172,7 +172,7 @@ def audit_files(base, candidate):
             and saved["certificate"] == sha(base / "cert.der") == signed_by(original)
             and saved["patchBaseId"] == f"loomi-{saved['channel']}-{saved['buildId']}"
             and re.fullmatch("[a-f0-9]{64}", saved["loaderDigest"]), "基准身份不匹配")
-    names = inspect_apk(original, base / "ids.txt", saved)
+    names, packed = inspect_apk(original, base / "ids.txt", saved)
     patch = target = ""
     if candidate:
         info = json.loads((candidate / "metadata.json").read_text())
@@ -186,8 +186,11 @@ def audit_files(base, candidate):
         if (candidate / "target.apk").is_file():
             target = candidate / "target.apk"
             require(info["baseSha256"] == saved["sha256"] and sha(target) == info["targetSha256"]
-                    and signed_by(target) == saved["certificate"]
-                    and inspect_apk(target, candidate / "ids.txt", saved) == names, "目标整包不匹配")
+                    and signed_by(target) == saved["certificate"], "目标整包不匹配")
+            target_names, target_packed = inspect_apk(target, candidate / "ids.txt", saved)
+            require(names == target_names, "目标整包反射入口变化")
+            # R8 can remove packaged resources while stableIds still reserves their IDs.
+            require(packed <= target_packed, "目标整包缺少基准资源或编号变化")
     gradle("--offline", "--max-workers=1", "-p", str(TOOLS / "patcher"), "auditPatch",
            f"-PbaseFolder={base}", f"-PpatchFile={patch}", f"-PtargetApk={target}",
            f"-PbaseId={saved['patchBaseId']}", "-Pregistrars=" + ",".join(names))

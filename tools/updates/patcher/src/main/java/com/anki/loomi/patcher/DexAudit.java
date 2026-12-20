@@ -96,7 +96,7 @@ final class DexAudit {
         return type.getAccessFlags() + " " + type.getSuperclass() + " " + type.getInterfaces() + " " + members;
     }
 
-    /** 按实际清单注册项检查公开无参构造方法，扫描所有 DEX 中的直接跨包引用。 */
+    /** 按实际清单注册项检查公开无参构造方法，按成员的实际声明位置检查跨包引用。 */
     static void inspect(Map<String, ? extends ClassDef> types, Set<String> registrars) {
         for (var name : registrars) {
             var type = types.get(name);
@@ -109,14 +109,14 @@ final class DexAudit {
             }
             if (!found) throw new IllegalArgumentException("缺失公开反射入口 " + name);
         }
-        Map<String, Integer> restricted = new HashMap<>();
+        // Index public declarations too. A public override or shadowing field
+        // terminates resolution before a restricted declaration on its parent.
+        Map<String, Integer> members = new HashMap<>();
         for (var type : types.values()) {
-            type.getMethods().forEach(m -> {
-                if (!Modifier.isPublic(m.getAccessFlags())) restricted.put(m.toString(), m.getAccessFlags());
-            });
-            type.getFields().forEach(f -> {
-                if (!Modifier.isPublic(f.getAccessFlags())) restricted.put(f.toString(), f.getAccessFlags());
-            });
+            checkType(types, type, type.getSuperclass());
+            for (String name : type.getInterfaces()) checkType(types, type, name);
+            type.getMethods().forEach(m -> members.put(m.toString(), m.getAccessFlags()));
+            type.getFields().forEach(f -> members.put(f.toString(), f.getAccessFlags()));
         }
         for (var type : types.values()) {
             for (var method : type.getMethods()) {
@@ -130,16 +130,43 @@ final class DexAudit {
                     else if (ref instanceof FieldReference f) name = f.getDefiningClass();
                     else if (ref instanceof TypeReference t) name = t.getType().replace("[", "");
                     else continue;
-                    var target = types.get(name);
-                    if (target == null || packageOf(type.getType()).equals(packageOf(name))) continue;
-                    Integer access = restricted.get(ref.toString());
-                    if (!Modifier.isPublic(target.getAccessFlags()) || access != null &&
-                            !(Modifier.isProtected(access) && inherits(types, type, name))) {
-                        throw new IllegalArgumentException("非法跨包引用 " + type.getType() + " -> " + ref);
+                    checkType(types, type, name);
+                    if (!(ref instanceof TypeReference) && types.containsKey(name)) {
+                        checkMember(types, members, type, name, ref.toString().substring(name.length()));
                     }
                 }
             }
         }
+    }
+
+    /** 包外引用的类、直接父类和实现的接口都须公开。外部平台类无包内定义。 */
+    private static void checkType(Map<String, ? extends ClassDef> types, ClassDef caller, String name) {
+        if (name == null) return;
+        var target = types.get(name);
+        if (target != null && !Modifier.isPublic(target.getAccessFlags())
+                && !packageOf(caller.getType()).equals(packageOf(name))) {
+            throw new IllegalArgumentException("非法跨包类型 " + caller.getType() + " -> " + name);
+        }
+    }
+
+    /** 指令可通过子类引用祖先的字段或方法。查找第一个匹配声明后再核对包和继承关系。 */
+    private static void checkMember(Map<String, ? extends ClassDef> types, Map<String, Integer> members,
+                                    ClassDef caller, String name, String descriptor) {
+        for (int i = 0; name != null && i < types.size(); i++) {
+            var owner = types.get(name);
+            if (owner == null) return;
+            Integer access = members.get(name + descriptor);
+            if (access != null) {
+                if (!Modifier.isPublic(access) && !packageOf(caller.getType()).equals(packageOf(name))
+                        && !(Modifier.isProtected(access) && inherits(types, caller, name))) {
+                    throw new IllegalArgumentException("非法跨包引用 " + caller.getType() + " -> " + name + descriptor);
+                }
+                return;
+            }
+            if (descriptor.startsWith("-><init>(")) return;
+            name = owner.getSuperclass();
+        }
+        if (name != null) throw new IllegalArgumentException("继承链循环 " + name);
     }
 
     /** @return DEX 描述符中的包名前缀，兼容 R8 移入默认包的类。 */

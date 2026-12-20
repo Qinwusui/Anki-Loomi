@@ -46,6 +46,9 @@ func testSigner(t *testing.T) func([]byte, uint64, uint64) ([]byte, []byte) {
 		if patch > 0 {
 			num(7, patch)
 			field(12, "force")
+			if string(file) != "unchecked" {
+				field(16, strings.Repeat("a", 64))
+			}
 			start = 9
 		}
 		field(start, "/api/updates/files/"+digest)
@@ -182,8 +185,8 @@ func TestUpdatePatch(t *testing.T) {
 	s := setup(t)
 	admin := token(s.login("admin"))
 	s.uploadUpdate(admin, file, config, withdrawal, 200)
-	s.request("POST", updateAdmin+"/1/publish", admin, obj{"percent": 100}, 200)
 	device := uuid.NewString()
+	s.request("POST", updateAdmin+"/1/publish", admin, obj{"percent": 0, "devices": []string{device}}, 200)
 	for params, want := range map[string]bool{"release&version=5&baseId=base": true, "release&version=5&baseId=other": false, "release&version=4&baseId=base": false, "debug&version=5&baseId=base": false} {
 		raw := s.updateHTTP("GET", "/api/config?installId="+device+"&channel="+params, "", "", nil, 200)
 		if (len(raw) > 0) != want {
@@ -223,14 +226,16 @@ func TestUpdateTombstones(t *testing.T) {
 	s := setup(t)
 	admin := token(s.login("admin"))
 	file := []byte("shared artifact")
-	path := "/api/config?channel=release&version=42&baseId=base&installId=" + uuid.NewString()
+	device := uuid.NewString()
+	path := "/api/config?channel=release&version=42&baseId=base&installId=" + device
+	trial := obj{"percent": 0, "devices": []string{device}}
 	var active, withdrawn [][]byte
 	for i := range 4 {
 		a, w := sign(file, 42, uint64(i))
 		active = append(active, a)
 		withdrawn = append(withdrawn, w)
 		s.uploadUpdate(admin, file, a, w, 200)
-		s.request("POST", fmt.Sprintf("%s/%d/publish", updateAdmin, i+1), admin, obj{"percent": 100}, 200)
+		s.request("POST", fmt.Sprintf("%s/%d/publish", updateAdmin, i+1), admin, trial, 200)
 	}
 	change := func(id int, action string) {
 		t.Helper()
@@ -265,7 +270,7 @@ func TestUpdateTombstones(t *testing.T) {
 	path = original
 	a, w := sign(file, 42, 4)
 	s.uploadUpdate(admin, file, a, w, 200)
-	s.request("POST", updateAdmin+"/5/publish", admin, obj{"percent": 100}, 200)
+	s.request("POST", updateAdmin+"/5/publish", admin, trial, 200)
 	expect(a, withdrawn[3], withdrawn[2])
 	change(1, "withdraw")
 	expect(withdrawn[0], withdrawn[3], withdrawn[2])
@@ -279,4 +284,113 @@ func TestUpdateVersionBounds(t *testing.T) {
 	file := []byte("overflow")
 	a, w := sign(file, 1<<31, 0)
 	s.uploadUpdate(admin, file, a, w, 400)
+}
+
+// TestPatchSafety checks the real upload, scope, duplicate feedback, manual
+// recovery, and config filtering contracts through a local HTTP server.
+func TestPatchSafety(t *testing.T) {
+	sign := testSigner(t)
+	file := []byte("signed patch")
+	a, w := sign(file, 5, 2)
+	s := setup(t)
+	admin := token(s.login("admin"))
+	unchecked := []byte("unchecked")
+	c, x := sign(unchecked, 5, 1)
+	s.uploadUpdate(admin, unchecked, c, x, 400)
+	s.uploadUpdate(admin, file, a, w, 200)
+	first, second := uuid.NewString(), uuid.NewString()
+	publish := func(body obj, status int) {
+		t.Helper()
+		s.request("POST", updateAdmin+"/1/publish", admin, body, status)
+	}
+	publish(obj{"percent": 100}, 409)
+	trial := obj{"percent": 0, "devices": []string{first}}
+	publish(trial, 200)
+	config := func(id string, want bool) {
+		t.Helper()
+		raw := s.updateHTTP("GET", "/api/config?channel=release&version=5&baseId=base&installId="+id, "", "", nil, 200)
+		if (len(raw) > 0) != want {
+			t.Fatalf("config present %t", len(raw) > 0)
+		}
+	}
+	report := func(id string, v int, patch int, event, reason string) {
+		t.Helper()
+		b, err := json.Marshal(obj{"channel": "release", "installId": id, "version": v, "targetVersion": 5, "targetPatch": patch, "event": event, "reason": reason})
+		check(t, err)
+		s.updateHTTP("POST", "/api/updates/events", "", "application/json", bytes.NewReader(b), 200)
+	}
+	config(first, true)
+	config(second, false)
+	report(second, 5, 2, "merge_failed", "merge")
+	report(first, 4, 2, "merge_failed", "merge")
+	report(first, 5, 2, "download_failed", "network")
+	report(first, 5, 2, "rollback", "withdrawn")
+	config(first, true)
+	report(first, 5, 2, "merge_failed", "merge")
+	config(first, false)
+	publish(trial, 409)
+	trial["resume"] = true
+	publish(trial, 200)
+	report(first, 5, 2, "merge_failed", "storage")
+	config(first, true)
+	publish(obj{"percent": 100}, 409)
+	publish(obj{"percent": 100, "expand": true}, 200)
+	config(second, true)
+	report(second, 5, 2, "merge", "")
+	report(second, 5, 2, "merge", "")
+	report(first, 5, 2, "rollback", "load")
+	config(second, false)
+	publish(obj{"percent": 100, "resume": true}, 200)
+	report(first, 5, 2, "rollback", "load")
+	config(second, true)
+	report(second, 5, 2, "install_failed", "installer")
+	config(second, false)
+	item := s.request("GET", updateAdmin, admin, nil, 200)["items"].([]any)[0].(map[string]any)
+	if item["status"] != "paused" || item["failedDevices"] != float64(2) || item["reportingDevices"] != float64(2) || item["rollbackDevices"] != float64(1) {
+		t.Fatal("wrong device counts")
+	}
+}
+
+// TestPatchAccountDelivery verifies delayed reports for account exceptions
+// after their scope has narrowed. APK and other patch identities stay active.
+func TestPatchAccountDelivery(t *testing.T) {
+	sign := testSigner(t)
+	s := setup(t)
+	admin := token(s.login("admin"))
+	account := s.login("tester")
+	scope := obj{"percent": 0, "devices": []string{uuid.NewString()}}
+	for patch := range 3 {
+		file := []byte(fmt.Sprintf("file-%d", patch))
+		active, withdrawn := sign(file, 5, uint64(patch))
+		s.uploadUpdate(admin, file, active, withdrawn, 200)
+		s.request("POST", fmt.Sprintf("%s/%d/publish", updateAdmin, patch+1), admin, scope, 200)
+	}
+	path := updateAdmin + "/3/publish"
+	s.request("POST", path, admin, obj{"percent": 0, "accounts": []string{account["user"].(map[string]any)["id"].(string)}, "expand": true}, 200)
+	id := uuid.NewString()
+	checkURL := "/api/config?channel=release&version=5&baseId=base&installId=" + id
+	if len(s.updateHTTP("GET", checkURL, token(account), "", nil, 200)) == 0 {
+		t.Fatal("account exception ignored")
+	}
+	s.request("POST", path, admin, obj{"percent": 0}, 200)
+	report := func(event, reason string, v, patch int) {
+		t.Helper()
+		b, err := json.Marshal(obj{"channel": "release", "installId": id, "version": v, "patchVersion": 1, "targetVersion": 5, "targetPatch": patch, "event": event, "reason": reason})
+		check(t, err)
+		s.updateHTTP("POST", "/api/updates/events", "", "application/json", bytes.NewReader(b), 200)
+	}
+	report("install_failed", "installer", 4, 0)
+	report("load_failed", "load", 5, 2)
+	items := s.request("GET", updateAdmin, admin, nil, 200)["items"].([]any)
+	for i, want := range []string{"paused", "published", "published"} {
+		if items[i].(map[string]any)["status"] != want {
+			t.Fatalf("release %d expected %s", 3-i, want)
+		}
+	}
+	s.request("POST", path, admin, obj{"percent": 0, "resume": true}, 200)
+	report("rollback", "load", 5, 2)
+	s.request("POST", updateAdmin+"/3/pause", admin, nil, 200)
+	s.request("POST", updateAdmin+"/3/withdraw", admin, nil, 200)
+	report("merge_failed", "merge", 5, 2)
+	s.request("POST", path, admin, obj{"percent": 0, "resume": true}, 409)
 }

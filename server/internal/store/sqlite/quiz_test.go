@@ -30,7 +30,7 @@ func TestQuizMigrationRace(t *testing.T) {
 	defer func() { must(t, upgraded.Close()) }()
 	var v int
 	must(t, upgraded.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v))
-	if v != 38 {
+	if v != 39 {
 		t.Fatal("did not upgrade")
 	}
 	run := func(uid string, q store.QuizRequest) (store.QuizBook, error) {

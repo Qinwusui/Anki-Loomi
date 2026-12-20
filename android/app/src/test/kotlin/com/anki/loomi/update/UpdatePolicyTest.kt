@@ -38,6 +38,21 @@ class UpdatePolicyTest {
         assertThrows(SecurityException::class.java) { verifier.verify(env.copy(payload = payload + 0)) }
     }
 
+    /** 旧基准不知道 16 号字段，也应按原字节验签并继续识别补丁。 */
+    @Test fun signedVerificationDigestIsBackwardCompatible(): Unit {
+        val key = KeyPairGenerator.getInstance("EC").generateKeyPair()
+        val payload = ProtoBuf.encodeToByteArray(Release.serializer(), patch) +
+            byteArrayOf(0x82.toByte(), 1, 64) + hash.encodeToByteArray()
+        val signer = Signature.getInstance("SHA256withECDSA")
+        signer.initSign(key.private)
+        signer.update(payload)
+        val envelope = Envelope(payload, signer.sign(), byteArrayOf(42))
+        val verifier = ReleaseVerifier(local, envelope.certificate, key.public)
+        assertEquals(patch, verifier.verify(envelope))
+        val altered = payload.copyOf().also { it[it.lastIndex] = 'b'.code.toByte() }
+        assertThrows(SecurityException::class.java) { verifier.verify(envelope.copy(payload = altered)) }
+    }
+
     /** 拒绝跨渠道、跨包名和带外下载路径。 */
     @Test fun checksDownloadScope(): Unit {
         assertTrue(local.accepts(apk))

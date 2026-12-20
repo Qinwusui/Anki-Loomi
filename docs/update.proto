@@ -31,4 +31,6 @@ message Release {
   string channel = 13;
   bool withdrawn = 14;
   string packageName = 15;
+  // 新补丁由签名工具核验离线合成与启动回滚记录后写入。旧信封和整包省略。
+  string verificationSha256 = 16;
 }

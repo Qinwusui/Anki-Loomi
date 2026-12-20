@@ -129,24 +129,26 @@ func (x *Envelope) GetCertificate() []byte {
 
 // 同一渠道、版本号和补丁编号永久唯一。撤回复用原始字段，单独签名。
 type Release struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Version       int64                  `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
-	VersionName   string                 `protobuf:"bytes,2,opt,name=versionName,proto3" json:"versionName,omitempty"`
-	ApkUrl        string                 `protobuf:"bytes,3,opt,name=apkUrl,proto3" json:"apkUrl,omitempty"`
-	ApkSize       int64                  `protobuf:"varint,4,opt,name=apkSize,proto3" json:"apkSize,omitempty"`
-	ApkSha256     string                 `protobuf:"bytes,5,opt,name=apkSha256,proto3" json:"apkSha256,omitempty"`
-	Changelog     string                 `protobuf:"bytes,6,opt,name=changelog,proto3" json:"changelog,omitempty"`
-	PatchVersion  int64                  `protobuf:"varint,7,opt,name=patchVersion,proto3" json:"patchVersion,omitempty"`
-	PatchBaseId   string                 `protobuf:"bytes,8,opt,name=patchBaseId,proto3" json:"patchBaseId,omitempty"`
-	PatchUrl      string                 `protobuf:"bytes,9,opt,name=patchUrl,proto3" json:"patchUrl,omitempty"`
-	PatchSize     int64                  `protobuf:"varint,10,opt,name=patchSize,proto3" json:"patchSize,omitempty"`
-	PatchSha256   string                 `protobuf:"bytes,11,opt,name=patchSha256,proto3" json:"patchSha256,omitempty"`
-	PatchMode     string                 `protobuf:"bytes,12,opt,name=patchMode,proto3" json:"patchMode,omitempty"`
-	Channel       string                 `protobuf:"bytes,13,opt,name=channel,proto3" json:"channel,omitempty"`
-	Withdrawn     bool                   `protobuf:"varint,14,opt,name=withdrawn,proto3" json:"withdrawn,omitempty"`
-	PackageName   string                 `protobuf:"bytes,15,opt,name=packageName,proto3" json:"packageName,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	Version      int64                  `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	VersionName  string                 `protobuf:"bytes,2,opt,name=versionName,proto3" json:"versionName,omitempty"`
+	ApkUrl       string                 `protobuf:"bytes,3,opt,name=apkUrl,proto3" json:"apkUrl,omitempty"`
+	ApkSize      int64                  `protobuf:"varint,4,opt,name=apkSize,proto3" json:"apkSize,omitempty"`
+	ApkSha256    string                 `protobuf:"bytes,5,opt,name=apkSha256,proto3" json:"apkSha256,omitempty"`
+	Changelog    string                 `protobuf:"bytes,6,opt,name=changelog,proto3" json:"changelog,omitempty"`
+	PatchVersion int64                  `protobuf:"varint,7,opt,name=patchVersion,proto3" json:"patchVersion,omitempty"`
+	PatchBaseId  string                 `protobuf:"bytes,8,opt,name=patchBaseId,proto3" json:"patchBaseId,omitempty"`
+	PatchUrl     string                 `protobuf:"bytes,9,opt,name=patchUrl,proto3" json:"patchUrl,omitempty"`
+	PatchSize    int64                  `protobuf:"varint,10,opt,name=patchSize,proto3" json:"patchSize,omitempty"`
+	PatchSha256  string                 `protobuf:"bytes,11,opt,name=patchSha256,proto3" json:"patchSha256,omitempty"`
+	PatchMode    string                 `protobuf:"bytes,12,opt,name=patchMode,proto3" json:"patchMode,omitempty"`
+	Channel      string                 `protobuf:"bytes,13,opt,name=channel,proto3" json:"channel,omitempty"`
+	Withdrawn    bool                   `protobuf:"varint,14,opt,name=withdrawn,proto3" json:"withdrawn,omitempty"`
+	PackageName  string                 `protobuf:"bytes,15,opt,name=packageName,proto3" json:"packageName,omitempty"`
+	// 新补丁由签名工具核验离线合成与启动回滚记录后写入。旧信封和整包省略。
+	VerificationSha256 string `protobuf:"bytes,16,opt,name=verificationSha256,proto3" json:"verificationSha256,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *Release) Reset() {
@@ -284,6 +286,13 @@ func (x *Release) GetPackageName() string {
 	return ""
 }
 
+func (x *Release) GetVerificationSha256() string {
+	if x != nil {
+		return x.VerificationSha256
+	}
+	return ""
+}
+
 var File_update_proto protoreflect.FileDescriptor
 
 const file_update_proto_rawDesc = "" +
@@ -294,7 +303,7 @@ const file_update_proto_rawDesc = "" +
 	"\bEnvelope\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\x12\x1c\n" +
 	"\tsignature\x18\x02 \x01(\fR\tsignature\x12 \n" +
-	"\vcertificate\x18\x03 \x01(\fR\vcertificate\"\xcd\x03\n" +
+	"\vcertificate\x18\x03 \x01(\fR\vcertificate\"\xfd\x03\n" +
 	"\aRelease\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x03R\aversion\x12 \n" +
 	"\vversionName\x18\x02 \x01(\tR\vversionName\x12\x16\n" +
@@ -311,7 +320,8 @@ const file_update_proto_rawDesc = "" +
 	"\tpatchMode\x18\f \x01(\tR\tpatchMode\x12\x18\n" +
 	"\achannel\x18\r \x01(\tR\achannel\x12\x1c\n" +
 	"\twithdrawn\x18\x0e \x01(\bR\twithdrawn\x12 \n" +
-	"\vpackageName\x18\x0f \x01(\tR\vpackageNameB)Z'com.anki.loomi/server/internal/updatepbb\x06proto3"
+	"\vpackageName\x18\x0f \x01(\tR\vpackageName\x12.\n" +
+	"\x12verificationSha256\x18\x10 \x01(\tR\x12verificationSha256B)Z'com.anki.loomi/server/internal/updatepbb\x06proto3"
 
 var (
 	file_update_proto_rawDescOnce sync.Once

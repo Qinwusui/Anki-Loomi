@@ -44,8 +44,8 @@ class ReleaseTest(unittest.TestCase):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp, patch("release.http.client.HTTPSConnection") as connect:
             root = Path(tmp)
-            (root / "metadata.json").write_text('{"patchVersion":2}')
-            for name in ["patch.apk", "config.pb", "withdrawal.pb"]:
+            (root / "metadata.json").write_text('{"patchVersion":0}')
+            for name in ["app.apk", "config.pb", "withdrawal.pb"]:
                 (root / name).write_bytes(b"signed")
             with self.assertRaises(ValueError):
                 release.upload(root, "http://example.test", "draft_test")
@@ -95,3 +95,55 @@ class ReleaseTest(unittest.TestCase):
                 extra.write_text(invalid + "\n")
                 with self.assertRaises(ValueError):
                     release.patch_mapping(base, out, root)
+
+    def test_patch_upload_needs_bound_evidence(self):
+        """缺少证据的旧补丁不能通过重试上传绕开离线检查。"""
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp, patch("release.http.client.HTTPSConnection") as connect:
+            root = Path(tmp)
+            (root / "metadata.json").write_text('{"patchVersion":1}')
+            for name in ["patch.apk", "config.pb", "withdrawal.pb"]:
+                (root / name).write_bytes(b"unchecked")
+            with self.assertRaisesRegex(ValueError, "整包"):
+                release.upload(root, "https://example.test", "draft_test")
+            connect.assert_not_called()
+
+    def test_boot_record_matches_every_artifact(self):
+        """同版本另一份基准、另一个候选和已超稳定窗口的重启都不能充当回滚验收。"""
+        import json
+        identity = dict(baseSha256="a"*64, sha256="b"*64, targetSha256="c"*64, patchVersion=2)
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp) / "boot.json"
+            with self.assertRaisesRegex(ValueError, "整包"):
+                release.check_boot(identity, evidence)
+            runs = [{"running":2,"durationMs":elapsed,"quarantined":0} for elapsed in [15100,1000,5000]]
+            runs.append({"running":0,"durationMs":16000,"quarantined":2})
+            evidence.write_text(json.dumps(dict(identity=identity,starts=runs)))
+            self.assertEqual(release.check_boot(identity,evidence),release.sha(evidence))
+            evidence.write_text(json.dumps(dict(identity=identity,starts=runs,extra="unknown")))
+            with self.assertRaisesRegex(ValueError, "整包"):
+                release.check_boot(identity,evidence)
+            evidence.write_text(json.dumps(dict(identity=identity,starts=runs)))
+            for field in ("baseSha256","sha256","targetSha256","patchVersion"):
+                with self.assertRaisesRegex(ValueError, "整包"):
+                    release.check_boot({**identity,field:"d"*64},evidence)
+            for change in ({1:{"durationMs":15000}},{0:{"durationMs":14999}},{3:{"quarantined":0}},
+                           {3:{"running":2}},{1:{"durationMs":-1}},{2:{"durationMs":True}}):
+                bad = [{**run,**change.get(i,{})} for i,run in enumerate(runs)]
+                evidence.write_text(json.dumps(dict(identity=identity,starts=bad)))
+                with self.assertRaisesRegex(ValueError,"整包"):
+                    release.check_boot(identity,evidence)
+
+    def test_resource_ids_are_not_reassigned(self):
+        """重排文件和增加新资源允许，移除、重编号或复用 ID 直接拒绝。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            a,b=root/"base",root/"candidate"
+            a.write_text("app:id/a = 0x7f000001\n")
+            b.write_text("app:id/b = 0x7f000002\n" + a.read_text())
+            release.check_resources(a,b)
+            for invalid in ("", "app:id/a = 0x7f000002", a.read_text()*2,
+                            a.read_text()+"app:id/b = 0x7f000001"):
+                b.write_text(invalid)
+                with self.assertRaisesRegex(ValueError, "整包"):
+                    release.check_resources(a,b)

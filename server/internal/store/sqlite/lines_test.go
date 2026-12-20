@@ -26,7 +26,7 @@ func TestLinesMigrationRace(t *testing.T) {
 	defer func() { must(t, db.Close()) }()
 	var version int
 	must(t, db.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version))
-	if version != 38 {
+	if version != 39 {
 		t.Fatal("missing upgrade")
 	}
 	run := func(uid string, q store.LineRequest) (store.LineBook, error) {

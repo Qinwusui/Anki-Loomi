@@ -23,6 +23,8 @@ data class LineState(
     val review: Boolean = false, val failed: Boolean = false,
     val records: List<LineRecord>? = null, val saving: Boolean = false, val diskFailed: Boolean = false,
     val owner: String? = null,
+    /** 每次前台激活变化，包括同一登录快速暂停再返回。 */
+    val activation: Long = 0,
 ) {
     val pending: Boolean get() = review || failed || diskFailed || book?.round?.pending == true
 }
@@ -38,6 +40,7 @@ internal class LineController(
     private val member = sync.member.value
     private var session = ""
     private var owner = ""
+    private var activation = 0L
     private var revision = 0L
     private var uncertain = false
     private var refresh = false
@@ -63,7 +66,8 @@ internal class LineController(
             uncertain = false
         }
         session = id
-        update(LineState(review = uncertain, owner = member.key))
+        activation++
+        update(LineState(review = uncertain, owner = member.key, activation = activation))
         watch = task {
             launch {
                 sync.member.collect {
@@ -129,6 +133,8 @@ internal class LineController(
                 uncertain = true
             }
         }
+        // 首页会自动探测联机能力。只有已知对局或尚未确认的操作才需要提示读取异常。
+        val needsAttention = uncertain || revision > 0
         val q = send?.request ?: LineRequest(member.pair.id, LineAction.Read)
         update(current.copy(busy = true))
         request = task {
@@ -148,7 +154,7 @@ internal class LineController(
                 uncertain = false
                 update(state().copy(book = if (before == book) before else book, busy = false, review = false, failed = unconfirmed))
             } catch (cancel: CancellationException) {
-                if (isActive) update(state().copy(book = null, busy = false, review = uncertain, failed = true))
+                if (isActive) update(state().copy(book = null, busy = false, review = uncertain, failed = needsAttention))
                 throw cancel
             } catch (error: Exception) {
                 ensureActive()
@@ -159,7 +165,7 @@ internal class LineController(
                     followLive = false
                     refresh = false
                 } else if (send != null) refresh = true
-                update(state().copy(book = null, busy = false, review = uncertain, failed = status != 404))
+                update(state().copy(book = null, busy = false, review = uncertain, failed = needsAttention && status != 404))
             }
             if (refresh) {
                 refresh = false

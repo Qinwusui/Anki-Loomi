@@ -845,6 +845,71 @@ class FluentHostTest {
         node("quiz.result").assertDoesNotExist()
     }
 
+    /** 选点后实时补读未完成时，不能确认；同一版本返回后选点仍然可用。 */
+    @Test fun linesAwaitRefresh(): Unit {
+        val game = LineRound("game", LineKind.Three, LineMode.Live, LinePhase.Playing, true, listOf(0, 1))
+        val book = LineBook("ab", "mine", 4, game)
+        val actions = mutableListOf<LifeAction>()
+        var busy by mutableStateOf(false)
+        paired {
+            CompositionLocalProvider(LocalMember provides Membership("mine", Couple("ab", status = "active", partnerId = "other"))) {
+                LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), lines = LineState(book, busy)),
+                    { actions.add(it) }, {}, {}, {})
+            }
+        }
+        fun press(tag: String) { node(tag).performScrollTo().performClick() }
+        press("life.pending")
+        press("lines.pending")
+        press("lines.cell.4")
+        node("lines.place").assertIsEnabled()
+        ui.runOnIdle { busy = true }
+        node("lines.place").assertIsNotEnabled()
+        ui.runOnIdle { busy = false }
+        node("lines.place").assertIsEnabled()
+        press("lines.place")
+        ui.runOnIdle {
+            assertEquals(LifeAction.Lines(LineIntent.Send(book, LineRequest("ab", LineAction.Play, 4, "game", cell = 4))), actions.last())
+        }
+    }
+
+    /** 同帧暂停和恢复，中间空状态被合并，也要重载一次，保留同机棋局。 */
+    @Test fun linesQuickResumeReloadsArchive(): Unit {
+        val who = Membership("mine", Couple("ab", status = "active", partnerId = "other"))
+        val saved = LineRecord(LineKind.Three, listOf(1, 2), LinePhase.Playing)
+        val actions = mutableListOf<LifeAction>()
+        var state by mutableStateOf(LineState(records = listOf(saved), owner = who.key))
+        paired {
+            CompositionLocalProvider(LocalMember provides who) {
+                LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), lines = state), {
+                    actions.add(it)
+                    if (it == LifeAction.Lines(LineIntent.Load)) state = state.copy(records = listOf(saved))
+                }, {}, {}, {})
+            }
+        }
+        fun press(tag: String) { node(tag).performScrollTo().performClick() }
+        press("life.all")
+        press("life.open.Lines")
+        press("lines.Three")
+        press("lines.local")
+        press("lines.cell.0")
+        press("lines.place")
+        ui.runOnIdle {
+            state = LineState()
+            state = LineState(owner = who.key)
+        }
+        node("lines.save").assertIsEnabled()
+        press("lines.records")
+        press("lines.record.0")
+        press("lines.end")
+        node("lines.step").assertTextContains("2 / 2", substring = true)
+        press("lines.return")
+        press("lines.save")
+        ui.runOnIdle {
+            assertEquals(1, actions.count { it == LifeAction.Lines(LineIntent.Load) })
+            assertEquals(LifeAction.Lines(LineIntent.Save(LineRecord(LineKind.Three, listOf(0), LinePhase.Playing))), actions.last())
+        }
+    }
+
     /** 等待中不显示抢落按钮，批准只针对发起时的版本。 */
     @Test fun linesPendingTakeback(): Unit {
         val round = LineRound("game", LineKind.Five, LineMode.Async, LinePhase.Playing, true, listOf(0, 1), false)

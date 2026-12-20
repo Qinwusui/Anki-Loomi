@@ -30,7 +30,7 @@ internal fun LineKind.side(first: Boolean): String = when (this) {
 
 /** 只负责选点，绝不在棋盘触摸回调中落子。可用方向键按钮逐点浏览五子棋。 */
 @Composable
-internal fun LineBoard(record: LineRecord, playable: Boolean, place: (Int) -> Unit): Unit {
+internal fun LineBoard(record: LineRecord, playable: Boolean, ready: Boolean, place: (Int) -> Unit): Unit {
     val kind = record.kind
     val n = kind.size
     val cells = remember(record) {
@@ -125,10 +125,12 @@ internal fun LineBoard(record: LineRecord, playable: Boolean, place: (Int) -> Un
             Modifier.semantics { liveRegion = LiveRegionMode.Polite })
     }
     if (playable) {
-        FluentButton("确认落子", ButtonStyle.Primary, Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("lines.place"),
-            enabled = aim != null && cells[aim] == 0) {
+        // 慢网只禁用确认，选点和手势仍绑定同一盘面。
+        FluentButton(if (ready) "确认落子" else "正在同步棋局…", ButtonStyle.Primary,
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("lines.place"),
+            enabled = ready && aim != null && cells[aim] == 0) {
             // 若选点和确认在同一帧发生，拒绝尚未展示的新坐标。
-            if (aim != null && selected == aim && cells[aim] == 0) place(aim)
+            if (ready && aim != null && selected == aim && cells[aim] == 0) place(aim)
         }
     }
 }
@@ -139,6 +141,6 @@ private val stars = setOf(3, 7, 11)
 @Composable
 private fun LineBoardPreview(): Unit {
     FluentGlassTheme {
-        Column { LineBoard(LineRecord(LineKind.Five, listOf(112, 127, 113), LinePhase.Playing), true) {} }
+        Column { LineBoard(LineRecord(LineKind.Five, listOf(112, 127, 113), LinePhase.Playing), playable = true, ready = true) {} }
     }
 }

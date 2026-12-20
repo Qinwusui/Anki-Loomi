@@ -61,7 +61,9 @@ internal fun LineDialog(state: LineState, close: () -> Unit, send: (LineIntent) 
     val snapshot = replay
     val valid = member.writable && member.pair.id.isNotBlank() && member.pair.partnerId.isNotBlank() &&
         member.pair.partnerId != member.uid
-    LaunchedEffect(state.owner, valid) { if (valid && state.records == null) send(LineIntent.Load) }
+    // 快速恢复可能合并暂停时的空状态。每次前台激活重新核对，读失败留给手动重试。
+    val needsRecords = valid && state.owner == member.key && state.records == null && !state.saving && !state.diskFailed
+    LaunchedEffect(state.activation, needsRecords) { if (needsRecords) send(LineIntent.Load) }
     fun leave() {
         if (local != null && local?.moves?.isNotEmpty() == true && local?.record !in state.records.orEmpty()) quitting = true
         else local = null
@@ -218,7 +220,7 @@ private fun Match(
     }
     val record = round.record
     record.moves.lastOrNull()?.let { Muted("上一手 · ${kind.side(!round.firstTurn)} · ${kind.location(it)}") }
-    LineBoard(record, round.canPlay) { cell -> if (enabled) act(LineAction.Play, cell) }
+    LineBoard(record, round.canPlay, ready = enabled) { cell -> act(LineAction.Play, cell) }
     if (round.canUndo) {
         action(if (local) "退回上一手" else "申请悔棋 · 退回 ${round.undoCount(round.first)} 手", LineAction.Undo)
     }
@@ -283,7 +285,7 @@ private fun Replay(record: LineRecord, back: () -> Unit): Unit {
     Heading("${record.kind.label} · $step / $total 手", Modifier.testTag("lines.step"))
     if (step == total) Text(record.phase.label)
     view.moves.lastOrNull()?.let { Muted("${record.kind.side(step % 2 == 1)} · ${record.kind.location(it)}") }
-    LineBoard(view, false) {}
+    LineBoard(view, playable = false, ready = false) {}
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         LifeButton("上一步", "lines.previous", enabled = step > 0) { step = (step - 1).coerceAtLeast(0) }
         LifeButton("下一步", "lines.next", enabled = step < total) { step = (step + 1).coerceAtMost(total) }

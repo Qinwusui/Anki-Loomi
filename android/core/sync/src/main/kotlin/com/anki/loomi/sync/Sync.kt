@@ -841,11 +841,17 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
 
     /** 待办与日历共用配对锁，隔离会话和冷静期。 */
     suspend fun editTodos(key: String, session: String, edit: (TodoStore) -> TodoStore): TodoStore =
+        requireNotNull(editTodosIfPending(key, session, null, edit))
+
+    /** 提交与放弃共用配对锁。过期的回执返回 null，不更新提醒也不触发调度。 */
+    internal suspend fun editTodosIfPending(key: String, session: String, pending: LifeEdit?,
+        edit: (TodoStore) -> TodoStore): TodoStore? =
         withContext(io) {
             gate.withLock {
                 val identity = current.value
                 require(identity.writable && identity.acceptsFinance(key) && api.sessions.first()?.sessionId == session)
                 val dao = archive()
+                if (pending != null && !dao.hasLifeEdit(key, pending)) return@withLock null
                 val old = dao.read(key, "todos")?.let { codec.decodeFromString<TodoStore>(it) } ?: TodoStore()
                 val edited = edit(old)
                 val next = edited.copy(publishing = edited.publishing.intersect(edited.drafts.map { it.id }.toSet()))
@@ -953,10 +959,16 @@ class Sync(private val api: Api, private val storage: Storage, private val conte
 
     /** 与解绑、冷静期、提醒投递共用配对锁。只持久化本人日程，邀请和授权日期均不落盘。 */
     suspend fun editCalendar(key: String, session: String,
-        edit: (List<PersonalPlan>) -> List<PersonalPlan>): List<PersonalPlan> = gate.withLock {
+        edit: (List<PersonalPlan>) -> List<PersonalPlan>): List<PersonalPlan> =
+        requireNotNull(editCalendarIfPending(key, session, null, edit))
+
+    /** 在写日程和本人提醒的同一临界区重读待处理记录，已放弃返回 null。 */
+    internal suspend fun editCalendarIfPending(key: String, session: String, pending: LifeEdit?,
+        edit: (List<PersonalPlan>) -> List<PersonalPlan>): List<PersonalPlan>? = gate.withLock {
         val identity = current.value
         require(identity.writable && identity.acceptsFinance(key) && api.sessions.first()?.sessionId == session)
         val dao = archive()
+        if (pending != null && !dao.hasLifeEdit(key, pending)) return@withLock null
         val previous = dao.read(key, "calendar")?.let { codec.decodeFromString<List<PersonalPlan>>(it) }.orEmpty()
         val next = withContext(io) { edit(previous) }
         require(next.distinctBy { it.item.id }.size == next.size && next.all {

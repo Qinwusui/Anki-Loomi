@@ -1,5 +1,6 @@
 package com.anki.loomi.sync
 
+import com.anki.loomi.database.ArchiveDao
 import com.anki.loomi.database.Snapshot
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
@@ -16,6 +17,13 @@ import kotlinx.serialization.encodeToString
 
 private const val SECTION = "life-edits"
 
+/** 调用方持有配对锁。提交编号及状态必须与本次回执一致，不能套用后续提交。 */
+internal suspend fun ArchiveDao.hasLifeEdit(key: String, row: LifeEdit): Boolean =
+    readEdits(key).any { it.token == row.token && it.state == row.state }
+
+private suspend fun ArchiveDao.readEdits(key: String): List<LifeEdit> =
+    read(key, SECTION)?.let { codec.decodeFromString<List<LifeEdit>>(it) }.orEmpty()
+
 /** 只串行化发送与本人处理。提交先持久化，网络等待期间仍可保存其它事项或解除配对。 */
 class LifeEdits internal constructor(private val sync: Sync, private val api: Api,
     private val io: CoroutineDispatcher, private val clock: () -> Long = ::now) {
@@ -28,7 +36,7 @@ class LifeEdits internal constructor(private val sync: Sync, private val api: Ap
     private suspend fun update(key: String, session: String,
         change: (List<LifeEdit>) -> List<LifeEdit>): List<LifeEdit> = withContext(io) {
         sync.editGuard(key, session) { dao ->
-            val old = dao.read(key, SECTION)?.let { codec.decodeFromString<List<LifeEdit>>(it) }.orEmpty()
+            val old = dao.readEdits(key)
             val next = change(old)
             if (next != old) {
                 val data = codec.encodeToString(next)
@@ -179,11 +187,11 @@ class LifeEdits internal constructor(private val sync: Sync, private val api: Ap
             if (!latest.applied()) return EditState.Failed
         }
         // 补传只更新已同步的日程。回执等待期间另一端可能删除或再次修改，绝不能重建或覆盖新版本。
-        val stored = sync.editCalendar(member.key, session) { old ->
-            val prior = old.find { it.item.id == edit.id } ?: return@editCalendar old
+        val stored = sync.editCalendarIfPending(member.key, session, row) { old ->
+            val prior = old.find { it.item.id == edit.id } ?: return@editCalendarIfPending old
             if (prior.item.revision == 0L || prior.item.revision > latest.revision) old
             else old.filterNot { it.item.id == edit.id } + PersonalPlan(latest, row.minutes, prior.delivered, row.atStart)
-        }
+        } ?: return null
         val item = stored.find { it.item.id == edit.id }?.item ?: return EditState.Removed
         if (item == latest && (row.minutes > 0 || row.atStart)) safely { sync.armCalendar(session) }
         return null
@@ -212,11 +220,11 @@ class LifeEdits internal constructor(private val sync: Sync, private val api: Ap
             latest = book.target() ?: return EditState.Failed
             if (!latest.applied()) return EditState.Failed
         }
-        sync.editTodos(member.key, session) { old ->
+        sync.editTodosIfPending(member.key, session, row) { old ->
             val alarms = if (latest?.task?.date.isNullOrBlank() || row.minutes == 0) old.alarms - edit.id
                 else old.alarms + (edit.id to TodoAlarm(row.minutes, old.alarms[edit.id]?.sent.orEmpty()))
             old.copy(alarms = alarms)
-        }
+        } ?: return null
         if (latest == null) return EditState.Removed
         if (row.minutes > 0) safely { sync.armTodos(member.key, session, book.items) }
         return null

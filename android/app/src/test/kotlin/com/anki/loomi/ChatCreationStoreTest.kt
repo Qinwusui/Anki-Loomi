@@ -46,6 +46,51 @@ import org.robolectric.annotation.SQLiteMode
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class ChatCreationStoreTest {
+    /** 放弃后收到同版本回执，不能把本人已放弃的日程提醒写进本机。 */
+    @Test fun discardBeforeMatchedCalendarReceiptDoesNotChangeReminder(): Unit = database {
+        val previous = PersonalPlan(updated, 45)
+        sync.editCalendar(member.key, "sid") { listOf(previous) }
+        lateinit var reply: Continuation<CalendarBook>
+        `when`(api.calendar("sid")).thenAnswer { call ->
+            @Suppress("UNCHECKED_CAST")
+            reply = call.rawArguments.last() as Continuation<CalendarBook>
+            COROUTINE_SUSPENDED
+        }
+        sync.edits.submit(member.key, "sid", edit)
+        val flush = async { sync.edits.flush(member.key, "sid") }
+        runCurrent()
+        sync.edits.resolve(member.key, "sid", edit, EditChoice.Discard)
+        reply.resume(response)
+        flush.await()
+        assertEquals(listOf(previous), sync.editCalendar(member.key, "sid") { it })
+        assertTrue(sync.edits.rows(member.key, "sid").isEmpty())
+        verify(api, never()).changeCalendar(request, "sid")
+    }
+
+    /** 已经同步的共享待办也必须保留放弃前的本机提醒配置。 */
+    @Test fun discardBeforeMatchedTaskReceiptDoesNotChangeReminder(): Unit = database {
+        val before = TodoItem("t", "me", 1, Todo("待办", date = "2099-12-20", time = "23:00", zone = "UTC"))
+        val next = before.copy(revision = 2, task = before.task.copy(title = "修改"))
+        val body = taskEdit(before, next.task, before.task.title.changesTo(next.task.title), null)
+        val change = LifeEdit(body, 15)
+        val previous = mapOf("t" to TodoAlarm(45, "previous"))
+        sync.editTodos(member.key, "sid") { it.copy(alarms = previous) }
+        lateinit var reply: Continuation<TodoBook>
+        `when`(api.todos("sid")).thenAnswer { call ->
+            @Suppress("UNCHECKED_CAST")
+            reply = call.rawArguments.last() as Continuation<TodoBook>
+            COROUTINE_SUSPENDED
+        }
+        sync.edits.submit(member.key, "sid", change)
+        val flush = async { sync.edits.flush(member.key, "sid") }
+        runCurrent()
+        sync.edits.resolve(member.key, "sid", change, EditChoice.Discard)
+        reply.resume(TodoBook("pair", listOf(next)))
+        flush.await()
+        assertEquals(previous, sync.editTodos(member.key, "sid") { it }.alarms)
+        assertTrue(sync.edits.rows(member.key, "sid").isEmpty())
+        verify(api, never()).changeTodo(TodoChange("pair", "t", 1, TodoAction.Save, next.task), "sid")
+    }
     /** A 的回执挂起，B 仍可放弃且不能从批次旧快照继续投递。 */
     @Test fun discardBeforeDispatchWhileEarlierReceiptBlocked(): Unit = database {
         val other = event.copy(id = "second")

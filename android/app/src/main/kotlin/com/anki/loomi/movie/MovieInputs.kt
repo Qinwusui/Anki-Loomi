@@ -91,10 +91,10 @@ internal class MovieInputs(
         if (draft.shared.isNotEmpty()) {
             // 文件可下载与原出处有效须同时成立，二者均不复用上次的结果。
             for (id in draft.shared.map { it.media }.distinct()) {
-                if (!api.sign(id).url.startsWith("/api/v1/media/download/$id?")) throw MovieAccessDenied()
+                if (!api.sign(id, session).url.startsWith("/api/v1/media/download/$id?")) throw MovieAccessDenied()
             }
-            draft.checkShared(pair, { api.scheduledHistory(session, it) }, api::albumPhotos)
-            val live = api.couple()
+            draft.checkShared(pair, { api.scheduledHistory(session, it) }) { api.albumPhotos(it, session) }
+            val live = api.activeCouple(session)
             if (live.status != "active" || live.id != pair) throw MovieAccessDenied()
         }
         checkOwner()
@@ -125,7 +125,7 @@ internal class MovieInputs(
     suspend fun photos(album: String): MoviePage {
         checkOwner()
         require(album.matches(Regex("[A-Za-z0-9_-]{1,128}")))
-        val rows = api.albumPhotos(album).filter { it.albumId == album }.mapNotNull { photo ->
+        val rows = api.albumPhotos(album, session).filter { it.albumId == album }.mapNotNull { photo ->
             photo.movieSource(pair)?.let { date(photo.createdAt) to it }
         }
         checkOwner()
@@ -140,7 +140,7 @@ internal class MovieInputs(
         is MovieSource.Shared -> {
             val one = MovieDraft().add(listOf(source))
             checkOwner()
-            one.checkShared(pair, { api.scheduledHistory(session, it) }, api::albumPhotos)
+            one.checkShared(pair, { api.scheduledHistory(session, it) }) { api.albumPhotos(it, session) }
             val path = File.createTempFile("movie", ".part", context.cacheDir)
             try {
                 RandomAccessFile(path, "rw").use { file ->

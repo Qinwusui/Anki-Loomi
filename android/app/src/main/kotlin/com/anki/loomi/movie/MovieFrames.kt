@@ -9,6 +9,7 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.core.graphics.createBitmap
+import androidx.core.graphics.withTranslation
 import java.io.Closeable
 import java.nio.ByteBuffer
 import kotlin.math.roundToInt
@@ -49,10 +50,7 @@ internal class MovieFrames : Closeable {
         layout?.let {
             val top = MOVIE_HEIGHT - 84f - it.height
             canvas.drawRect(0f, top - 12f, MOVIE_WIDTH.toFloat(), MOVIE_HEIGHT - 72f, strip)
-            canvas.save()
-            canvas.translate(24f, top)
-            it.draw(canvas)
-            canvas.restore()
+            canvas.withTranslation(24f, top) { it.draw(this) }
         }
         return bitmap
     }

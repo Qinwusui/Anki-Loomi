@@ -2,6 +2,7 @@ package com.anki.loomi.movie
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
 import androidx.compose.foundation.Image
@@ -22,6 +23,7 @@ import com.anki.loomi.designsystem.*
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.Sync
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import org.koin.compose.koinInject
 
 /** 用户操作只携带所需参数，按当前草稿更新，避免旧的组合快照覆盖最新字幕。 */
@@ -53,14 +55,16 @@ internal fun MovieRoute(session: String, close: () -> Unit): Unit {
     val context = LocalContext.current
     val app = context.applicationContext
     val scope = rememberCoroutineScope()
+    val process = koinInject<CoroutineScope>()
     val editor = remember(session, member.key) {
-        MovieEditor(scope, io, MovieInputs(app, api, sync, member, session), MovieFiles(app, member))
+        MovieEditor(scope, io, MovieInputs(app, api, sync, member, session), MovieFiles(app, member), process)
     }
     val clips = rememberLauncherForActivityResult(OpenMultipleDocuments()) { editor.picked(MoviePicker.Clips, it) }
     val music = rememberLauncherForActivityResult(OpenDocument()) { editor.picked(MoviePicker.Music, listOfNotNull(it)) }
     val save = rememberLauncherForActivityResult(CreateDocument("video/mp4")) {
         editor.picked(MoviePicker.Save, listOfNotNull(it))
     }
+    val share = rememberLauncherForActivityResult(StartActivityForResult()) { editor.shareReturned() }
     DisposableEffect(editor) { onDispose { editor.dispose() } }
     LifecycleResumeEffect(editor) {
         editor.replay(false)
@@ -91,7 +95,7 @@ internal fun MovieRoute(session: String, close: () -> Unit): Unit {
             MovieAction.Play -> editor.replay(true)
             MovieAction.Back -> editor.back()
             MovieAction.Cancel -> editor.stop()
-            MovieAction.Share -> editor.share { context.startActivity(it) }
+            MovieAction.Share -> editor.share { share.launch(it) }
             is MovieAction.Pick -> editor.pick(action.picker) {
                 when (action.picker) {
                     MoviePicker.Clips -> clips.launch(arrayOf("image/*", "video/*"))

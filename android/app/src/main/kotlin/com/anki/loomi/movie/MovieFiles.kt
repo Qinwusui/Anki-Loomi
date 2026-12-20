@@ -3,6 +3,8 @@ package com.anki.loomi.movie
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.IntentSender
+import android.os.StatFs
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.core.content.FileProvider
@@ -14,6 +16,8 @@ import java.io.IOException
 import java.io.OutputStream
 import java.util.UUID
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -21,11 +25,19 @@ import kotlinx.coroutines.ensureActive
 private val generation = "annual-" + UUID.randomUUID().toString()
 
 /** 启动时清除进程被杀遗留的未交接成片。 */
-internal fun Context.clearOldMovies(): Unit {
+internal fun Context.clearOldMovies(scope: CoroutineScope): Unit {
     val root = File(cacheDir, "session-media")
     root.walkTopDown().maxDepth(3).filter {
         it.name.startsWith("annual-") && !it.name.startsWith(generation) && it.extension == "mp4"
     }.forEach { it.delete() }
+    val now = System.currentTimeMillis()
+    val sharePartition = chatExportDirectory(File(root, "x/x/annual.bin")).name
+    File(cacheDir, "chat-exports").walkTopDown().maxDepth(4).filter {
+        it.parentFile?.name == sharePartition && !it.name.startsWith(generation)
+    }.forEach {
+        if (it.extension == "mp4") it.resumeMovieExpiry(scope, now)
+        if (it.extension == "selected" && !File(it.parentFile, it.nameWithoutExtension).exists()) it.delete()
+    }
 }
 
 /** 预览在分享供应商目录之外，只有本人点分享才创建临时只读副本。 */
@@ -39,7 +51,7 @@ internal class MovieFiles(private val app: Context, owner: Membership) {
     /** 给编码器、单个共享原件和封装预留空间，运行中实际写入错误仍会中止。 */
     fun prepare(seconds: Int): Unit {
         require(folder.isDirectory || folder.mkdirs())
-        if (folder.usableSpace < seconds * 450_000L + 8_000_000L) throw IOException()
+        if (StatFs(folder.path).availableBytes < seconds * 450_000L + 8_000_000L) throw IOException()
     }
 
     /** 写入系统刚创建的文件。原件失效或用户取消时尽量撤掉未完成的文档。 */
@@ -71,7 +83,7 @@ internal class MovieFiles(private val app: Context, owner: Membership) {
     }
 
     /** 独立路径防止旧 URI 获得下一份成片。 */
-    fun shareTarget(): File = File(exports, UUID.randomUUID().toString() + ".mp4")
+    fun shareTarget(): File = File(exports, generation + "-" + UUID.randomUUID() + ".mp4")
 
     /** 复制阶段不授予外部权限，只有再次复核成功后才打开选择器。 */
     suspend fun copyForShare(source: File, target: File): Unit {
@@ -80,8 +92,12 @@ internal class MovieFiles(private val app: Context, owner: Membership) {
         target.outputStream().use { copyMovie(source, it, job) }
     }
 
+    /** 交接监听器的有效期与一次分享绑定。 */
+    fun handoff(target: File, process: CoroutineScope, io: CoroutineDispatcher): MovieShare =
+        MovieShare(app, target, process, io)
+
     /** 仅分享单份视频，不附带源文件、字幕原稿、账号、地点或会话标识。 */
-    fun chooser(target: File): Intent {
+    fun chooser(target: File, onChosen: IntentSender): Intent {
         val uri = FileProvider.getUriForFile(app, app.packageName + ".fileprovider", target)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "video/mp4"
@@ -89,7 +105,7 @@ internal class MovieFiles(private val app: Context, owner: Membership) {
             clipData = ClipData.newRawUri("video", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        return Intent.createChooser(intent, "选择年度视频的接收方")
+        return Intent.createChooser(intent, "选择年度视频的接收方", onChosen)
     }
 }
 

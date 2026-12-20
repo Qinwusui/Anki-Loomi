@@ -32,14 +32,15 @@ internal enum class MoviePicker { Clips, Music, Save }
 /** 主线程串行提交编辑和系统回执，原件、合成和权限校验留在 IO 调度器。 */
 internal class MovieEditor(
     private val scope: CoroutineScope, private val io: CoroutineDispatcher,
-    private val inputs: MovieInputs, private val files: MovieFiles,
+    private val inputs: MovieInputs, private val files: MovieFiles, private val process: CoroutineScope,
+    private val renderMovie: suspend (MovieDraft, File, (Int) -> Unit) -> Unit = inputs::render,
 ) {
     var state by mutableStateOf(MovieState())
         private set
     val progress = MutableStateFlow(0)
     private var task: Job? = null
     private var picker: MoviePicker? = null
-    private var shared: File? = null
+    private var shared: MovieShare? = null
     private var disposed = false
 
     /** 使用当前状态计算变更，避免在同一帧用旧草稿合成。 */
@@ -148,7 +149,7 @@ internal class MovieEditor(
 
     private fun clearFiles() {
         state.preview?.delete()
-        shared?.delete()
+        shared?.close()
         shared = null
     }
 
@@ -198,7 +199,7 @@ internal class MovieEditor(
             withContext(io) {
                 inputs.verify(draft)
                 files.prepare(draft.seconds)
-                inputs.render(draft, target) { progress.value = it }
+                renderMovie(draft, target) { progress.value = it }
             }
         }, { withContext(io) { inputs.verify(draft) } }) { file ->
             state = state.copy(preview = file, playing = true)
@@ -220,16 +221,24 @@ internal class MovieEditor(
         val file = state.preview ?: return
         val draft = state.draft
         work {
-            shared?.delete()
+            shared?.close()
             produceMovie(files.shareTarget(), { target ->
                 withContext(io) {
                     inputs.verify(draft)
                     files.copyForShare(file, target)
                 }
             }, { withContext(io) { inputs.verify(draft) } }) { copy ->
-                open(files.chooser(copy))
-                shared = copy
+                val handoff = files.handoff(copy, process, io)
+                shared = handoff
+                var launched = false
+                try {
+                    open(files.chooser(copy, handoff.bind()))
+                    launched = true
+                } finally { if (!launched) handoff.close() }
             }
         }
     }
+
+    /** 选择器返回只表示可以检查交接结果，不能推断用户是否选了应用。 */
+    fun shareReturned(): Unit { shared?.returned() }
 }

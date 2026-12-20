@@ -594,6 +594,14 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     }
 
     /** 来源预览锁定当前会话，令牌刷新不得切换到其他账号。 */
+    suspend fun activeCouple(session: String): Couple = call("couple", expectedSessionId = session)
+    /** 临时导出只查询发起登录下可读的原相册。 */
+    suspend fun albumPhotos(albumId: String, session: String): List<PlazaAlbumPhoto> =
+        call("plaza/albums/$albumId/photos", expectedSessionId = session)
+    /** 临时导出和附件下载逐次校验签名请求的原始会话。 */
+    suspend fun sign(id: String, session: String): Signed = call("media/sign/$id", expectedSessionId = session)
+
+    /** 来源预览锁定当前会话，令牌刷新不得切换到其他账号。 */
     suspend fun travelAlbums(session: String): List<PlazaAlbum> = call("plaza/albums", expectedSessionId = session)
     suspend fun travelAccounts(session: String): List<Account> = call("finance/accounts", expectedSessionId = session)
     suspend fun travelBills(session: String): List<Transaction> = call("finance/transactions", expectedSessionId = session)
@@ -806,7 +814,7 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         id: String, sessionId: String, open: () -> OutputStream, progress: (Int) -> Unit = {},
     ): Unit = withContext(io) {
         require(id.matches(Regex("[A-Za-z0-9_-]{1,128}")))
-        val path = call<Signed>("media/sign/$id", expectedSessionId = sessionId).url
+        val path = sign(id, sessionId).url
         require(path.startsWith("/api/v1/media/download/$id?"))
         val session = rotation.token()
         if (session.sessionId != sessionId) throw RequestFailure(401, "登录状态已变更")

@@ -1,6 +1,13 @@
 package com.anki.loomi.movie
 
 import android.app.Application
+import android.content.Intent
+import android.content.IntentSender
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Looper
+import androidx.core.content.IntentCompat
+import androidx.core.content.FileProvider
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -22,6 +29,8 @@ import java.io.OutputStream
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.*
@@ -32,6 +41,8 @@ import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowStatFs
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -39,6 +50,7 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class, qualifiers = "w390dp-h844dp")
+@OptIn(ExperimentalCoroutinesApi::class)
 class MovieIntegrationTest {
     @get:Rule val ui = createComposeRule()
     private val owner = Membership("me", Couple("ab", status = "active", partnerId = "other"))
@@ -153,13 +165,175 @@ class MovieIntegrationTest {
         }
     }
 
+    /** 首个附件返回前切换账号。下一次签名、相册和配对查询均不能发送旧标识。 */
+    @Test fun sessionChangeDuringSigningStopsTheNextRequest(): Unit = runTest {
+        val initial = Session(User("me"), "first", "one", "refresh", Long.MAX_VALUE)
+        val vault = object : Vault {
+            override val session = MutableStateFlow<Session?>(initial)
+            override suspend fun save(session: Session?): Unit { this.session.value = session }
+            override suspend fun deviceId(): String = "test"
+            override suspend fun passphrase(): ByteArray = ByteArray(32)
+        }
+        val sync = mock(Sync::class.java)
+        `when`(sync.member).thenReturn(MutableStateFlow(owner))
+        val calls = mutableListOf<String>()
+        val photo = PlazaAlbumPhoto("p", "album", "ab", "original")
+        val first = photo.movieSource("ab")!!
+        HttpClient(MockEngine { request ->
+            calls.add(request.url.encodedPath)
+            vault.save(Session(User("other"), "new", "two", "refresh", Long.MAX_VALUE))
+            val id = request.url.encodedPath.substringAfterLast('/')
+            when (id) {
+                "photos" -> respondOk(codec.encodeToString(listOf(photo)))
+                "couple" -> respondOk(codec.encodeToString(owner.pair))
+                else -> respondOk(codec.encodeToString(Signed("/api/v1/media/download/$id?valid=1")))
+            }
+        }).use { client ->
+            val api = Api(vault, StandardTestDispatcher(testScheduler), client, base = "https://test.invalid")
+            val inputs = MovieInputs(app, api, sync, owner, "first")
+            for (sources in listOf(listOf(first, first.copy(media = "second", row = "p2")), listOf(first))) {
+                vault.save(initial)
+                calls.clear()
+                try {
+                    inputs.verify(MovieDraft().add(sources))
+                    fail()
+                } catch (e: RequestFailure) { assertEquals(401, e.status) }
+                catch (_: MovieAccessDenied) { /* 结束时的检查不能替代逐请求绑定。 */ }
+                assertEquals(listOf("/api/v1/media/sign/original"), calls)
+            }
+        }
+    }
+
+    /** 原进程没有选接收方就退出时，下一次启动删除遗留交接件。 */
+    @Test fun restartRemovesUnselectedShare(): Unit = runTest {
+        val share = MovieFiles(app, owner).shareTarget()
+        share.parentFile!!.mkdirs()
+        val stale = File(share.parentFile, "annual-previous.mp4").apply { writeText("pending") }
+        app.clearOldMovies(this)
+        assertFalse(stale.exists())
+    }
+
+    /** 进程恢复不延长接收方的有效期。 */
+    @Test fun restartPreservesOnlyTheRemainingSelectedLifetime(): Unit = runTest {
+        val folder = MovieFiles(app, owner).shareTarget().parentFile!!
+        folder.mkdirs()
+        val issued = File(folder, "annual-previous.mp4").apply { writeText("issued") }
+        val marker = File(folder, "annual-previous.mp4.selected")
+        check(marker.createNewFile() && marker.setLastModified(System.currentTimeMillis() - 180_000))
+        app.clearOldMovies(this)
+        runCurrent()
+        advanceTimeBy(60_000)
+        assertTrue(issued.exists())
+        advanceTimeBy(61_000)
+        assertFalse(issued.exists() || marker.exists())
+    }
+
+    /** Robolectric 每个测试用不同的缓存根目录，重新挂载真实供应商以刷新静态路径表。 */
+    private fun attachProvider() {
+        val provider = app.packageManager.resolveContentProvider(app.packageName + ".fileprovider",
+            PackageManager.GET_META_DATA)
+        FileProvider().attachInfo(app, requireNotNull(provider))
+    }
+
+    /** 系统返回值不区分未选和接收方返回取消。选择回调到达后关窗仍保留短暂读取期。 */
+    @Test fun onlySelectedShareSurvivesReturnAndWindowClose(): Unit = runTest {
+        attachProvider()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val files = MovieFiles(app, owner)
+        ShadowStatFs.registerStats(files.target().parentFile!!, 100_000, 90_000, 80_000)
+        val editor = MovieEditor(this, dispatcher, mock(MovieInputs::class.java), files, this) { _, file, _ ->
+            file.writeText("preview")
+        }
+        editor.edit { it.add(listOf(MovieSource.Phone("content://test", false))) }
+        editor.render()
+        runCurrent()
+        assertTrue(editor.state.playing)
+        editor.back()
+        val exports = files.shareTarget().parentFile!!
+        fun begin(): Pair<File, IntentSender> {
+            var chooser: Intent? = null
+            editor.share { chooser = it }
+            runCurrent()
+            val pending = exports.listFiles()!!.single { it.extension == "mp4" }
+            // Android 15 部分实现把回调键从 CHOSEN_COMPONENT 切到 CHOOSER_RESULT。
+            val launch = requireNotNull(chooser)
+            val key = requireNotNull(launch.extras).keySet().single { it.endsWith("_INTENT_SENDER") }
+            val sender = IntentCompat.getParcelableExtra(launch, key, IntentSender::class.java)
+            return pending to requireNotNull(sender)
+        }
+        val (cancelled, _) = begin()
+        editor.pause()
+        editor.shareReturned()
+        advanceTimeBy(2_000)
+        assertFalse(cancelled.exists())
+        val (sent, callback) = begin()
+        editor.shareReturned()
+        callback.sendIntent(app, 0, null, null, null)
+        shadowOf(Looper.getMainLooper()).idle()
+        runCurrent()
+        editor.dispose()
+        advanceTimeBy(2_000)
+        assertEquals("preview", sent.readText())
+        advanceTimeBy(300_000)
+        assertFalse(sent.exists())
+    }
+
+    /** 未选择接收方就关窗应立即删除副本。 */
+    @Test fun closingPendingShareRevokesTheCopy(): Unit = runTest {
+        attachProvider()
+        val files = MovieFiles(app, owner)
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        ShadowStatFs.registerStats(files.target().parentFile!!, 100_000, 90_000, 80_000)
+        val editor = MovieEditor(this, dispatcher, mock(MovieInputs::class.java), files, this) { _, file, _ ->
+            file.writeText("preview")
+        }
+        editor.render()
+        runCurrent()
+        editor.back()
+        editor.share {}
+        runCurrent()
+        val file = files.shareTarget().parentFile!!.listFiles()!!.single { it.extension == "mp4" }
+        editor.dispose()
+        assertFalse(file.exists())
+    }
+
+    /** 模拟平台原生调用在取消后才返回，禁止发布旧片或把迟到的系统音乐回执写进草稿。 */
+    @Test fun editorPauseAndLateResultsCannotRestoreCancelledWork(): Unit = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val files = MovieFiles(app, owner)
+        val finish = CompletableDeferred<Unit>()
+        var output: File? = null
+        ShadowStatFs.registerStats(files.target().parentFile!!, 100_000, 90_000, 80_000)
+        val editor = MovieEditor(this, dispatcher, mock(MovieInputs::class.java), files, this) { _, file, _ ->
+            output = file
+            file.writeText("partial")
+            withContext(NonCancellable) { finish.await() }
+        }
+        editor.pick(MoviePicker.Music) {}
+        editor.stop()
+        editor.picked(MoviePicker.Music, listOf(Uri.parse("content://old/music")))
+        assertNull(editor.state.draft.music)
+        editor.render()
+        runCurrent()
+        assertTrue(requireNotNull(output).exists())
+        editor.pause()
+        editor.edit { it.copy(seconds = 90) }
+        finish.complete(Unit)
+        runCurrent()
+        assertFalse(requireNotNull(output).exists())
+        assertEquals(90, editor.state.draft.seconds)
+        assertNull(editor.state.preview)
+        assertFalse(editor.state.busy)
+        editor.dispose()
+    }
+
     /** 取消时停止复制，进程启动只清理旧代预览。 */
-    @Test fun copyingStopsAndOldProcessesAreSwept(): Unit {
+    @Test fun copyingStopsAndOldProcessesAreSwept(): Unit = runTest {
         val fresh = MovieFiles(app, owner).target()
         fresh.parentFile!!.mkdirs()
         fresh.writeBytes(ByteArray(180_000))
         val expired = File(fresh.parentFile, "annual-older.mp4").apply { writeText("old") }
-        app.clearOldMovies()
+        app.clearOldMovies(this)
         assertFalse(expired.exists())
         val job = Job()
         var written = 0

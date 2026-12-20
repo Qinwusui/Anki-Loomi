@@ -281,6 +281,104 @@ class ClientRecoveryTest {
         }
     }
 
+    /** 首次列表返回前允许新建。模拟其他分区正常完成，只控制相册响应顺序。 */
+    private suspend fun prepareAlbumList(): Unit {
+        val archive = mock(ArchiveDao::class.java)
+        `when`(sync.archive()).thenReturn(archive)
+        `when`(archive.savePlaza(sync.member.value.key, null, emptyList(), emptyList())).thenReturn(true)
+        `when`(api.posts()).thenReturn(emptyList())
+        `when`(api.guestbook()).thenReturn(emptyList())
+    }
+
+    /** 首次摘要只包含首次创建的相册时，第二次创建也应保留，旧相册不能丢失。 */
+    @Test fun creatingAlbumsDuringInitialLoadMergesById(): Unit = runTest(main) {
+        prepareAlbumList()
+        val existing = PlazaAlbum("existing", coverMediaId = "cover", photoCount = 3)
+        val first = PlazaAlbum("first", name = "旅行")
+        val second = PlazaAlbum("second", name = "纪念")
+        `when`(api.createAlbum(PlazaAlbumInput(first.name))).thenReturn(first)
+        `when`(api.createAlbum(PlazaAlbumInput(second.name))).thenReturn(second)
+        lateinit var pending: Continuation<List<PlazaAlbum>>
+        `when`(api.albums()).thenAnswer { call ->
+            @Suppress("UNCHECKED_CAST")
+            pending = call.rawArguments.last() as Continuation<List<PlazaAlbum>>
+            COROUTINE_SUSPENDED
+        }
+        val vm = PlazaViewModel(api, sync, app, main)
+        try {
+            runCurrent()
+            vm.accept(Plaza.CreateAlbum(first.name, ""))
+            runCurrent()
+            vm.accept(Plaza.OpenAlbum(null))
+            vm.accept(Plaza.CreateAlbum(second.name, ""))
+            runCurrent()
+            assertEquals(second.id, vm.state.value.selectedAlbumId)
+            pending.resume(listOf(first, existing))
+            runCurrent()
+            assertEquals(listOf(second, first, existing), vm.state.value.albums)
+            assertEquals(second.id, vm.state.value.selectedAlbumId)
+            assertFalse(PlazaTab.Albums in vm.state.value.failures)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    /** 首次列表迟到时可补回其他相册，但不得恢复刚刚创建又删除的相册。 */
+    @Test fun creatingAlbumThenDeletingItKeepsOnlyExistingAlbums(): Unit = runTest(main) {
+        prepareAlbumList()
+        val existing = PlazaAlbum("existing")
+        val created = PlazaAlbum("new", name = "旅行")
+        `when`(api.createAlbum(PlazaAlbumInput(created.name))).thenReturn(created)
+        `when`(api.deleteAlbum(created.id)).thenReturn(Accepted(ok = true))
+        lateinit var pending: Continuation<List<PlazaAlbum>>
+        `when`(api.albums()).thenAnswer { call ->
+            @Suppress("UNCHECKED_CAST")
+            pending = call.rawArguments.last() as Continuation<List<PlazaAlbum>>
+            COROUTINE_SUSPENDED
+        }
+        val vm = PlazaViewModel(api, sync, app, main)
+        try {
+            runCurrent()
+            vm.accept(Plaza.CreateAlbum(created.name, ""))
+            runCurrent()
+            assertEquals(created.id, vm.state.value.selectedAlbumId)
+            vm.accept(Plaza.DeleteAlbum(created.id))
+            runCurrent()
+            pending.resume(listOf(created, existing))
+            runCurrent()
+            assertEquals(listOf(existing), vm.state.value.albums)
+            assertNull(vm.state.value.selectedAlbumId)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    /** 新建响应晚于包含该相册的列表时，同一编号只展示一次。 */
+    @Test fun creatingAlbumAlreadyInSummaryDoesNotDuplicateIt(): Unit = runTest(main) {
+        prepareAlbumList()
+        val created = PlazaAlbum("new", name = "旅行")
+        val existing = PlazaAlbum("existing")
+        lateinit var pending: Continuation<PlazaAlbum>
+        `when`(api.createAlbum(PlazaAlbumInput(created.name))).thenAnswer { call ->
+            @Suppress("UNCHECKED_CAST")
+            pending = call.rawArguments.last() as Continuation<PlazaAlbum>
+            COROUTINE_SUSPENDED
+        }
+        `when`(api.albums()).thenReturn(listOf(created, existing))
+        val vm = PlazaViewModel(api, sync, app, main)
+        try {
+            vm.accept(Plaza.CreateAlbum(created.name, ""))
+            runCurrent()
+            assertEquals(listOf(created, existing), vm.state.value.albums)
+            pending.resume(created)
+            runCurrent()
+            assertEquals(listOf(created, existing), vm.state.value.albums)
+            assertEquals(created.id, vm.state.value.selectedAlbumId)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
     /** 删除封面后快速退出并重进。浏览只更新照片，仍需接收稍后返回的相册摘要。 */
     @Test fun reopeningAlbumKeepsPendingCoverUpdate(): Unit = runTest(main) {
         val album = PlazaAlbum("album", coverMediaId = "one", photoCount = 2)

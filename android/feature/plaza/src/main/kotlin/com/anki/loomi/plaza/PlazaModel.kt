@@ -185,12 +185,28 @@ class PlazaViewModel(
     private val photoRequests = mutableMapOf<String, Any>()
     private var albumSummaryRequest: Any? = null
 
+    /** 只记录当前摘要查询期间已确认增删的相册编号，结束后释放。 */
+    private var pendingAlbumChanges: MutableSet<String>? = null
+
     /** 摘要覆盖全部相册。仅接收最近一次全量刷新或照片变更的结果。 */
     private suspend fun loadAlbumSummaries(request: Any) {
         if (albumSummaryRequest !== request) return
-        val summary = api.albums()
-        currentCoroutineContext().ensureActive()
-        if (albumSummaryRequest === request) reduce { copy(albums = summary) }
+        val changes = mutableSetOf<String>()
+        pendingAlbumChanges = changes
+        try {
+            val summary = api.albums()
+            currentCoroutineContext().ensureActive()
+            if (albumSummaryRequest !== request) return
+            reduce {
+                // 变动过的编号以本地为准，保留新建顺序，排除已删除项和重复项。
+                val merged = if (changes.isEmpty()) summary else {
+                    albums.filter { it.id in changes } + summary.filterNot { it.id in changes }
+                }
+                copy(albums = merged)
+            }
+        } finally {
+            if (pendingAlbumChanges === changes) pendingAlbumChanges = null
+        }
     }
 
     /** 重新浏览只取代同一相册的照片请求，保留上传或删除后仍在途的摘要。 */
@@ -514,12 +530,16 @@ class PlazaViewModel(
             is Intent.CreateAlbum -> perform {
                 if (intent.name.isBlank()) return@perform
                 val album = api.createAlbum(PlazaAlbumInput(intent.name.trim(), intent.description.trim()))
-                albumSummaryRequest = null
-                reduce { copy(albums = listOf(album) + albums, selectedAlbumId = album.id) }
+                pendingAlbumChanges?.add(album.id)
+                reduce {
+                    // 事件触发的全量刷新可能先于新建响应带回同一相册。
+                    val updated = if (albums.any { it.id == album.id }) albums else listOf(album) + albums
+                    copy(albums = updated, selectedAlbumId = album.id)
+                }
             }
             is Intent.DeleteAlbum -> perform {
                 api.deleteAlbum(intent.id)
-                albumSummaryRequest = null
+                pendingAlbumChanges?.add(intent.id)
                 reduce {
                     copy(
                         albums = albums.filterNot { it.id == intent.id },

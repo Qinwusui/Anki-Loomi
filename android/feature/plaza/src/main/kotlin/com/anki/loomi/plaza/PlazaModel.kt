@@ -183,26 +183,35 @@ class PlazaViewModel(
 
     private var photosJob: Job? = null
     private val photoRequests = mutableMapOf<String, Any>()
+    private var albumSummaryRequest: Any? = null
 
-    /** 浏览、上传及删除共享每个相册的请求顺序。后一次查询即使失败，也不接收前一次的旧照片。 */
+    /** 摘要覆盖全部相册。仅接收最近一次全量刷新或照片变更的结果。 */
+    private suspend fun loadAlbumSummaries(request: Any) {
+        if (albumSummaryRequest !== request) return
+        val summary = api.albums()
+        currentCoroutineContext().ensureActive()
+        if (albumSummaryRequest === request) reduce { copy(albums = summary) }
+    }
+
+    /** 重新浏览只取代同一相册的照片请求，保留上传或删除后仍在途的摘要。 */
     private suspend fun loadPhotos(aid: String, updateAlbums: Boolean) {
         val request = Any()
         photoRequests[aid] = request
+        // 先使旧摘要失效，即使本次照片查询失败也不能恢复已删除的封面。
+        if (updateAlbums) albumSummaryRequest = request
         try {
             val photos = api.albumPhotos(aid)
-            val summary = if (updateAlbums) api.albums() else null
             currentCoroutineContext().ensureActive()
-            if (photoRequests[aid] !== request) return
-            reduce {
+            if (photoRequests[aid] === request) reduce {
                 copy(
                     albumPhotos = albumPhotos + (aid to photos),
-                    albums = summary ?: albums,
                     failedAlbum = failedAlbum?.takeUnless { it == aid },
                 )
             }
         } finally {
             photoRequests.remove(aid, request)
         }
+        if (updateAlbums) loadAlbumSummaries(request)
     }
 
     private fun refreshPhotos(aid: String?) {
@@ -227,8 +236,9 @@ class PlazaViewModel(
         loading = perform {
             launch {
                 section(PlazaTab.Albums) {
-                    val albums = api.albums()
-                    reduce { copy(albums = albums) }
+                    val request = Any()
+                    albumSummaryRequest = request
+                    loadAlbumSummaries(request)
                 }
             }
             launch {
@@ -504,10 +514,12 @@ class PlazaViewModel(
             is Intent.CreateAlbum -> perform {
                 if (intent.name.isBlank()) return@perform
                 val album = api.createAlbum(PlazaAlbumInput(intent.name.trim(), intent.description.trim()))
+                albumSummaryRequest = null
                 reduce { copy(albums = listOf(album) + albums, selectedAlbumId = album.id) }
             }
             is Intent.DeleteAlbum -> perform {
                 api.deleteAlbum(intent.id)
+                albumSummaryRequest = null
                 reduce {
                     copy(
                         albums = albums.filterNot { it.id == intent.id },
@@ -541,12 +553,24 @@ class PlazaViewModel(
                 }
             }
             is Intent.DeleteAlbumPhoto -> perform {
+                // 等待删除确认时，推送可能提前刷新照片列表。
+                val deleted = state.value.albumPhotos[intent.albumId]?.firstOrNull { it.id == intent.photoId }
                 api.deleteAlbumPhoto(intent.albumId, intent.photoId)
                 // 删除已生效。旧请求或后续刷新失败都不能继续授权查看。
                 if (state.value.selectedAlbumId == intent.albumId) photosJob?.cancel()
                 reduce {
                     val remaining = albumPhotos[intent.albumId].orEmpty().filterNot { it.id == intent.photoId }
-                    copy(albumPhotos = albumPhotos + (intent.albumId to remaining))
+                    // 服务端按时间倒序返回完整照片列表。等摘要时先用剩余首图替换已删除的封面。
+                    copy(
+                        albumPhotos = albumPhotos + (intent.albumId to remaining),
+                        albums = albums.map { album ->
+                            if (album.id != intent.albumId) return@map album
+                            val cover = if (album.coverMediaId == deleted?.mediaId) {
+                                remaining.firstOrNull()?.mediaId.orEmpty()
+                            } else album.coverMediaId
+                            album.copy(coverMediaId = cover, photoCount = remaining.size)
+                        },
+                    )
                 }
                 loadPhotos(intent.albumId, updateAlbums = true)
             }

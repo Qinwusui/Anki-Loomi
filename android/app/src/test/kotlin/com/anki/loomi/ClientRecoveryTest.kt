@@ -202,7 +202,8 @@ class ClientRecoveryTest {
         `when`(archive.savePlaza(sync.member.value.key, null, listOf(post), emptyList())).thenReturn(true)
         `when`(api.posts()).thenReturn(listOf(post)).thenThrow(IllegalStateException())
         `when`(api.reactions("post")).thenReturn(emptyList())
-        `when`(api.albums()).thenReturn(listOf(PlazaAlbum("album")))
+        `when`(api.albums()).thenReturn(listOf(PlazaAlbum("album", coverMediaId = "image", photoCount = 1)))
+            .thenThrow(IllegalStateException())
         `when`(api.albumPhotos("album")).thenReturn(listOf(photo)).thenThrow(IllegalStateException())
         `when`(api.guestbook()).thenReturn(emptyList())
         val vm = PlazaViewModel(api, sync, app, main)
@@ -217,6 +218,7 @@ class ClientRecoveryTest {
             vm.accept(Plaza.DeletePost("post"))
             runCurrent()
             assertTrue(vm.state.value.albumPhotos["album"].orEmpty().isEmpty())
+            assertEquals(PlazaAlbum("album"), vm.state.value.albums.single())
             assertTrue(vm.state.value.threads.isEmpty())
         } finally {
             vm.viewModelScope.cancel()
@@ -279,9 +281,52 @@ class ClientRecoveryTest {
         }
     }
 
+    /** 删除封面后快速退出并重进。浏览只更新照片，仍需接收稍后返回的相册摘要。 */
+    @Test fun reopeningAlbumKeepsPendingCoverUpdate(): Unit = runTest(main) {
+        val album = PlazaAlbum("album", coverMediaId = "one", photoCount = 2)
+        val first = PlazaAlbumPhoto("A", album.id, mediaId = "one")
+        val keep = PlazaAlbumPhoto("B", album.id, mediaId = "two")
+        val added = PlazaAlbumPhoto("C", album.id, mediaId = "three")
+        val latest = PlazaAlbumPhoto("D", album.id, mediaId = "four")
+        val archive = mock(ArchiveDao::class.java)
+        `when`(sync.archive()).thenReturn(archive)
+        `when`(archive.savePlaza(sync.member.value.key, null, emptyList(), emptyList())).thenReturn(true)
+        `when`(api.posts()).thenReturn(emptyList())
+        `when`(api.guestbook()).thenReturn(emptyList())
+        `when`(api.albumPhotos(album.id)).thenReturn(listOf(first, keep))
+            .thenReturn(listOf(keep)).thenReturn(listOf(latest, added, keep))
+        lateinit var pending: Continuation<List<PlazaAlbum>>
+        `when`(api.albums()).thenReturn(listOf(album)).thenAnswer { call ->
+            @Suppress("UNCHECKED_CAST")
+            pending = call.rawArguments.last() as Continuation<List<PlazaAlbum>>
+            COROUTINE_SUSPENDED
+        }
+        val vm = PlazaViewModel(api, sync, app, main)
+        try {
+            runCurrent()
+            vm.accept(Plaza.OpenAlbum(album.id))
+            runCurrent()
+            vm.accept(Plaza.DeleteAlbumPhoto(album.id, first.id))
+            runCurrent()
+            vm.accept(Plaza.OpenAlbum(null))
+            val waiting = vm.state.value.albums.single()
+            vm.accept(Plaza.OpenAlbum(album.id))
+            runCurrent()
+            val refreshed = album.copy(coverMediaId = "four", photoCount = 3)
+            pending.resume(listOf(refreshed))
+            runCurrent()
+            assertEquals(refreshed, vm.state.value.albums.single())
+            assertEquals(listOf(latest, added, keep), vm.state.value.albumPhotos[album.id])
+            assertNotEquals(first.mediaId, waiting.coverMediaId)
+            assertEquals(1, waiting.photoCount)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
     /** 删除 A 后的查询先看到 B，等相册详情回来时 B 也已删除且刷新失败。 */
     @Test fun deletedAlbumPhotoCannotReturnWithEarlierAlbumResponse(): Unit = runTest(main) {
-        val album = PlazaAlbum("album")
+        val album = PlazaAlbum("album", coverMediaId = "one", photoCount = 3)
         val first = PlazaAlbumPhoto("A", album.id, mediaId = "one")
         val second = PlazaAlbumPhoto("B", album.id, mediaId = "two")
         val keep = PlazaAlbumPhoto("C", album.id, mediaId = "three")
@@ -309,9 +354,10 @@ class ClientRecoveryTest {
             vm.accept(Plaza.DeleteAlbumPhoto(album.id, second.id))
             runCurrent()
             assertEquals(listOf(keep), vm.state.value.albumPhotos[album.id])
-            late.resume(listOf(album))
+            late.resume(listOf(album.copy(coverMediaId = "two", photoCount = 2)))
             runCurrent()
             assertEquals(listOf(keep), vm.state.value.albumPhotos[album.id])
+            assertEquals(album.copy(coverMediaId = "three", photoCount = 1), vm.state.value.albums.single())
         } finally {
             vm.viewModelScope.cancel()
         }

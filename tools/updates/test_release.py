@@ -5,6 +5,46 @@ from pathlib import Path
 import release
 
 class ReleaseTest(unittest.TestCase):
+    def test_full_build_archives_arm64_apk(self):
+        """整包通过架构检查后仍须生成两份签名信封及不可覆盖的基准。"""
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from zipfile import ZipFile
+
+        def sign(_info, out):
+            for name in ("config.sig", "withdrawal.sig", "cert.der"):
+                (out / name).write_bytes(b"fixture")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = root / "app/build"
+            outputs = app / "outputs/apk/debug"
+            outputs.mkdir(parents=True)
+            (outputs / "output-metadata.json").write_text(
+                '{"applicationId":"com.example","elements":[{"versionCode":5,'
+                '"versionName":"1.1.3","outputFile":"debug.apk"}]}'
+            )
+            with ZipFile(outputs / "debug.apk", "w") as apk:
+                apk.writestr("lib/arm64-v8a/libtest.so", b"fixture")
+            ids = app / "intermediates/stable_resource_ids_file/debug/processDebugResources/stableIds.txt"
+            ids.parent.mkdir(parents=True)
+            ids.write_text("fixture")
+            args = SimpleNamespace(channel="debug", command="full", mode="silent", notes="test")
+            with (
+                patch.multiple(release, ANDROID=root, ARCHIVE=root / "archive", sign=sign),
+                patch.object(release, "gradle"),
+                patch.object(release, "signed_by", return_value="cert"),
+                patch.object(release, "loader_digest", return_value="loader"),
+                patch.object(release.subprocess, "check_output", return_value="revision"),
+            ):
+                dest = release.build(args, root)
+                self.assertEqual(dest, root / "archive/debug/5")
+                self.assertEqual((dest / "app.apk").read_bytes(), (outputs / "debug.apk").read_bytes())
+                self.assertNotEqual((dest / "config.pb").read_bytes(), (dest / "withdrawal.pb").read_bytes())
+                (root / "retry").mkdir()
+                with self.assertRaisesRegex(ValueError, "禁止覆盖"):
+                    release.build(args, root / "retry")
+
     def test_full_proto_and_withdrawal(self):
         info = dict(version=2, versionName="1.1.0", channel="release", patchBaseId="base",
                     packageName="com.anki.loomi")

@@ -260,8 +260,8 @@ def build(args, work):
     data = json.loads((outputs / "output-metadata.json").read_text())
     entry, = data["elements"]
     apk = outputs / entry["outputFile"]
-    with zipfile.ZipFile(apk) as archive:
-        if {p.split("/")[1] for p in archive.namelist() if p.startswith("lib/")} != {"arm64-v8a"}:
+    with zipfile.ZipFile(apk) as apk_zip:
+        if {p.split("/")[1] for p in apk_zip.namelist() if p.startswith("lib/")} != {"arm64-v8a"}:
             raise ValueError("需要 ARM64 单架构包")
     info = dict(version=entry["versionCode"], versionName=entry["versionName"],
                 packageName=data["applicationId"], channel=args.channel, buildId=identifier,

@@ -9,7 +9,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.pager.HorizontalPager
@@ -31,8 +32,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -83,7 +84,13 @@ private val MONTH_FMT = DateTimeFormatter.ofPattern("yyyy-MM")
 private val MONTH_LABEL_FMT = DateTimeFormatter.ofPattern("yyyy年MM月")
 private val POST_TIME_FMT = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
-private data class GalleryViewer(val files: List<File>, val initialIndex: Int)
+private sealed interface GallerySource {
+    data class Album(val id: String) : GallerySource
+    data class Month(val label: String) : GallerySource
+    data class FeedPost(val id: String) : GallerySource
+}
+
+private data class GalleryViewer(val source: GallerySource, val ids: List<String>, val initialIndex: Int)
 
 /** 情侣 QQ 空间：自定义头部封面 + 说说（九宫格/心情/置顶/筛选）+ 双人相册 + 留言板。 */
 @Composable
@@ -96,6 +103,17 @@ fun PlazaScreen(
     send: (Intent) -> Unit,
 ): Unit {
     val member = LocalMember.current
+    // 只替换相册分支，保留说说和留言板。弹出的照片浏览器也随授权立即关闭。
+    if (s.tab == PlazaTab.Albums && !LocalLock.current.allowed(LockArea.Album)) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column {
+                needsUnlock(LockArea.Album)
+                Action("返回说说", "album.unlock.back") { send(Intent.SelectTab(PlazaTab.Feed)) }
+            }
+        }
+        return
+    }
+    if (s.tab == PlazaTab.Albums) PickerScope(LockArea.Album)
     val wide = LocalTablet.current
     val context = LocalContext.current
     val p = LocalFluentPalette.current
@@ -103,7 +121,7 @@ fun PlazaScreen(
 
     var selected by rememberSaveable { mutableStateOf("") }
     var editor by rememberSaveable { mutableStateOf<Editor?>(null) }
-    var gallery by remember { mutableStateOf<GalleryViewer?>(null) }
+    var gallery by remember(member.key, s.tab) { mutableStateOf<GalleryViewer?>(null) }
     var draftPreviewFile by remember { mutableStateOf<File?>(null) }
     var deleteTarget by rememberSaveable { mutableStateOf<String?>(null) }
     var bioDraft by rememberSaveable { mutableStateOf("") }
@@ -168,10 +186,11 @@ fun PlazaScreen(
             thread.post.id to thread.replies.filter { it.emoji.isNotBlank() }.groupBy { it.parentId.orEmpty() }
         }
     }
-    val wallByMonth = remember(s.threads, s.media) {
+    // 先按 ID 排版占位，避免用“已经下载”代替“出现在视口”。
+    val wallByMonth = remember(s.threads) {
         s.threads.flatMap { t ->
             val month = Instant.ofEpochSecond(t.post.createdAt).atZone(ZoneId.systemDefault()).format(MONTH_LABEL_FMT)
-            decodeMediaIds(t.post.mediaIdsJson).mapNotNull { mid -> s.media[mid]?.let { month to it } }
+            decodeMediaIds(t.post.mediaIdsJson).map { month to it }
         }.groupBy({ it.first }, { it.second })
     }
 
@@ -229,6 +248,11 @@ fun PlazaScreen(
     CompositionLocalProvider(LocalMediaLoader provides { id -> s.media[id] }) {
         FluentPage("plaza", top = {
             FluentTopBar("甜蜜广场", "专属二人 QQ 空间") {
+                // 时间线无需开通模型。沿用助手宿主的登录、配对和投屏隔离。
+                val launcher = LocalLifeAI.current
+                if (member.writable && launcher != null) {
+                    IconPill(Icons.Rounded.History, "那年今日", "plaza.onDay") { launcher.open("on_day") }
+                }
                 IconPill(Icons.Rounded.Refresh, "刷新", "post.refresh") { send(Intent.Reload) }
                 if (member.writable) PublishMenu(LocalLifeAI.current.takeIf { member.pair.memoirAvailable }) {
                     send(Intent.CancelEdit)
@@ -239,6 +263,10 @@ fun PlazaScreen(
             item(key = "qzone.header") {
                 SpaceHeaderCard(
                     coverFile = s.media[member.pair.spaceCoverMediaId],
+                    onVisible = {
+                        val id = member.pair.spaceCoverMediaId
+                        if (id.isNotBlank()) send(Intent.VisibleMedia(listOf(id)))
+                    },
                     myName = myName,
                     partnerName = member.partnerName,
                     loveStartDate = member.pair.loveStartDate,
@@ -308,7 +336,6 @@ fun PlazaScreen(
                             val authorAvatar = if (mine) LocalMyAvatarFile.current else LocalPartnerAvatarFile.current
                             val pick = if (wide) Modifier.clickable { selected = post.id } else Modifier
                             val mediaIds = remember(post.mediaIdsJson) { decodeMediaIds(post.mediaIdsJson) }
-                            val postFiles = mediaIds.mapNotNull { s.media[it] }
                             val rootEmojis = reactions[post.id]?.get("").orEmpty()
                             var menuOpen by remember { mutableStateOf(false) }
                             val highlightAlpha by animateFloatAsState(
@@ -318,7 +345,10 @@ fun PlazaScreen(
                             )
 
                             GlassCard(
-                                "", "post." + post.id, pick,
+                                "", "post." + post.id, pick.onVisibilityChanged(minFractionVisible = .01f) { visible ->
+                                    if (visible && (mediaIds.isNotEmpty() || "loomi://media/" in post.contentMd))
+                                        send(Intent.VisibleMedia(mediaIds, post.contentMd))
+                                },
                                 overlay = if (highlightAlpha > .001f) {
                                     Brush.linearGradient(
                                         listOf(p.primary.copy(alpha = highlightAlpha), p.loveAccent.copy(alpha = highlightAlpha))
@@ -382,9 +412,7 @@ fun PlazaScreen(
                                 if (post.contentMd.isNotBlank()) LoomiMarkdown(post.contentMd, "body." + post.id)
                                 if (mediaIds.isNotEmpty()) {
                                     QzonePhotoGrid(mediaIds, s.media) { idx ->
-                                        if (postFiles.isNotEmpty()) {
-                                            gallery = GalleryViewer(postFiles, idx.coerceIn(0, postFiles.lastIndex))
-                                        }
+                                        gallery = GalleryViewer(GallerySource.FeedPost(post.id), mediaIds, idx)
                                     }
                                 }
                                 // QQ空间式点赞头像条
@@ -454,7 +482,6 @@ fun PlazaScreen(
                             }
                         } else {
                             item(key = "album.photos.grid") {
-                                val files = photos.mapNotNull { s.media[it.mediaId] }
                                 GlassCard("", "album.photos.card") {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         photos.chunked(3).forEachIndexed { rowIdx, row ->
@@ -462,13 +489,13 @@ fun PlazaScreen(
                                                 row.forEachIndexed { colIdx, ap ->
                                                     val idx = rowIdx * 3 + colIdx
                                                     Box(Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(10.dp))
-                                                        .background(p.cardSurface.copy(.5f))) {
+                                                        .background(p.cardSurface.copy(.5f)).loadVisible(ap.mediaId, send)) {
                                                         val file = s.media[ap.mediaId]
                                                         if (file != null) {
                                                             LoomiImage(file, "相册照片",
                                                                 Modifier.fillMaxSize().clickable {
-                                                                    val gIdx = files.indexOf(file).coerceAtLeast(0)
-                                                                    if (files.isNotEmpty()) gallery = GalleryViewer(files, gIdx)
+                                                                    gallery = GalleryViewer(GallerySource.Album(activeAlbum.id),
+                                                                        photos.map { it.mediaId }, idx)
                                                                 }, ContentScale.Crop)
                                                         }
                                                         if (member.writable) {
@@ -516,6 +543,7 @@ fun PlazaScreen(
                                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                                     ) {
                                                         Box(Modifier.fillMaxWidth().height(92.dp).clip(RoundedCornerShape(8.dp))
+                                                            .loadVisible(album.coverMediaId, send)
                                                             .background(Brush.linearGradient(listOf(p.primary.copy(.22f), p.secondary.copy(.22f)))),
                                                             contentAlignment = Alignment.Center) {
                                                             val cover = s.media[album.coverMediaId]
@@ -538,15 +566,19 @@ fun PlazaScreen(
                                 if (wallByMonth.isEmpty()) {
                                     Muted("发带图说说后，这里会自动按月份汇总照片墙")
                                 } else {
-                                    wallByMonth.forEach { (month, files) ->
+                                    wallByMonth.forEach { (month, ids) ->
                                         Text(month, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = p.primary)
-                                        files.chunked(3).forEach { row ->
+                                        ids.chunked(3).forEachIndexed { rowIndex, row ->
                                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                row.forEach { file ->
-                                                    LoomiImage(file, "时光照片",
-                                                        Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(10.dp))
-                                                            .clickable { gallery = GalleryViewer(files, files.indexOf(file).coerceAtLeast(0)) },
-                                                        ContentScale.Crop)
+                                                row.forEachIndexed { column, id ->
+                                                    Box(Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(10.dp))
+                                                        .background(p.cardSurface).loadVisible(id, send)) {
+                                                        s.media[id]?.let { file ->
+                                                            LoomiImage(file, "时光照片", Modifier.fillMaxSize().clickable {
+                                                                gallery = GalleryViewer(GallerySource.Month(month), ids, rowIndex * 3 + column)
+                                                            }, ContentScale.Crop)
+                                                        }
+                                                    }
                                                 }
                                                 repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                                             }
@@ -625,7 +657,20 @@ fun PlazaScreen(
     }
 
     gallery?.let { viewer ->
-        SwipeGalleryDialog(viewer.files, viewer.initialIndex) { gallery = null }
+        // 授权来自当前相册或说说。来源变化时立即收起，不能继续显示旧文件。
+        val authorized = when (val source = viewer.source) {
+            is GallerySource.Album -> s.albumPhotos[source.id]
+                ?.takeIf { s.selectedAlbumId == source.id && s.albums.any { it.id == source.id } }
+                ?.map { it.mediaId }
+            is GallerySource.Month -> wallByMonth[source.label]
+            is GallerySource.FeedPost -> s.threads.firstOrNull { it.post.id == source.id }
+                ?.let { decodeMediaIds(it.post.mediaIdsJson) }
+        }
+        if (authorized == viewer.ids) {
+            SwipeGalleryDialog(viewer, s.media, send) { gallery = null }
+        } else {
+            LaunchedEffect(viewer) { gallery = null }
+        }
     }
     draftPreviewFile?.let { file ->
         FullscreenImageDialog(file) { draftPreviewFile = null }
@@ -844,6 +889,7 @@ fun PlazaScreen(
 @Composable
 private fun SpaceHeaderCard(
     coverFile: File?,
+    onVisible: () -> Unit,
     myName: String,
     partnerName: String,
     loveStartDate: String,
@@ -857,7 +903,9 @@ private fun SpaceHeaderCard(
     val days = remember(loveStartDate) {
         runCatching { ChronoUnit.DAYS.between(LocalDate.parse(loveStartDate), LocalDate.now()).coerceAtLeast(0) }.getOrNull()
     }
-    GlassSurface(Modifier.fillMaxWidth().testTag("qzone.cover")) {
+    GlassSurface(Modifier.fillMaxWidth().testTag("qzone.cover").onVisibilityChanged(minFractionVisible = .01f) {
+        if (it) onVisible()
+    }) {
         Column {
             Box(Modifier.fillMaxWidth().height(136.dp).background(
                 Brush.linearGradient(listOf(p.primary.copy(.42f), p.secondary.copy(.38f), p.loveAccent.copy(.32f))),
@@ -926,6 +974,10 @@ private fun MonthPill(label: String, active: Boolean, onClick: () -> Unit) {
     )
 }
 
+/** 相册和照片墙各格单独判定，避免一整面长墙都被视为可见。 */
+private fun Modifier.loadVisible(id: String, send: (Intent) -> Unit): Modifier =
+    onVisibilityChanged(minFractionVisible = .01f) { if (it) send(Intent.VisibleMedia(listOf(id))) }
+
 /** QQ空间自适应照片排布：1张大图、2/4张两列、3/5-9张九宫格。 */
 @Composable
 private fun QzonePhotoGrid(mediaIds: List<String>, media: Map<String, File>, onTap: (Int) -> Unit) {
@@ -964,22 +1016,35 @@ private fun QzonePhotoGrid(mediaIds: List<String>, media: Map<String, File>, onT
 }
 
 @Composable
-private fun SwipeGalleryDialog(files: List<File>, initialIndex: Int, onDismiss: () -> Unit) {
-    val pagerState = rememberPagerState(initialPage = initialIndex) { files.size }
+private fun SwipeGalleryDialog(
+    viewer: GalleryViewer, media: Map<String, File>, send: (Intent) -> Unit, onDismiss: () -> Unit,
+) {
+    val pagerState = rememberPagerState(initialPage = viewer.initialIndex) { viewer.ids.size }
+    val currentId = viewer.ids[pagerState.currentPage]
+    LaunchedEffect(viewer, currentId) { send(Intent.VisibleMedia(listOf(currentId))) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black.copy(.94f))) {
-            HorizontalPager(pagerState, Modifier.fillMaxSize()) { page ->
+            HorizontalPager(pagerState, Modifier.fillMaxSize().testTag("plaza.gallery.pages")) { page ->
+                val id = viewer.ids[page]
+                val file = media[id]
+                if (file == null) {
+                    Box(Modifier.fillMaxSize(), Alignment.Center) {
+                        TextButton({ send(Intent.VisibleMedia(listOf(id))) }) {
+                            Text("照片加载中，点击重试", color = Color.White)
+                        }
+                    }
+                    return@HorizontalPager
+                }
                 var scale by remember { mutableStateOf(1f) }
                 var offset by remember { mutableStateOf(Offset.Zero) }
+                val transform = rememberTransformableState { _, zoom, pan, _ ->
+                    scale = (scale * zoom).coerceIn(1f, 4f)
+                    offset = if (scale > 1f) offset + pan else Offset.Zero
+                }
                 LoomiImage(
-                    files[page], "查看大图",
+                    file, "查看大图",
                     Modifier.fillMaxSize()
-                        .pointerInput(page) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                scale = (scale * zoom).coerceIn(1f, 4f)
-                                offset = if (scale > 1f) offset + pan else Offset.Zero
-                            }
-                        }
+                        .transformable(transform, canPan = { scale > 1f })
                         .clickable { if (scale <= 1.05f) onDismiss() else { scale = 1f; offset = Offset.Zero } }
                         .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
                     ContentScale.Fit,
@@ -990,7 +1055,7 @@ private fun SwipeGalleryDialog(files: List<File>, initialIndex: Int, onDismiss: 
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("${pagerState.currentPage + 1} / ${files.size}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text("${pagerState.currentPage + 1} / ${viewer.ids.size}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 IconButton(onDismiss) { Text("✕", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
             }
         }
@@ -1009,6 +1074,9 @@ private fun LazyListScope.replies(thread: Thread, reactions: Map<String, List<Re
         val partner = member.partnerName
         val capped = row.showReplyBadge
         Column(Modifier.padding(start = (12 * row.indent).dp).testTag("reply." + row.id)
+            .onVisibilityChanged(minFractionVisible = .01f) { visible ->
+                if (visible && "loomi://media/" in row.content) send(Intent.VisibleMedia(emptyList(), row.content))
+            }
             .drawBehind {
                 drawLine(palette.primary.copy(.35f), Offset.Zero, Offset(0f, size.height), 2.dp.toPx(),
                     pathEffect = if (capped) PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())) else null)

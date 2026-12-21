@@ -18,9 +18,43 @@ import io.ktor.websocket.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.json.*
 import java.io.File
+import java.io.IOException
+import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.ceil
 import kotlin.time.Duration.Companion.seconds
+
+/** 仅核实会沿用草稿编号发布的四种记录。 */
+@Serializable
+enum class DraftKind {
+    @SerialName("calendar") Calendar,
+    @SerialName("todos") Todos,
+    @SerialName("chores") Chores,
+    @SerialName("desk") Desk,
+}
+
+@Serializable
+private data class DraftQuery(val couple: String, val kind: DraftKind, val ids: List<String>)
+
+@Serializable
+private data class DraftProof(val couple: String, val viewer: String, val kind: DraftKind, val unused: List<String>)
+
+/** 不接受动态主机名或第三方凭据。 */
+enum class DriveService {
+    Offline, Osrm;
+
+    companion object {
+        val configured: DriveService get() = if (BuildConfig.TRAVEL_OSRM) Osrm else Offline
+    }
+}
+/** 409 还可能只是请求编号冲突，只有冷静期响应应立即撤销传情访问。 */
+@Serializable private data class DeskError(val error: String = "")
+
+@Serializable private data class DriveResponse(val code: String, val routes: List<DriveDuration> = emptyList())
+@Serializable private data class DriveDuration(val duration: Double)
 
 const val BASE: String = "https://n2nserver.liusui.xyz:10443"
 const val SOCKET: String = "wss://n2nserver.liusui.xyz:10443/ws"
@@ -38,10 +72,14 @@ internal fun Envelope.forConnection(member: Membership): Envelope {
 
 internal fun engine(): HttpClient = HttpClient(OkHttp) {
     followRedirects = false
-    engine { config { retryOnConnectionFailure(false) } }
+    engine { config { retryOnConnectionFailure(false); followRedirects(false); followSslRedirects(false) } }
     install(HttpTimeout) { connectTimeoutMillis = 15000; requestTimeoutMillis = 30000 }
     install(WebSockets) { pingInterval = 20.seconds }
 }
+
+/** 连接标识只交给有认证的 HTTP 续期接口，凭据不进入 WebSocket 事件。 */
+@Serializable private class VoiceRequest(val couple: String, val connection: String)
+@Serializable private class VoiceDeadline(val expires_at: Long)
 
 /** 单独解码客户端底图凭据，避免数据类自动生成的字符串包含密钥。 */
 @Serializable
@@ -51,13 +89,25 @@ private class BasemapCredential(val key: String)
 @Serializable
 private data class BotRows<T>(val rows: List<T>? = null)
 
+/** 轻振许可绑定到收件连接。连接更换或断开立即失效，不交给通用聊天事件流。 */
+class LivePat(
+    val couple: String, val sender: String, val session: String, val ticket: String,
+    val current: () -> Boolean,
+)
+
 /** 统一认证和错误处理，严格限制携带 Bearer 的目标地址。 */
 class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     private val client: HttpClient = engine(), private val base: String = BASE,
     phoneNetwork: Flow<Boolean> = flowOf(true)) {
     private val rotation = Rotation(vault) { rawAuth<Session>("refresh", it) }
     private val mutableEvents = MutableSharedFlow<Envelope>(extraBufferCapacity = 64)
+    private val livePats = MutableSharedFlow<LivePat>(extraBufferCapacity = 1)
+    /** 不重放，不阻塞聊天；短时积压直接丢弃。 */
+    val pats: SharedFlow<LivePat> = livePats.asSharedFlow()
     val events: SharedFlow<Envelope> = mutableEvents.asSharedFlow()
+    private val voice = MutableStateFlow<VoiceLine?>(null)
+    /** 连接更换会显式撤销实时语音授权。 */
+    val voiceLine: StateFlow<VoiceLine?> = voice.asStateFlow()
     private val connection = MutableStateFlow<DefaultClientWebSocketSession?>(null)
     val online: Flow<Boolean> = connection.map { it != null }.distinctUntilChanged()
     /** 卡片额外要求系统确认联网，保留其他业务的原有连接语义。 */
@@ -125,7 +175,7 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
                     method = verb
                     bearerAuth(token)
                     // 仅为可能等待模型生成的请求放宽超时。
-                    val aiPath = path == "finance/analysis" || path == "life-ai" || path == "chat/bot"
+                    val aiPath = path == "finance/analysis" || path == "life-ai" || path == "chat/bot" || path == "chat/bot/private"
                     if (aiPath && body != null) {
                         timeout { requestTimeoutMillis = 75_000; socketTimeoutMillis = 75_000 }
                     }
@@ -144,6 +194,12 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun bot(session: String, couple: String, request: BotRequest? = null): BotResult = withContext(io) {
         if (request == null) call("chat/bot?couple=${couple.encodeURLParameter()}", expectedSessionId = session)
         else call("chat/bot", codec.encodeToString(request), expectedSessionId = session)
+    }
+
+    /** 新指令只发送到私有入口。绝不向旧版公开问答或聊天队列重试。 */
+    suspend fun privateBot(session: String, request: BotRequest): BotResult = withContext(io) {
+        require(request.action != BotAction.Ask && request.images.isEmpty())
+        call("chat/bot/private", codec.encodeToString(request), expectedSessionId = session)
     }
 
     /** 读取或修改画像；修改时由服务端核对本人所有权。 */
@@ -165,6 +221,26 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     /** 收据经用户核对后，按草稿唯一标识原子入账。 */
     suspend fun lifeEntries(session: String, id: String, entries: List<TransactionInput>): Accepted =
         call("life-ai/entries", codec.encodeToString(LifeEntries(id, entries)), expectedSessionId = session)
+
+    /** 服务不支持或响应缺字段时保留上次快照，禁止假报同步成功。 */
+    suspend fun chatMarkers(session: String, couple: String, change: MarkerChange? = null): MarkerBoard {
+        require(change == null || change.couple == couple)
+        val path = if (change == null) "chat/focus?couple=${couple.encodeURLParameter()}" else "chat/focus"
+        return call(path, change?.let { codec.encodeToString(it) }, expectedSessionId = session)
+    }
+
+    /** 登录态与配对都绑定到本次操作，缺少列表不能当成清空。 */
+    suspend fun chatStars(session: String, couple: String, change: StarChange? = null): List<ChatStar> {
+        require(change == null || change.couple == couple)
+        val path = if (change == null) "chat/stars?couple=${couple.encodeURLParameter()}" else "chat/stars"
+        return requireNotNull(call<BotRows<ChatStar>>(path, change?.let { codec.encodeToString(it) },
+            expectedSessionId = session).rows)
+    }
+
+    /** 按原序号分页，重连从零开始，涵盖已读的旧消息。 */
+    suspend fun chatRecalls(session: String, couple: String, after: Long): List<ChatRecall> =
+        requireNotNull(call<BotRows<ChatRecall>>("chat/recalls?couple=${couple.encodeURLParameter()}&after=$after",
+            expectedSessionId = session).rows)
 
     /** 不在本机落盘实时来源的详情。 */
     suspend fun chatLinks(session: String, couple: String, source: String, id: String, offset: Int): List<ChatLink> =
@@ -192,6 +268,19 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun configure(value: AdminSettings): AdminSettings =
         call("admin/settings", codec.encodeToString(value), HttpMethod.Put)
 
+    /** 旧接口的普通 404 只用于展示未配对。清档必须收到本次已认证查询的唯一响应。 */
+    suspend fun confirmUnpaired(session: String): Boolean = withContext(io) {
+        val challenge = messageKey()
+        val response = authorized(session) { token ->
+            client.get("$base/api/v1/couple") {
+                bearerAuth(token)
+                header("X-Loomi-Pair-Check", challenge)
+                header(HttpHeaders.CacheControl, "no-cache")
+            }
+        }
+        response.status == HttpStatusCode.NotFound && response.headers["X-Loomi-Unpaired"] == challenge
+    }
+
     suspend fun couple(): Couple = try { call<Couple>("couple") }
         catch (e: RequestFailure) { if (e.status == 404) Couple() else throw e }
     suspend fun updateCoupleMeta(value: CoupleMetaInput): Couple = call("couple/meta", codec.encodeToString(value), HttpMethod.Put)
@@ -211,6 +300,69 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
             rotation.updateUser(it, expectedSessionId)
         }
     }
+
+    /** 对局只走当前会话的独立接口，拒绝错误身份和非法棋谱。 */
+    suspend fun lines(session: String, member: Membership, request: LineRequest): LineBook {
+        require(member.writable && member.pair.id == request.couple && request.valid() && session.isNotBlank())
+        require(sessions.first()?.user?.id == member.uid)
+        val book = call<LineBook>("lines", codec.encodeToString(request), expectedSessionId = session)
+        require(book.validFor(member) && sessions.first()?.sessionId == session)
+        return book
+    }
+
+    /** 双人答题独立通道，不复用每日一问、聊天或助手素材。 */
+    suspend fun quiz(session: String, member: Membership, request: QuizRequest): QuizBook {
+        require(member.writable && member.pair.id == request.couple && request.valid() && session.isNotBlank())
+        require(sessions.first()?.user?.id == member.uid)
+        val book = call<QuizBook>("quiz", codec.encodeToString(request), expectedSessionId = session)
+        require(book.validFor(member) && sessions.first()?.sessionId == session)
+        return book
+    }
+
+    /** 只发候选编号。没有本次会话和原配对的明确未发布证明时，不可回写本机。 */
+    suspend fun unusedDrafts(session: String, member: Membership, kind: DraftKind, ids: List<String>): Set<String> {
+        require(member.writable && member.pair.id.isNotBlank() && session.isNotBlank() &&
+            ids.size in 1..256 && ids.distinct().size == ids.size && sessions.first()?.user?.id == member.uid)
+        val body = DraftQuery(member.pair.id, kind, ids)
+        val proof = call<DraftProof>("backup/drafts", codec.encodeToString(body), expectedSessionId = session)
+        require(proof.couple == member.pair.id && proof.viewer == member.uid && proof.kind == kind &&
+            proof.unused.size <= ids.size && proof.unused.all { it in ids } &&
+            proof.unused.distinct().size == proof.unused.size && sessions.first()?.sessionId == session)
+        return proof.unused.toSet()
+    }
+
+    /** 共享打卡由当前会话联网读取，旧服务保留本机功能。 */
+    suspend fun habits(sessionId: String): HabitBook = call("habits", expectedSessionId = sessionId)
+
+    /** 带版本的打卡写入，禁止排队替用户接受邀请。 */
+    suspend fun changeHabit(change: HabitChange, sessionId: String): HabitBook =
+        call("habits", codec.encodeToString(change), expectedSessionId = sessionId)
+
+
+    /** 共享家务由当前会话联网读取，旧服务保留本机功能。 */
+    suspend fun chores(sessionId: String): ChoreBook = call("chores", expectedSessionId = sessionId)
+
+    /** 带版本的家务写入，禁止排队替用户接受邀请。 */
+    suspend fun changeChore(change: ChoreChange, sessionId: String): ChoreBook =
+        call("chores", codec.encodeToString(change), expectedSessionId = sessionId)
+
+    /** 待办协作只通过当前登录，不排队重试指派。 */
+    suspend fun todos(sessionId: String): TodoBook = call("todos", expectedSessionId = sessionId)
+
+    /** 共享购物在服务端校验认领与版本后一次性记账。 */
+    suspend fun checkout(request: CheckoutRequest, sessionId: String): TodoBook =
+        call("todos", codec.encodeToString(request), expectedSessionId = sessionId)
+
+    /** 服务器决定认领和邀请对象。 */
+    suspend fun changeTodo(change: TodoChange, sessionId: String): TodoBook =
+        call("todos", codec.encodeToString(change), expectedSessionId = sessionId)
+
+    /** 会话绑定读取，旧服务 404 由生活页降级为本机日程。 */
+    suspend fun calendar(sessionId: String): CalendarBook = call("calendar", expectedSessionId = sessionId)
+
+    /** 只有明确确认才发送预览的版本，个人提醒留在本机。 */
+    suspend fun changeCalendar(change: CalendarChange, sessionId: String): CalendarBook =
+        call("calendar", codec.encodeToString(change), expectedSessionId = sessionId)
 
     /** 本人记录与伴侣日期使用不同响应类型，避免将私密字段带入只读日历。 */
     suspend fun cycle(sessionId: String): CycleBook = call("cycle", expectedSessionId = sessionId)
@@ -255,6 +407,20 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun basemapKey(): String = call<BasemapCredential>("meta/basemap").key
     /** 只有配对和授权版本匹配时才允许发送位置。 */
     suspend fun sharing(): LocationShare = call("location/share")
+    /** 读写绑定原会话，禁止交叉显示另一账号、另一配对或未获双方同意的历史。 */
+    suspend fun meeting(session: String, member: Membership, command: MeetingRequest? = null): MeetingState {
+        require(member.writable && session.isNotBlank())
+        val result: MeetingState = if (command == null) {
+            call("location/meeting", expectedSessionId = session)
+        } else {
+            require(command.userId == member.uid && command.coupleId == member.pair.id)
+            call("location/meeting", codec.encodeToString(command), HttpMethod.Put, session)
+        }
+        require(result.userId == member.uid && result.coupleId == member.pair.id)
+        require(result.trend == (result.trendMine && result.trendPeer))
+        require(result.trend || result.samples.isEmpty())
+        return result
+    }
     suspend fun changeSharing(value: LocationShare): LocationShare =
         call("location/share", codec.encodeToString(value), HttpMethod.Put)
     suspend fun sendFix(value: LocationFix): Presence =
@@ -264,10 +430,141 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         catch (e: RequestFailure) { if (e.status == 404) null else throw e }
     suspend fun partner(): Presence? = try { call<Presence>("presence/partner") }
         catch (e: RequestFailure) { if (e.status == 404) null else throw e }
+
+    /** Private recommendations and proposals never enter the life AI, profile or chat APIs. */
+    suspend fun memories(session: String, member: Membership, q: MemoryRequest): MemoryPage = withContext(io) {
+        require(session.isNotBlank() && member.writable && member.pair.id == q.couple && q.couple.isNotBlank())
+        require(sessions.first()?.user?.id == member.uid)
+        require((q.action == MemoryAction.Propose) == (q.value != null))
+        val response = authorized(session) { token ->
+            client.post("$base/api/v1/memories") {
+                bearerAuth(token)
+                contentType(ContentType.Application.Json)
+                setBody(codec.encodeToString(q))
+            }
+        }
+        if (response.status == HttpStatusCode.Conflict) {
+            val reason = codec.decodeFromString<DeskError>(response.bodyAsText()).error
+            if (reason == "cooling_off") throw RequestFailure(403, "配对已进入冷静期")
+            // Only the explicit Verify conflict may invalidate a locally confirmed memory.
+            require(reason == "conflict")
+        }
+        val page = decode<MemoryPage>(response)
+        val login = sessions.first()
+        require(login?.sessionId == session && login.user.id == member.uid)
+        require(page.couple == q.couple && page.viewer == member.uid)
+        require(page.suggestions.all { it.id.isNotBlank() && it.value.kind != MemoryKind.Health })
+        val row = page.shared.singleOrNull { it.id == q.id }
+        when (q.action) {
+            MemoryAction.List -> Unit
+            MemoryAction.Verify -> require(page.suggestions.singleOrNull()?.id == q.id)
+            MemoryAction.Propose -> require(row != null && row.mine && row.value == q.value)
+            MemoryAction.Accept -> require(row != null && !row.mine && row.accepted)
+            MemoryAction.Revoke -> require(page.shared.none { it.id == q.id })
+        }
+        page
+    }
+
+    /** 每页都是配对内连续序号，缺页、错配、旧服及未知冲突不作成功确认。 */
+    suspend fun board(session: String, q: BoardRequest): BoardPage = withContext(io) {
+        require(session.isNotBlank() && q.couple.isNotBlank() && q.after >= 0)
+        val response = authorized(session) { token ->
+            client.post("$base/api/v1/ldr/board") {
+                bearerAuth(token)
+                contentType(ContentType.Application.Json)
+                setBody(codec.encodeToString(q))
+            }
+        }
+        if (response.status == HttpStatusCode.Conflict) {
+            val reason = codec.decodeFromString<DeskError>(response.bodyAsText()).error
+            if (reason == "cooling_off") throw RequestFailure(403, "配对已进入冷静期")
+            require(reason == "conflict")
+        }
+        val page = decode<BoardPage>(response)
+        require(page.couple == q.couple && page.rows.size <= 20 && (!page.more || page.rows.size == 20))
+        page.rows.forEachIndexed { index, row -> require(row.seq == q.after + index + 1) }
+        page
+    }
+
+    /** 独立端点防止旧服务静默忽略配对校验。只有明确回执才能清空编辑器。 */
+    suspend fun desk(session: String, request: DeskRequest): DeskPage = withContext(io) {
+        require(session.isNotEmpty() && request.couple.isNotEmpty())
+        require(request.action != DeskOp.Nudge || request.id.isNotBlank())
+        val response = authorized(session) { token ->
+            client.post("$base/api/v1/ldr/notes") {
+                bearerAuth(token)
+                contentType(ContentType.Application.Json)
+                setBody(codec.encodeToString(request))
+            }
+        }
+        if (response.status == HttpStatusCode.Conflict) {
+            val error = try { codec.decodeFromString<DeskError>(response.bodyAsText()).error }
+            catch (_: IllegalArgumentException) { null }
+            if (error == "cooling_off") throw RequestFailure(403, "配对已进入冷静期")
+            // 只有服务端明确的 conflict 才能结束上次想你；代理或未知回执仍按结果未确认处理。
+            require(request.action != DeskOp.Nudge || error == "conflict")
+        }
+        if (request.action == DeskOp.Nudge) {
+            val receipt = decode<Accepted>(response)
+            require(receipt.ok && receipt.id.isNotBlank() && receipt.seq > 0)
+            DeskPage(request.couple, emptyList(), false)
+        } else {
+            val page = decode<DeskPage>(response)
+            require(page.couple == request.couple && page.rows.size <= 20)
+            require(page.rows.all { DeskDraft(text = it.text, ink = it.ink).valid && it.seq > 0 })
+            page
+        }
+    }
+
+    /** 明确验证会话、配对及每种回执，旧服、空响应和错配不能视为分享成功。 */
+    suspend fun moment(session: String, q: MomentRequest): MomentReply {
+        require(session.isNotBlank() && q.couple.isNotBlank())
+        val r = call<MomentReply>("ldr/moment", codec.encodeToString(q), expectedSessionId = session)
+        require(r.couple == q.couple)
+        when (q.action) {
+            MomentOp.Pat -> require(r.pat == PatResult.Submitted || r.pat == PatResult.Unavailable)
+            MomentOp.Claim -> require(r.pat == PatResult.Accepted || r.pat == PatResult.Unavailable)
+            MomentOp.Get, MomentOp.Receive, MomentOp.Share, MomentOp.Clear -> {
+                require(r.now > 0 && r.receiving != null && r.pat == null)
+                require(q.action != MomentOp.Receive || r.receiving == q.enabled)
+                require(q.action != MomentOp.Clear || r.mine == null)
+                if (q.action == MomentOp.Share) {
+                    val mine = requireNotNull(r.mine)
+                    require(mine.mood == q.mood.trim() && mine.company == q.company.trim() && mine.expires > r.now)
+                }
+            }
+        }
+        return r
+    }
+
     suspend fun nudge(): Accepted = call("ldr/nudge", "{}")
+    /** 实时操作只用当前登录，缺接口时不转发邀请。 */
+    suspend fun duo(session: String, request: DuoRequest): DuoState {
+        val result = call<DuoState>("focus/duo", codec.encodeToString(request), expectedSessionId = session)
+        require(result.couple == request.couple && result.now > 0)
+        return result
+    }
+
+    /** 老服仅保留个人开始和结束，操作仍绑定原登录。 */
+    suspend fun personalFocus(session: String, value: EntryInput?): List<Entry> =
+        if (value == null) call("focus/stop", "{}", expectedSessionId = session)
+        else call("focus/start", codec.encodeToString(value), expectedSessionId = session)
+
     suspend fun focus(value: EntryInput?): List<Entry> =
         if (value == null) call("focus/stop", "{}") else call("focus/start", codec.encodeToString(value))
     suspend fun history(after: Long): List<Message> = call("chat/messages?after_seq=$after")
+    /** 查询旧服务回执也必须验证登录，防止换号后把其他会话的空历史当成未送达。 */
+    suspend fun scheduledHistory(session: String, after: Long): List<Message> =
+        call("chat/messages?after_seq=$after", expectedSessionId = session)
+
+    /** 探测新接口只读本人计划，旧服务 404 时可在设备上排队。 */
+    suspend fun schedules(session: String, change: ScheduleChange? = null): ScheduledBook =
+        call("chat/scheduled", change?.let { codec.encodeToString(it) }, expectedSessionId = session)
+
+    /** 延时任务必须绑定创建本次请求的登录。新服务还会检查目标配对。 */
+    suspend fun scheduledSend(session: String, couple: String, value: Outgoing): Message =
+        call("chat/messages?couple_id=${couple.encodeURLParameter()}", codec.encodeToString(value), expectedSessionId = session)
+
     suspend fun send(value: Outgoing): Message = call("chat/messages", codec.encodeToString(value))
     suspend fun recall(id: String): Accepted = call("chat/messages/$id/recall", "{}")
     suspend fun read(seq: Long): ReadReceipt = call("chat/read", codec.encodeToString(ReadReceipt(seq)))
@@ -285,6 +582,58 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun reactions(id: String): List<Reaction> = call("plaza/posts/$id/reactions")
     suspend fun react(id: String, value: ReactionInput): Reaction =
         call("plaza/posts/$id/reactions", codec.encodeToString(value))
+    // 应用共用同一 Api，在服务端限额内先拒绝连点，不延迟重放。
+    private val lastRoute = AtomicLong(Long.MIN_VALUE)
+
+    /** 一次明确授权仅访问固定服务。直接发无身份请求，失败不记录包含坐标的异常。 */
+    suspend fun driveMinutes(from: TravelPoint, to: TravelPoint, service: DriveService): Int? {
+        if (service == DriveService.Offline || service != DriveService.configured) return null
+        val now = System.nanoTime()
+        val last = lastRoute.get()
+        if (last != Long.MIN_VALUE && now - last < 1_000_000_000L) return null
+        if (!lastRoute.compareAndSet(last, now)) return null
+        return anonymousRoute(from, to, service)
+    }
+
+    /** 仅复用底层引擎。独立客户端不继承本站身份、Cookie 或默认请求头，单次使用后释放。 */
+    private suspend fun anonymousRoute(from: TravelPoint, to: TravelPoint, service: DriveService): Int? {
+        val host = when (service) {
+            DriveService.Offline -> return null
+            DriveService.Osrm -> "router.project-osrm.org"
+        }
+        return try {
+            val route = HttpClient(client.engine) {
+                followRedirects = false
+                install(HttpTimeout) { requestTimeoutMillis = 10_000 }
+            }.use { anonymous ->
+                val response = anonymous.get("https://$host/route/v1/driving/${from.coordinates};${to.coordinates}") {
+                    parameter("overview", "false")
+                    parameter("steps", "false")
+                    userAgent("Loomi-Android/Travel")
+                }
+                if (!response.status.isSuccess()) return null
+                codec.decodeFromString<DriveResponse>(response.bodyAsText())
+            }
+            if (route.code != "Ok") return null
+            val seconds = route.routes.firstOrNull()?.duration ?: return null
+            ceil(seconds / 60).toInt().takeIf { it in 1..10080 }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
+    }
+
+    /** 来源预览锁定当前会话，令牌刷新不得切换到其他账号。 */
+    suspend fun activeCouple(session: String): Couple = call("couple", expectedSessionId = session)
+    /** 临时导出只查询发起登录下可读的原相册。 */
+    suspend fun albumPhotos(albumId: String, session: String): List<PlazaAlbumPhoto> =
+        call("plaza/albums/$albumId/photos", expectedSessionId = session)
+    /** 临时导出和附件下载逐次校验签名请求的原始会话。 */
+    suspend fun sign(id: String, session: String): Signed = call("media/sign/$id", expectedSessionId = session)
+
+    /** 来源预览锁定当前会话，令牌刷新不得切换到其他账号。 */
+    suspend fun travelAlbums(session: String): List<PlazaAlbum> = call("plaza/albums", expectedSessionId = session)
+    suspend fun travelAccounts(session: String): List<Account> = call("finance/accounts", expectedSessionId = session)
+    suspend fun travelBills(session: String): List<Transaction> = call("finance/transactions", expectedSessionId = session)
+
     suspend fun albums(): List<PlazaAlbum> = call("plaza/albums")
     suspend fun createAlbum(value: PlazaAlbumInput): PlazaAlbum = call("plaza/albums", codec.encodeToString(value))
     suspend fun deleteAlbum(id: String): Accepted = call("plaza/albums/$id", verb = HttpMethod.Delete)
@@ -302,11 +651,34 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun billAnalysis(session: String, command: BillRequest? = null): BillSnapshot =
         call("finance/analysis", command?.let { codec.encodeToString(it) }, expectedSessionId = session)
 
+    /** 请求固定到当前会话。升级探测只读，确认后才携带本机资产。 */
+    suspend fun assets(session: String, change: AssetChange? = null): AssetBooks =
+        call("finance/assets", change?.let { codec.encodeToString(it) }, expectedSessionId = session)
+
+    /** 地点的读取与提交绑定面板打开时的登录。 */
+    suspend fun places(session: String, change: PlaceChange? = null): PlaceBook =
+        call("finance/places", change?.let { codec.encodeToString(it) }, expectedSessionId = session)
+
+    /** 读取或确认本次存钱罐变更。 */
+    suspend fun jars(session: String, patch: JarPatch? = null): JarBook =
+        call("finance/jars", patch?.let { codec.encodeToString(it) }, expectedSessionId = session)
+
+    /** 仅在选择来源时加载共同心愿。 */
+    suspend fun jarWishes(session: String): List<Entry> = call("ldr/wishes", expectedSessionId = session)
+
     suspend fun accounts(): List<Account> = call("finance/accounts")
     suspend fun account(value: AccountInput): Account = call("finance/accounts", codec.encodeToString(value))
     suspend fun updateAccount(id: String, name: String): List<Account> =
         call("finance/accounts/$id", codec.encodeToString(AccountUpdate(name)), HttpMethod.Put)
     suspend fun deleteAccount(id: String): Accepted = call("finance/accounts/$id", verb = HttpMethod.Delete)
+    /** 文件导入的写操作固定到打开时的会话，沿用已有服务器协议。 */
+    suspend fun importTransaction(session: String, input: TransactionInput): Transaction =
+        call("finance/transactions", codec.encodeToString(input), expectedSessionId = session)
+
+    /** 撤销同样禁止刷新令牌后跨账号执行。 */
+    suspend fun undoImport(session: String, id: String): Accepted =
+        call("finance/transactions/$id", verb = HttpMethod.Delete, expectedSessionId = session)
+
     suspend fun transactions(): List<Transaction> = call("finance/transactions")
     suspend fun transact(value: TransactionInput): Transaction = call("finance/transactions", codec.encodeToString(value))
     suspend fun deleteTransaction(id: String): Accepted = call("finance/transactions/$id", verb = HttpMethod.Delete)
@@ -372,6 +744,28 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         val thumb = pick.thumbPath.takeIf { it.isNotEmpty() }?.let(::File)
         require(index in 0..8 && file.isFile && file.length() == pick.sizeBytes && pick.sizeBytes in 1..67_108_864L)
         require(thumb == null || thumb.isFile && thumb.length() in 1..524_288L)
+        val source = InputProvider(pick.sizeBytes) { file.inputStream().asSource().buffered() }
+        val preview = thumb?.let { InputProvider(it.length()) { it.inputStream().asSource().buffered() } }
+        uploadParts(pick, coupleId, clientId, index, sessionId, source, preview, progress)
+    }
+
+    /** 仅上传从本机加密队列恢复的 GIF。每轮鉴权独立建流，不创建解密临时文件。 */
+    suspend fun uploadGif(
+        pick: PreparedMedia, coupleId: String, clientId: String, sessionId: String,
+        bytes: ByteArray, preview: ByteArray, progress: (Int) -> Unit,
+    ): ChatAttachment = withContext(io) {
+        require(pick.kind == "image" && pick.mime in setOf("image/gif", "image/png") && pick.path == "gif:$clientId")
+        require(bytes.size in 14..5_000_000 && bytes.size.toLong() == pick.sizeBytes && preview.size in 1..524_288)
+        val source = InputProvider(pick.sizeBytes) { bytes.inputStream().asSource().buffered() }
+        val thumb = InputProvider(preview.size.toLong()) { preview.inputStream().asSource().buffered() }
+        uploadParts(pick, coupleId, clientId, 0, sessionId, source, thumb, progress)
+    }
+
+    /** 两种来源走相同的元数据、进度和服务端响应校验。 */
+    private suspend fun uploadParts(
+        pick: PreparedMedia, coupleId: String, clientId: String, index: Int, sessionId: String,
+        source: InputProvider, thumb: InputProvider?, progress: (Int) -> Unit,
+    ): ChatAttachment {
         val meta = buildJsonObject {
             put("couple_id", coupleId)
             put("client_msg_id", clientId)
@@ -389,12 +783,12 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
                 val multipart = MultiPartFormDataContent(formData {
                     append("meta", meta.toString())
                     if (thumb != null) append("thumb",
-                        InputProvider(thumb.length()) { thumb.inputStream().asSource().buffered() },
+                        thumb,
                         Headers.build {
                             append(HttpHeaders.ContentDisposition, "filename=preview.jpg")
                             append(HttpHeaders.ContentType, "image/jpeg")
                         })
-                    append("file", InputProvider(pick.sizeBytes) { file.inputStream().asSource().buffered() },
+                    append("file", source,
                         Headers.build { append(HttpHeaders.ContentDisposition, "filename=asset") })
                 })
                 onUpload { sent, total ->
@@ -406,7 +800,7 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         })
         check(uploaded.mediaId.isNotBlank() && uploaded.sizeBytes == pick.sizeBytes && uploaded.kind == pick.kind)
         progress(100)
-        uploaded
+        return uploaded
     }
 
     /** 只有所有分片上传成功才提交一条聊天消息，保留原来的消息标识。 */
@@ -441,9 +835,14 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     /** 选中后才获取签名和原件。调用者提供独占的临时路径，完整读完后才报告完成。 */
     suspend fun downloadAttachment(
         id: String, file: File, sessionId: String, progress: (Int) -> Unit,
+    ): Unit = streamAttachment(id, sessionId, { MediaUse.openDownload(file) }, progress)
+
+    /** 签名及会话校验通过后才打开独占的输出流。复用原件大小限制和取消检查，完成时关闭流。 */
+    suspend fun streamAttachment(
+        id: String, sessionId: String, open: () -> OutputStream, progress: (Int) -> Unit = {},
     ): Unit = withContext(io) {
         require(id.matches(Regex("[A-Za-z0-9_-]{1,128}")))
-        val path = call<Signed>("media/sign/$id", expectedSessionId = sessionId).url
+        val path = sign(id, sessionId).url
         require(path.startsWith("/api/v1/media/download/$id?"))
         val session = rotation.token()
         if (session.sessionId != sessionId) throw RequestFailure(401, "登录状态已变更")
@@ -457,7 +856,7 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
             val buffer = ByteArray(64 * 1024)
             var received = 0L
             var last = -1
-            file.outputStream().use { output ->
+            open().use { output ->
                 while (true) {
                     ensureActive()
                     val n = input.readAvailable(buffer, 0, buffer.size)
@@ -496,6 +895,32 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         socket.send(Frame.Text(codec.encodeToString(value)))
     }
 
+    /** 只给已经协商的原连接续期。复用串行轮转器及并发请求已换发的令牌。 */
+    internal suspend fun maintainVoice(connectionId: String, couple: String, initial: Session,
+        clock: () -> Long = ::now): Unit = withContext(io) {
+        var previous = initial
+        val body = codec.encodeToString(VoiceRequest(couple, connectionId))
+        while (isActive) {
+            val left = previous.expiresAt - clock()
+            if (left > 90) {
+                delay((left - 90).coerceAtMost(30) * 1000)
+                continue
+            }
+            try {
+                val renewed = rotation.token(previous)
+                ensureActive()
+                val receipt = call<VoiceDeadline>("ws/voice", body, expectedSessionId = initial.sessionId)
+                check(receipt.expires_at > previous.expiresAt && receipt.expires_at >= renewed.expiresAt)
+                previous = renewed
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: IOException) {
+                if (previous.expiresAt - clock() <= 10) throw failure
+                delay(5000)
+            }
+        }
+    }
+
     /** 一次连接由会话宿主管理。先处理强退，再转发同配对事件。 */
     suspend fun listen(member: Membership, last: Long) {
         val session = rotation.token()
@@ -503,22 +928,53 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
         client.webSocket(urlString = "$SOCKET?last_seq=$last", request = {
             bearerAuth(session.accessToken)
             header("X-Loomi-Location", "2")
+            if (member.writable) {
+                header("X-Loomi-Pat", "1")
+                header("X-Loomi-Voice", "1")
+            }
         }) {
             connection.value = this
+            val incomingVoice = MutableSharedFlow<Envelope>(extraBufferCapacity = 64)
+            // 旧服务端未协商续期时，普通聊天和旧通话照常连接，伴睡不假装可用。
+            val grant = call.response.headers["X-Loomi-Voice"]?.takeIf { member.writable && it.length == 36 }
+            val line = grant?.let { id ->
+                VoiceLine(member, session.sessionId, incomingVoice, { connection.value === this && isActive },
+                    { maintainVoice(id, member.pair.id, session) }) { event ->
+                    send(Frame.Text(codec.encodeToString(event)))
+                }
+            }
+            voice.value = line
             try {
                 for (frame in incoming) {
                     if (frame !is Frame.Text) continue
                     val event = codec.decodeFromString<Envelope>(frame.readText()).forConnection(member)
                     if (event.type == "session.kick") {
+                        // 正在换发令牌时撤销登录可能等待互斥锁，先立即停用这条语音连接。
+                        voice.compareAndSet(line, null)
                         rotation.kick(session.sessionId)
                         break
                     }
+                    // 使用独立载荷，绝不把伴睡邀请作为普通 offer 分发。
+                    if (event.type == "webrtc.signal" && (event.data as? JsonObject)?.containsKey("sleep") == true) {
+                        incomingVoice.tryEmit(event)
+                        continue
+                    }
                     if (event.couple_id == member.pair.id &&
                         (event.user_id != member.uid || event.type != "webrtc.signal")) {
-                        mutableEvents.emit(event)
+                        if (event.type == "moment.pat") {
+                            val ticket = (event.data as? JsonPrimitive)?.contentOrNull
+                            if (member.writable && event.user_id == member.pair.partnerId && !ticket.isNullOrBlank()) {
+                                livePats.tryEmit(LivePat(event.couple_id, event.user_id, session.sessionId, ticket) {
+                                    connection.value === this && isActive
+                                })
+                            }
+                        } else mutableEvents.emit(event)
                     }
                 }
-            } finally { connection.compareAndSet(this, null) }
+            } finally {
+                connection.compareAndSet(this, null)
+                voice.compareAndSet(line, null)
+            }
         }
     }
 }

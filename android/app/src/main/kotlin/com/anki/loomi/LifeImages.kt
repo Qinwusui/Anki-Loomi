@@ -23,10 +23,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.RequestFailure
-import com.anki.loomi.network.Api
+import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.DownloadFolder
 import com.anki.loomi.sync.SafeImages
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.util.Base64
@@ -127,8 +127,8 @@ internal fun LifePhotos(
 ): Unit {
     if (ids.isEmpty() && images.isEmpty()) return
     val io = koinInject<CoroutineDispatcher>()
-    val api = koinInject<Api>()
-    val dir = File(LocalContext.current.cacheDir, "life-images")
+    val sync = koinInject<Sync>()
+    val owner = LocalMember.current
     Actions {
         repeat(ids.size + images.size) { index ->
             val id = ids.getOrNull(index)
@@ -147,8 +147,7 @@ internal fun LifePhotos(
                             if (id == null) Base64.getDecoder().decode(requireNotNull(encoded))
                             else {
                                 require(id.matches(Regex("[a-zA-Z0-9_-]+")))
-                                if (retry > 0) File(dir, "$id.bin").delete()
-                                api.cachedMedia(id, dir)
+                                sync.cache.download(owner, DownloadFolder.Life, id, refresh = retry > 0)
                             }
                         }
                     } catch (e: CancellationException) {
@@ -161,6 +160,7 @@ internal fun LifePhotos(
                 DisposableEffect(index) { onDispose { callback?.invoke(index, false) } }
                 Column {
                     source?.let { data ->
+                        HoldMedia(data)
                         val context = LocalContext.current
                         val request = remember(data, context) { ImageRequest.Builder(context).data(data).build() }
                         AsyncImage(request, "查看已选照片",

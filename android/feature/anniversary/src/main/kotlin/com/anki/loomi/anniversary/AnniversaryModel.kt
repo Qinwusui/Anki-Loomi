@@ -63,21 +63,21 @@ class AnniversaryViewModel(private val api: Api, private val sync: Sync, private
                 }
                 is Intent.Delete -> {
                     val rows = api.deleteAnniversary(intent.id)
-                    archive.saveAnniversaries(key, rows)
+                    sync.saveDates(key, rows)
                     reduce { State() }
                     render(rows)
                 }
                 Intent.Refresh -> {
                     render(archive.anniversaries(key).orEmpty())
                     val rows = api.anniversaries(null)
-                    archive.saveAnniversaries(key, rows)
+                    sync.saveDates(key, rows)
                     render(rows)
                 }
                 Intent.Save -> {
                     val input = state.value.input()
                     val eid = state.value.editingId
                     val rows = if (eid.isNotBlank()) api.updateAnniversary(eid, input) else api.anniversaries(input)
-                    archive.saveAnniversaries(key, rows)
+                    sync.saveDates(key, rows)
                     reduce { State() }
                     render(rows)
                 }

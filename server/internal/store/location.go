@@ -33,6 +33,7 @@ type LocationFix struct {
 
 // Location validates a sample before geocoding and checks it again in the write transaction.
 type Location interface {
+	Meeting(context.Context, MeetingRequest) (MeetingState, error)
 	LocationShare(context.Context) (LocationShare, error)
 	CheckFix(context.Context, LocationFix) error
 	SaveFix(context.Context, LocationFix, string) (Row, error)

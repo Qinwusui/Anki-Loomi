@@ -43,7 +43,9 @@ data class State(val accounts: List<Account> = emptyList(), val transactions: Li
     val month: YearMonth = YearMonth.now(), val summary: List<Summary> = emptyList(),
     val breakdown: List<Pair<String, Long>> = emptyList(), val media: Map<String, File> = emptyMap(),
     val form: Form = Form(), val loaded: Boolean = false,
-    val draftId: Long = 0, val receipt: ReceiptPhase = ReceiptPhase.Empty, val saving: Boolean = false) {
+    val draftId: Long = 0, val receipt: ReceiptPhase = ReceiptPhase.Empty, val saving: Boolean = false,
+    /** 账户与流水归属，空账本也必须有可校验的来源。 */
+    val ledgerKey: String = "") {
     /** 上传失败也需要主动移除，不能静默丢失凭证。 */
     val canRecord: Boolean get() = !saving && (receipt == ReceiptPhase.Empty || receipt == ReceiptPhase.Ready)
 }
@@ -97,21 +99,21 @@ fun transactionQuote(tx: Transaction, accounts: Map<String, Account>): QuotedTra
 class FinanceViewModel(private val api: Api, private val sync: Sync,
     private val context: Application, private val io: CoroutineDispatcher) : ScreenModel<State, Intent>(State()) {
     private var job: Job? = null
-    private val cache = File(context.cacheDir, "finance-receipts")
+    private val owner = sync.member.value
     init {
         reload()
         perform { api.events.filter { it.type == "finance.event" }.collect { reload() } }
     }
 
-    private fun render(accounts: List<Account>, rows: List<Transaction>, month: YearMonth) {
+    /** 账本内容、归属和完整性原子发布，缓存绝不继承前一次网络加载的完整标记。 */
+    private fun render(accounts: List<Account>, rows: List<Transaction>, month: YearMonth, key: String, complete: Boolean) {
         val zone = ZoneId.systemDefault()
         val summary = summarize(rows, accounts, sync.member.value.uid, month, zone)
-        val breakdown = rows.filter {
-            it.txType == "expense" && YearMonth.from(Instant.ofEpochSecond(it.occurredAt).atZone(zone)) == month
-        }.groupBy { it.category.ifBlank { "其他" } }
-            .mapValues { (_, list) -> list.sumOf { it.amountCents } }
-            .toList().sortedByDescending { it.second }.take(5)
-        reduce { copy(accounts = accounts, transactions = rows, month = month, summary = summary, breakdown = breakdown) }
+        // 预算归档尚未就绪时，仍按真实消费类型显示原始分类。
+        val breakdown = if (accounts.map { it.currency }.distinct().size == 1)
+            categoryTotals(rows, emptyMap(), month, zone) else emptyList()
+        reduce { copy(accounts = accounts, transactions = rows, month = month, summary = summary, breakdown = breakdown,
+            ledgerKey = key, loaded = complete) }
     }
 
     private fun reload() {
@@ -119,13 +121,29 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
         job = perform {
             val key = sync.member.value.key
             val archive = sync.archive()
-            render(archive.accounts(key).orEmpty(), archive.transactions(key).orEmpty(), state.value.month)
+            val cachedAccounts = archive.accounts(key).orEmpty()
+            val cachedRows = archive.transactions(key).orEmpty()
+            if (sync.member.value.key != key) return@perform
+            render(cachedAccounts, cachedRows, state.value.month, key, complete = false)
+            val read = sync.beginLedgerRead(key)
+            val receipts = archive.savedReceipts(key)
             val accounts = api.accounts()
             val rows = api.transactions()
-            archive.saveAccounts(key, accounts)
-            archive.saveTransactions(key, rows)
-            render(accounts, rows, state.value.month)
-            reduce { copy(loaded = true) }
+            val changes = withContext(io) {
+                val live = rows.mapTo(hashSetOf()) { it.id }
+                // 只重读本次消失的流水，批次期间若已被更正或撤销就跳过。
+                receipts.mapNotNull { receipt ->
+                    if (receipt.transactionId in live) return@mapNotNull null
+                    val raw = archive.read(key, receipt.section) ?: return@mapNotNull null
+                    val line = codec.decodeFromString<BillLine>(raw)
+                    if (line.stage != Stage.Saved || line.transaction?.id != receipt.transactionId ||
+                        line.snapshot(key).section != receipt.section) return@mapNotNull null
+                    line.refreshChange(key, live)
+                }
+            }
+            sync.saveFinanceLedger(read, accounts, rows, changes)
+            if (sync.member.value.key != key) return@perform
+            render(accounts, rows, state.value.month, key, complete = true)
         }
     }
 
@@ -143,31 +161,48 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
         upload?.cancel()
         reduce { copy(receipt = ReceiptPhase.Uploading, form = form.copy(receiptMediaId = "")) }
         upload = perform {
-            var pending: File? = null
+            val file = context.receiptDraft(owner.key)
+            val lease = MediaUse.pin(file)
+            var id = ""
             try {
-                val tmp = withContext(io) {
-                    val file = File.createTempFile("receipt", ".bin", context.cacheDir)
-                    pending = file
+                val login = requireNotNull(api.sessions.first())
+                require(login.user.id == owner.uid && owner.writable && sync.member.value.key == owner.key)
+                // 草稿没有持久化表单，生命周期绑定当前编辑、窗口、登录及配对四个边界。
+                launch {
+                    combine(sync.member, api.sessions) { who, session ->
+                        who.key == owner.key && who.writable && session?.sessionId == login.sessionId &&
+                            session.user.id == owner.uid
+                    }.first { active -> !active }
+                    this@perform.cancel()
+                }
+                withContext(io) {
+                    file.parentFile!!.mkdirs()
+                    check(file.createNewFile())
                     requireNotNull(context.contentResolver.openInputStream(intent.uri)).use { input ->
                         file.outputStream().use { out -> input.copyTo(out) }
                     }
-                    file
                 }
-                val m = api.upload(tmp)
-                val cached = withContext(io) {
-                    cache.mkdirs()
-                    tmp.copyTo(File(cache, "${m.id}.bin"), overwrite = true)
-                }
+                id = api.upload(file).id
                 ensureActive()
-                reduce {
-                    if (draftId != intent.draftId) this else copy(receipt = ReceiptPhase.Ready,
-                        form = form.copy(receiptMediaId = m.id), media = media + (m.id to cached))
-                }
+                require(id.isNotBlank() && state.value.draftId == intent.draftId)
+                reduce { copy(receipt = ReceiptPhase.Ready,
+                    form = form.copy(receiptMediaId = id), media = media + (id to file)) }
+                // 提交失败仍可继续编辑。交接成功、换图、移除和弃稿都由取消释放本次借用。
+                awaitCancellation()
             } finally {
-                pending?.delete()
-                if (isActive) reduce {
-                    if (draftId == intent.draftId && receipt == ReceiptPhase.Uploading) copy(receipt = ReceiptPhase.Failed) else this
+                coroutineContext.cancelChildren()
+                val failed = isActive
+                reduce {
+                    when {
+                        media[id] == file -> copy(media = media - id,
+                            receipt = if (form.receiptMediaId == id) ReceiptPhase.Empty else receipt,
+                            form = if (form.receiptMediaId == id) form.copy(receiptMediaId = "") else form)
+                        failed && draftId == intent.draftId && receipt == ReceiptPhase.Uploading ->
+                            copy(receipt = ReceiptPhase.Failed)
+                        else -> this
+                    }
                 }
+                withContext(NonCancellable + io) { lease.use { file.delete() } }
             }
         }
     }
@@ -179,7 +214,7 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
             Intent.CancelRecord -> if (!s.saving) resetDraft(Form())
             Intent.ClearReceipt -> if (!s.saving) resetDraft(s.form.copy(receiptMediaId = ""))
             is Intent.Edit -> if (!s.saving) reduce { copy(form = intent.value.copy(receiptMediaId = form.receiptMediaId)) }
-            is Intent.Month -> render(s.accounts, s.transactions, intent.value)
+            is Intent.Month -> render(s.accounts, s.transactions, intent.value, s.ledgerKey, s.loaded)
             Intent.Refresh -> reload()
             is Intent.Create -> perform {
                 val balance = cents(s.form.opening.ifBlank { "0" })
@@ -191,7 +226,7 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
             }
             is Intent.AttachReceipt -> attach(intent)
             is Intent.OpenReceipt -> perform {
-                val file = api.cachedMedia(intent.id, cache)
+                val file = sync.cache.download(owner, DownloadFolder.Receipt, intent.id)
                 reduce { copy(media = media + (intent.id to file)) }
             }
             is Intent.RenameAccount -> perform {
@@ -211,6 +246,12 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
                 perform {
                     try {
                         api.transact(s.request(sync.member.value.uid))
+                        val id = s.form.receiptMediaId
+                        val local = s.media[id]
+                        if (local != null && s.receipt == ReceiptPhase.Ready) safely {
+                            val copy = sync.cache.confirmed(owner, DownloadFolder.Receipt, id, local)
+                            reduce { copy(media = media + (id to copy)) }
+                        }
                         resetDraft(Form())
                         reload()
                     } finally {

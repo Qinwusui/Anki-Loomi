@@ -25,6 +25,9 @@ type Rollout struct {
 	Percent  int      `json:"percent"`
 	Devices  []string `json:"devices"`
 	Accounts []string `json:"accounts"`
+	// These transient acknowledgements apply only to the requested transition.
+	Expand bool `json:"-"`
+	Resume bool `json:"-"`
 }
 
 // ValidID accepts only canonical installation and account UUIDs.
@@ -71,9 +74,13 @@ type Item struct {
 	Events      map[string]int64 `json:"events"`
 	Failures    map[string]int64 `json:"failures"`
 	LastFailure string           `json:"lastFailure"`
-	Pin         string           `json:"-"`
-	Config      []byte           `json:"-"`
-	Withdrawal  []byte           `json:"-"`
+	// Distinct installations since the device reporting migration.
+	ReportingDevices int64  `json:"reportingDevices"`
+	FailedDevices    int64  `json:"failedDevices"`
+	RollbackDevices  int64  `json:"rollbackDevices"`
+	Pin              string `json:"-"`
+	Config           []byte `json:"-"`
+	Withdrawal       []byte `json:"-"`
 }
 
 // Distribution counts installations by their latest reported running version.

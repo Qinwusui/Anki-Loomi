@@ -60,6 +60,7 @@ internal fun pendingPreviews(items: List<ChatListItem>): Map<String, File> = bui
         for (part in item.transfer?.parts.orEmpty()) {
             val prepared = part.prepared
             val uri = part.pick.uri
+            if (uri == "gif:${item.transfer?.id}") continue
             val path = when {
                 prepared != null && prepared.thumbPath.isNotBlank() -> prepared.thumbPath
                 part.pick.kind != "image" -> continue

@@ -43,6 +43,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.currentStateAsState
 import com.anki.loomi.update.*
 import com.anki.loomi.settings.LocalUpdateCard
+import com.anki.loomi.settings.LocalBackupSheet
 import android.widget.Toast
 import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
@@ -53,6 +54,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -63,21 +66,38 @@ import com.anki.loomi.auth.AuthRoute
 import com.anki.loomi.auth.GenderGate
 import com.anki.loomi.settings.MyRoute
 import com.anki.loomi.home.HomeRoute
+import com.anki.loomi.home.LocalOpenDesk
+import com.anki.loomi.sync.safely
+import java.time.ZoneId
 import com.anki.loomi.chat.ChatRoute
 import com.anki.loomi.chat.ReferenceHost
 import com.anki.loomi.decision.DecisionHost
 import com.anki.loomi.chat.ChatQuoteMemory
 import com.anki.loomi.chat.LocalStartCompanion
+import com.anki.loomi.chat.LocalSleepVoice
+import com.anki.loomi.chat.WakeMessage
 import com.anki.loomi.plaza.PlazaRoute
 import com.anki.loomi.finance.FinanceRoute
+import com.anki.loomi.finance.BudgetCommandRoute
+import com.anki.loomi.anniversary.LifeCommandRoute
+import com.anki.loomi.finance.travelBudgets
 import com.anki.loomi.anniversary.AnniversaryRoute
+import com.anki.loomi.anniversary.LifeHomeRoute
+import com.anki.loomi.movie.MovieRoute
+import com.anki.loomi.finance.ChatBillRoute
+import com.anki.loomi.finance.CheckoutRoute
+import com.anki.loomi.sync.DATE_TARGET
+import com.anki.loomi.sync.ChatLifeTarget
 import com.anki.loomi.settings.SettingsRoute
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.DownloadFolder
 import com.anki.loomi.sync.Reporter
 import com.anki.loomi.webrtc.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import com.anki.loomi.sync.safely
 import org.koin.android.ext.android.inject
 import java.io.File
@@ -86,19 +106,69 @@ class MainActivity : ComponentActivity() {
     private val updates: UpdateClient by inject()
     private val prefs: PreferencesStore by inject()
     private val sync: Sync by inject()
+    private val mediaIO: CoroutineDispatcher by inject()
     private val reporter: Reporter by inject()
     private val api: Api by inject()
     private val calls: Calls by inject()
 
     private val chatAlerts: ChatAlerts by inject()
+    private var deskRequest by mutableStateOf<DeskLaunch?>(null)
+    private var dateTarget by mutableStateOf<String?>(null)
     private var chatTarget by mutableStateOf<String?>(null)
     private var noticeSeq by mutableLongStateOf(0L)
     private var noticeOwner by mutableStateOf<String?>(null)
 
+    private val protection = LockHost(this) {
+        val call by calls.state.collectAsStateWithLifecycle()
+        if (call.phase != Phase.Idle) Action("挂断", "lock.hang") { calls.hangUp() }
+    }
+
+    /** 所有系统文件选择、拍照和导出均在返回后按原会话交付结果。 */
+    @Suppress("DEPRECATION")
+    @Deprecated("系统入口，由 ActivityResultRegistry 调用")
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?): Unit {
+        protection.launch(requestCode) { systemCode ->
+            super.startActivityForResult(intent, systemCode, options)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @Deprecated("系统入口，验证后交给 ActivityResultRegistry")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Unit {
+        val handled = protection.result(requestCode, resultCode) { registryCode ->
+            super.onActivityResult(registryCode, resultCode, data)
+        }
+        if (!handled) {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
+
+    override fun onDestroy(): Unit {
+        protection.destroy()
+        super.onDestroy()
+    }
+
     /** 已运行的页面直接接收点击，新建页面则等配对恢复后再消费目标。 */
     override fun onNewIntent(intent: Intent): Unit {
         super.onNewIntent(intent)
+        protection.start()
+        deskRequest = intent.deskLaunch()
+        if (deskRequest != null) {
+            dateTarget = null
+            chatTarget = null
+            noticeOwner = null
+            noticeSeq = 0L
+            return
+        }
+        intent.getStringExtra(DATE_TARGET)?.let {
+            chatTarget = null
+            noticeSeq = 0L
+            noticeOwner = null
+            dateTarget = it
+            return
+        }
         intent.getStringExtra(CHAT_TARGET)?.let {
+            dateTarget = null
             noticeOwner = it
             noticeSeq = intent.getLongExtra(CHAT_SEQ, 0L)
             chatTarget = it
@@ -107,13 +177,45 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle): Unit {
         super.onSaveInstanceState(outState)
+        protection.save(outState)
+        outState.putString(DESK_TARGET, deskRequest?.target)
+        outState.putString("deskMode", deskRequest?.mode?.name)
+        outState.putString(DATE_TARGET, dateTarget)
         outState.putString(CHAT_TARGET, chatTarget)
         outState.putLong(CHAT_SEQ, noticeSeq)
         outState.putString("noticeOwner", noticeOwner)
     }
 
+    /** 只在可见窗口发起麦克风服务，已连接的语音由服务接管。 */
+    override fun onStart(): Unit {
+        protection.start()
+        super.onStart()
+        SleepVoiceHost.visible = true
+    }
+
+    override fun onStop(): Unit {
+        protection.stop()
+        SleepVoiceHost.visible = false
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        protection.restore(savedInstanceState)
+        protection.window(DeviceLock.state.value)
+        lifecycleScope.launch {
+            DeviceLock.state.collect { state ->
+                protection.window(state)
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) protection.updatePicker()
+            }
+        }
+        deskRequest = if (savedInstanceState == null) intent.deskLaunch() else {
+            val mode = DeskMode.entries.find { it.name == savedInstanceState.getString("deskMode") }
+            val target = savedInstanceState.getString(DESK_TARGET)
+            if (mode != null && target != null) DeskLaunch(target, mode) else null
+        }
+        dateTarget = if (savedInstanceState == null) intent.getStringExtra(DATE_TARGET)
+            else savedInstanceState.getString(DATE_TARGET)
         chatTarget = if (savedInstanceState == null) intent.getStringExtra(CHAT_TARGET)
             else savedInstanceState.getString(CHAT_TARGET)
         noticeSeq = savedInstanceState?.getLong(CHAT_SEQ) ?: intent.getLongExtra(CHAT_SEQ, 0L)
@@ -127,6 +229,35 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         setContent {
+            val actual by DeviceLock.state.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.CREATED)
+            val state = protection.display(actual)
+            val pages = rememberSaveableStateHolder()
+            val call by calls.state.collectAsStateWithLifecycle()
+            // 挂断后的前台服务清理不能随锁页暂停。
+            DisposableEffect(calls) {
+                calls.setOnSessionEnded { MediaShareService.stop(this@MainActivity) }
+                onDispose { calls.setOnSessionEnded {} }
+            }
+            if (state.locked) {
+                FluentGlassTheme {
+                    LockScreen(LockArea.App, protection::unlock, {
+                        if (call.phase != Phase.Idle) Action("挂断", "lock.hang") { calls.hangUp() }
+                    })
+                }
+            } else CompositionLocalProvider(
+                LocalLock provides state,
+                LocalUnlock provides protection::unlock,
+                LocalPickerScope provides protection::register,
+                LocalConfigureLock provides protection::configure,
+            ) {
+                pages.SaveableStateProvider("main") { UnlockedContent(covered = actual != state) }
+            }
+        }
+    }
+
+    @Composable
+    /** 选择器被安全窗口遮住时不消费深链、不标记已读，验证完成再处理。 */
+    private fun UnlockedContent(covered: Boolean): Unit {
             val theme by prefs.theme.collectAsStateWithLifecycle(ThemeConfig())
             val privacy by prefs.privacy.collectAsStateWithLifecycle(Privacy())
             val member by sync.member.collectAsStateWithLifecycle()
@@ -138,28 +269,32 @@ class MainActivity : ComponentActivity() {
                 api.sessions.map { it?.sessionId }.distinctUntilChanged().drop(1).filterNotNull()
                     .collect { updates.login() }
             }
-            var myAvatarFile by remember { mutableStateOf<File?>(null) }
-            var partnerAvatarFile by remember { mutableStateOf<File?>(null) }
-            val avatarDir = remember { File(cacheDir, "avatars") }
+            val avatarOwner = remember(session?.sessionId, member.key) { session?.sessionId to member.key }
+            var myAvatarFile by remember(avatarOwner) { mutableStateOf<File?>(null) }
+            var partnerAvatarFile by remember(avatarOwner) { mutableStateOf<File?>(null) }
             val myAvatarId = session?.user?.avatarUrl.orEmpty()
             val partnerAvatarId = member.partnerAvatar
-            LaunchedEffect(myAvatarId) {
-                myAvatarFile = if (myAvatarId.isBlank()) null
-                else runCatching { api.cachedMedia(myAvatarId, avatarDir) }.getOrNull()
+            // 两个头像由当前导航宿主持有，切换标签期间也会从同一文件重新解码。
+            DisposableEffect(myAvatarFile, partnerAvatarFile) {
+                val mine = myAvatarFile?.let(MediaUse::pin)
+                val partner = partnerAvatarFile?.let(MediaUse::pin)
+                onDispose { mine?.close(); partner?.close() }
             }
-            LaunchedEffect(partnerAvatarId) {
+            LaunchedEffect(avatarOwner, myAvatarId) {
+                myAvatarFile = if (myAvatarId.isBlank()) null
+                else try { sync.cache.download(member, DownloadFolder.Avatar, myAvatarId) }
+                catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
+            }
+            LaunchedEffect(avatarOwner, partnerAvatarId) {
                 partnerAvatarFile = if (partnerAvatarId.isBlank()) null
-                else runCatching { api.cachedMedia(partnerAvatarId, avatarDir) }.getOrNull()
+                else try { sync.cache.download(member, DownloadFolder.Avatar, partnerAvatarId) }
+                catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
             }
             val scope = rememberCoroutineScope()
+            var sleepPrompt by remember(member.key, member.writable, session?.sessionId, calling) { mutableStateOf(false) }
             var pendingMode by remember { mutableStateOf(SessionMode.Listen) }
             var pendingFocused by remember { mutableStateOf(false) }
             var pendingUrgent by remember { mutableStateOf(false) }
-
-            DisposableEffect(calls) {
-                calls.setOnSessionEnded { MediaShareService.stop(this@MainActivity) }
-                onDispose { calls.setOnSessionEnded {} }
-            }
 
             val projectionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
                 val data = res.data
@@ -196,6 +331,11 @@ class MainActivity : ComponentActivity() {
             }
 
             fun launchCompanion(mode: SessionMode, focused: Boolean, urgent: Boolean) {
+                // 睡眠陪伴不得进入投屏或系统音频授权链路。
+                if (mode == SessionMode.Sleep) {
+                    if (!calling && !focused && member.writable) sleepPrompt = true
+                    return
+                }
                 pendingMode = mode
                 pendingFocused = focused
                 pendingUrgent = urgent
@@ -231,26 +371,57 @@ class MainActivity : ComponentActivity() {
                 }
             }
             FluentGlassTheme(theme) {
-                var minimizedCall by rememberSaveable { mutableStateOf(false) }
+                var minimizedCall by rememberSaveable(call.sleepId) { mutableStateOf(false) }
                 val reading by sync.reading.collectAsStateWithLifecycle()
-                val target = if (noticeOwner == member.key && noticeSeq > 0) NoticeJump(noticeSeq) {
+                val target = if (!covered && noticeOwner == member.key && noticeSeq > 0) NoticeJump(noticeSeq) {
                     noticeSeq = 0L
                     noticeOwner = null
                 } else null
+                val sid = session?.sessionId.orEmpty()
+                val sharing = call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle
+                val canOpenDesk = member.uid == session?.user?.id && member.writable && !sharing
+                var desk by remember(member.key, sid, canOpenDesk) { mutableStateOf(false) }
+                var deskMode by remember(member.key, sid, canOpenDesk) { mutableStateOf<DeskMode?>(null) }
+                // 冷启动等待登录与配对恢复，随后按会话、配对和此刻的安静时段再次验证。
+                LaunchedEffect(deskRequest, member.key, sid, canOpenDesk, covered) {
+                    if (covered) return@LaunchedEffect
+                    val request = deskRequest ?: return@LaunchedEffect
+                    if (member.uid.isBlank() || sid.isBlank()) return@LaunchedEffect
+                    if (!desk && canOpenDesk && request.target == deskTarget(member, sid)) safely {
+                        val hours = sync.deskLocal(member, sid).settings.hours
+                        val time = now()
+                        if (hours.permits(time, time, ZoneId.systemDefault())) {
+                            deskMode = request.mode
+                            desk = true
+                        }
+                    }
+                    deskRequest = null
+                }
                 CompositionLocalProvider(
-                    LocalChatCovered provides (calling && !minimizedCall),
+                    LocalMoment provides if (canOpenDesk && sid.isNotBlank()) key(member.key, sid) {
+                        rememberMoments(sync, api, member, sid)
+                    } else null,
+                    LocalOpenDesk provides if (canOpenDesk) ({ deskMode = null; desk = true }) else null,
+                    LocalChatCovered provides (covered || (calling && !minimizedCall)),
                     LocalNoticeJump provides target,
                     LocalChatUnread provides if (reading.owner == member.key) reading.count else 0,
+                    LocalBackupSheet provides { close ->
+                        if (member.writable && member.uid == session?.user?.id && sid.isNotBlank() && !sharing)
+                            BackupRoute(member, sid, protection::registerAreas, close)
+                        else LaunchedEffect(Unit) { close() }
+                    },
                     LocalUpdateCard provides {
                         val progress by updates.state.collectAsStateWithLifecycle()
                         AboutUpdates(updates.running, updates.installId, updates.lastCheck, progress, updates::check)
                     },
                     LocalMember provides member,
+                    LocalMediaIO provides mediaIO,
                     LocalUserName provides session?.user?.nickname.orEmpty().ifBlank { "我" },
                     LocalPartnerName provides member.partnerName,
                     LocalMyAvatarFile provides myAvatarFile,
                     LocalPartnerAvatarFile provides partnerAvatarFile,
                     LocalContentColor provides MaterialTheme.colorScheme.onSurface,
+                    LocalSleepVoice provides (call.mode == SessionMode.Sleep && call.phase != Phase.Ringing),
                     LocalStartCompanion provides ::launchCompanion,
                 ) {
                     val light = !LocalFluentPalette.current.dark
@@ -278,7 +449,9 @@ class MainActivity : ComponentActivity() {
                                             member.writable && !(call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle)
                                         },
                                         onInChatChanged = chatAlerts::chatVisible,
-                                        notificationTarget = chatTarget,
+                                        dateTarget = dateTarget.takeUnless { covered },
+                                        onDateHandled = { dateTarget = null },
+                                        notificationTarget = chatTarget.takeUnless { covered },
                                         onNotificationHandled = { chatTarget = null },
                                     ) { tab, back, dial, consumed, links ->
                                     val references = LocalChatLinks.current
@@ -310,6 +483,15 @@ class MainActivity : ComponentActivity() {
                                             onPendingCycleConsumed = links.consumeCycle,
                                             hideCycleCards = call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle,
                                             quoteMemory = quotes,
+                                            openLife = links.openLifeTarget,
+                                            commandContent = { form, finish ->
+                                                when (form) {
+                                                    is CommandForm.Budget -> BudgetCommandRoute(form, finish)
+                                                    is CommandForm.Calendar, is CommandForm.Product ->
+                                                        LifeCommandRoute(form, active.sessionId, finish)
+                                                }
+                                            },
+                                            batchContent = { id, close -> ChatBillRoute(id, close) },
                                         )
                                         Tab.Plaza -> PlazaRoute(
                                             targetPostId = links.plazaTargetId,
@@ -320,16 +502,35 @@ class MainActivity : ComponentActivity() {
                                                 references?.quoteOrLegacy("post", post.id, legacy) ?: legacy()
                                             },
                                         )
-                                        Tab.Finance -> FinanceRoute(
-                                            targetTransactionId = links.financeTargetId,
-                                            targetTransactionTick = links.financeTargetTick,
-                                            onTransactionTargetConsumed = links.consumeFinanceTarget,
-                                            onQuoteToChat = { tx ->
-                                                val legacy = { links.openTransactionQuote(tx) }
-                                                references?.quoteOrLegacy("transaction", tx.id, legacy) ?: legacy()
+                                        Tab.Finance -> if (!needsUnlock(LockArea.Ledger)) {
+                                            PickerScope(LockArea.Ledger)
+                                            FinanceRoute(
+                                                targetTransactionId = links.financeTargetId,
+                                                targetTransactionTick = links.financeTargetTick,
+                                                onTransactionTargetConsumed = links.consumeFinanceTarget,
+                                                onQuoteToChat = { tx ->
+                                                    val legacy = { links.openTransactionQuote(tx) }
+                                                    references?.quoteOrLegacy("transaction", tx.id, legacy) ?: legacy()
+                                                },
+                                            )
+                                        }
+                                        Tab.Life -> if (call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle) {
+                                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                Muted("正在共享屏幕，结束共享后可查看生活日历")
+                                            }
+                                        } else LifeHomeRoute(links.openAnniversary, links.openChat, links.openFinance,
+                                            active.sessionId, active.user.gender == "female",
+                                            checkout = { rows, back ->
+                                                ProtectedSheet(LockArea.Ledger, back) {
+                                                    CheckoutRoute(rows, active.sessionId, back, links.openFinanceTransaction)
+                                                }
                                             },
-                                        )
-                                        Tab.Anniversary -> AnniversaryRoute()
+                                            openTransaction = links.openFinanceTransaction, budgets = ::travelBudgets,
+                                            movie = { close ->
+                                                ProtectedSheet(LockArea.Album, close) { MovieRoute(active.sessionId, close) }
+                                            },
+                                            linked = links.lifeTarget, closeLinked = links.closeLifeTarget)
+                                        Tab.Anniversary -> AnniversaryRoute(back)
                                         Tab.Me -> {
                                             // 一起看可以最小化，投屏发起方不能把私人日历和编辑弹窗投给对方。
                                             if (call.mode == SessionMode.Watch && call.isHost && call.phase != Phase.Idle) {
@@ -345,13 +546,33 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    if (call.phase != Phase.Idle || call.error.isNotEmpty()) {
+                    val sleep = call.takeIf { it.mode == SessionMode.Sleep }
+                    var wake by remember(member.key, sid, canOpenDesk) { mutableStateOf(false) }
+                    val fullSleep = sleep != null && !(minimizedCall && sleep.phase == Phase.Connected)
+                    if ((sleepPrompt || fullSleep) && canOpenDesk) key(member.key, sid, sleep?.sleepId) {
+                        SleepPanel(sleep, grant = {
+                            sleepPrompt = false
+                            if (sleep == null) calls.sleep.invite(member, sid)
+                            else calls.sleep.accept(sleep.sleepId, member, sid)
+                        }, end = {
+                            sleepPrompt = false
+                            if (sleep != null && calls.state.value.sleepId == sleep.sleepId) calls.hangUp()
+                        }, mute = calls::toggleMute, minimize = { minimizedCall = true },
+                            timer = { minutes -> sleep?.let { calls.sleep.timer(it.sleepId, minutes) } },
+                            wake = { wake = true })
+                    } else if (!fullSleep && (calling || call.error.isNotEmpty())) {
                         CallPanel(call, calls, minimizedCall) { minimizedCall = it }
                     }
-                    if (!calling) UpdateHost()
+                    // 留言独立于通话生命期，定时挂断不会丢掉正在编辑的文字。
+                    if (wake && canOpenDesk) key(member.key, sid) {
+                        WakeMessage({ action -> sync.scheduled.update(member.key, sid, action) }) { wake = false }
+                    }
+                    if (desk && canOpenDesk) key(member.key, sid, deskMode) {
+                        DeskRoute(sync, api, member, sid, deskMode) { desk = false }
+                    }
+                    if (!calling && !covered) UpdateHost()
                 }
             }
-        }
     }
     /** 同一版本只自动拉起一次系统安装器，拒绝或取消后等待用户重试。 */
     @Composable
@@ -405,6 +626,7 @@ private fun Connecting(logout: suspend () -> Unit) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator()
             Text("正在同步配对信息…")
+            Muted("联网核实配对后，可在传情页恢复本机草稿", Modifier.testTag("connecting.desk"))
             Action("退出登录", "connecting.logout") { scope.launch { safely { logout() } } }
         }
     }
@@ -414,15 +636,16 @@ private fun Connecting(logout: suspend () -> Unit) {
 internal enum class Tab(val label: String, val icon: ImageVector) {
     Home("此刻", Icons.Rounded.Home), Chat("聊天", Icons.Rounded.ChatBubble),
     Plaza("广场", Icons.Rounded.AutoAwesome), Finance("账本", Icons.Rounded.AccountBalanceWallet),
-    Anniversary("纪念", Icons.Rounded.Favorite), Me("我的", Icons.Rounded.Person),
+    Life("生活", Icons.Rounded.CalendarMonth), Anniversary("纪念", Icons.Rounded.Favorite), Me("我的", Icons.Rounded.Person),
     Settings("设置", Icons.Rounded.Settings)
 }
 
 /** 手机底栏与平板侧栏共用五项，聊天和设置仍为独立页面。 */
-internal val mainTabs = listOf(Tab.Home, Tab.Plaza, Tab.Finance, Tab.Anniversary, Tab.Me)
+internal val mainTabs = listOf(Tab.Home, Tab.Plaza, Tab.Finance, Tab.Life, Tab.Me)
 
 internal fun destinations(active: Tab, settings: Boolean): List<Tab> = buildList {
     add(Tab.Home)
+    if (active == Tab.Anniversary) add(Tab.Life)
     if (active != Tab.Home) add(active)
     if (settings) add(Tab.Settings)
 }
@@ -430,9 +653,14 @@ internal fun destinations(active: Tab, settings: Boolean): List<Tab> = buildList
 /** [openChat] 直接进入聊天，各引用入口另行传递引用内容和回跳位置。 */
 internal data class CrossTabLinks(
     val openChat: () -> Unit,
+    val openAnniversary: () -> Unit,
+    val openFinance: () -> Unit,
     val pendingCycle: PendingCycleCard? = null,
     val consumeCycle: () -> Unit,
     val openCycle: (PendingCycleCard) -> Unit,
+    val lifeTarget: ChatLifeTarget? = null,
+    val openLifeTarget: (ChatLifeTarget) -> Unit,
+    val closeLifeTarget: () -> Unit,
     val pendingLifeText: String? = null,
     val consumeLifeText: () -> Unit = {},
     val pendingQuestionQuote: QuotedQuestion? = null,
@@ -465,6 +693,8 @@ internal fun Dashboard(
     notificationTarget: String? = null,
     onNotificationHandled: () -> Unit = {},
     lifeSession: String? = null,
+    dateTarget: String? = null,
+    onDateHandled: () -> Unit = {},
     content: @Composable (Tab, () -> Unit, Boolean, () -> Unit, CrossTabLinks) -> Unit,
 ) {
     val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
@@ -474,6 +704,7 @@ internal fun Dashboard(
     var settings by rememberSaveable { mutableStateOf(false) }
     var dial by rememberSaveable { mutableStateOf(false) }
     // 只在当前会话内交给聊天编辑器，不写入 SavedState，也不自动发送。
+    var lifeTarget by remember(lifeSession) { mutableStateOf<ChatLifeTarget?>(null) }
     var pendingLifeText by remember(lifeSession) { mutableStateOf<String?>(null) }
     var pendingQuestionQuote by remember { mutableStateOf<QuotedQuestion?>(null) }
     var pendingPostQuote by remember { mutableStateOf<QuotedPost?>(null) }
@@ -494,6 +725,7 @@ internal fun Dashboard(
         }
     }
     val stack = destinations(current, settings)
+    val activeTab = if (current == Tab.Anniversary) Tab.Life else current
     val floating = !tablet && !settings && current != Tab.Chat && !WindowInsets.isImeVisible
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -502,6 +734,7 @@ internal fun Dashboard(
 
     // 在聊天输入框移出组合前结束系统编辑会话，保留 ViewModel 中的草稿。
     fun select(tab: Tab) {
+        if (tab != Tab.Life) lifeTarget = null
         if (tab != Tab.Chat) pendingCycle = null
         if (stack.last() == Tab.Chat && tab != Tab.Chat) {
             focus.clearFocus(force = true)
@@ -522,8 +755,16 @@ internal fun Dashboard(
             onNotificationHandled()
         }
     }
+    // 外部入口只能选中已配对的同一账号。失效请求也要消费，切号后不能重放。
+    LaunchedEffect(dateTarget) {
+        if (dateTarget != null) {
+            if (dateTarget == owner && dateTarget.isNotBlank()) select(Tab.Anniversary)
+            onDateHandled()
+        }
+    }
     fun back() {
         if (settings) select(current)
+        else if (current == Tab.Anniversary) select(Tab.Life)
         else if (current == Tab.Chat) select(previousTab)
         else select(Tab.Home)
     }
@@ -562,6 +803,8 @@ internal fun Dashboard(
     }
     val links = CrossTabLinks(
         openChat = { select(Tab.Chat) },
+        openAnniversary = { select(Tab.Anniversary) },
+        openFinance = { select(Tab.Finance) },
         pendingCycle = pendingCycle,
         consumeCycle = { pendingCycle = null },
         openCycle = { card ->
@@ -591,6 +834,14 @@ internal fun Dashboard(
         openDailyQuestion = ::openDailyQuestion,
         openPlazaPost = ::openPlazaPost,
         openFinanceTransaction = ::openFinanceTransaction,
+        lifeTarget = lifeTarget,
+        openLifeTarget = { target ->
+            if (!lifeSession.isNullOrBlank() && target.owner == owner) {
+                lifeTarget = target
+                select(Tab.Life)
+            }
+        },
+        closeLifeTarget = { lifeTarget = null },
     )
 
     LifeHost(lifeSession, onChatDraft = { text ->
@@ -599,7 +850,7 @@ internal fun Dashboard(
     }) {
     CompositionLocalProvider(LocalTablet provides tablet, LocalOpenSettings provides { select(Tab.Settings) }) {
         Row(Modifier.fillMaxSize()) {
-            if (tablet) TabletRail(stack.last(), ::select) { select(Tab.Chat); dial = true }
+            if (tablet) TabletRail(if (settings) Tab.Settings else activeTab, ::select) { select(Tab.Chat); dial = true }
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 NavDisplay(backStack = stack, onBack = { back() },
                     // 普通切页不交叉淡化，预测返回只移动上层，不改变其透明度。
@@ -633,7 +884,7 @@ internal fun Dashboard(
                     .fillMaxWidth().height(61.dp).testTag("nav.capsule"), pill = true) {
                     Row(Modifier.fillMaxSize().padding(6.dp)) {
                         mainTabs.forEach { tab ->
-                            Destination(tab, tab == current, Modifier.weight(1f).fillMaxHeight()) { select(tab) }
+                            Destination(tab, tab == activeTab, Modifier.weight(1f).fillMaxHeight()) { select(tab) }
                         }
                     }
                 }

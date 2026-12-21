@@ -21,7 +21,7 @@ import (
 	"com.anki.loomi/server/internal/store"
 )
 
-// A work item sends exactly one independent model request. The question remains in its original scope, while generated answers go to chat.
+// A work item sends exactly one independent model request. The question remains in its original scope, with chat delivery restricted to legacy jobs.
 type reviewJob struct {
 	question     string
 	report       review
@@ -86,6 +86,13 @@ func summary(ctx context.Context, t *sql.Tx, s reviewSession, r review, at time.
 		if err = rows.Scan(&when, &entry.Currency, &entry.Kind, &entry.Category, &entry.Cents, &entry.Mine); err != nil {
 			return out, err
 		}
+		// The private cloud report uses booked cash flows, never device-only adjustments.
+		if r.private {
+			switch strings.TrimSpace(entry.Category) {
+			case "期初", "还款本金", "还款", "信用卡还款", "转账", "转入", "转出", "对账补差":
+				continue
+			}
+		}
 		entry.Date = time.Unix(when, 0)
 		entries = append(entries, entry)
 	}
@@ -98,7 +105,7 @@ func summary(ctx context.Context, t *sql.Tx, s reviewSession, r review, at time.
 // prepareJobs separates personal and shared data before computing any model input.
 func (d *DB) prepareJobs(ctx context.Context, t *sql.Tx, s reviewSession, q analysis.Request, at time.Time) ([]reviewJob, error) {
 	if q.ReportID != "" {
-		if q.RetryID != "" {
+		if s.private || q.RetryID != "" {
 			return nil, errChanged
 		}
 		return d.followup(ctx, t, s, q)
@@ -115,7 +122,7 @@ func (d *DB) prepareJobs(ctx context.Context, t *sql.Tx, s reviewSession, q anal
 		if len(accounts) == 0 {
 			continue
 		}
-		r := review{owner: s.uid, created: at.Unix(), shared: i == 1, data: storedReview{Month: q.Month, Accounts: accounts}}
+		r := review{private: s.private, owner: s.uid, created: at.Unix(), shared: i == 1, data: storedReview{Month: q.Month, Accounts: accounts}}
 		data, e := summary(ctx, t, s, r, at, q.Details)
 		if e != nil {
 			return nil, e
@@ -152,6 +159,10 @@ func (d *DB) followup(ctx context.Context, t *sql.Tx, s reviewSession, q analysi
 		return nil, store.Forbidden
 	}
 	r := rows[index]
+	// Even the owner cannot feed a private report into the auto-publishing Q&A flow.
+	if r.private {
+		return nil, store.Forbidden
+	}
 	scopes := []review{r}
 	if q.Combined {
 		if r.shared {
@@ -211,14 +222,16 @@ func previewText(s reviewSession, jobs []reviewJob) string {
 		scope := "我的账户"
 		if job.report.shared {
 			scope = "共同账户"
-			if !s.state.Testing {
+			if !job.report.private && !s.state.Testing {
 				scope += " · 双方可见"
 			}
 		}
 		if len(job.data) == 2 {
 			scope = "合并追问"
 		}
-		if !s.state.Testing {
+		if job.report.private {
+			scope += " · 仅本人预览，不自动分享"
+		} else if !s.state.Testing {
 			scope += " · 生成结果自动发送至两人聊天"
 		}
 		text.WriteString(scope + "\n")

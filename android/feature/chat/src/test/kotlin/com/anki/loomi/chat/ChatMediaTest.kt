@@ -32,6 +32,23 @@ class ChatMediaTest {
         attachmentsJson = codec.encodeToString(listOf(attachment)),
     )
 
+    /** 手动加载期间的撤回应阻止原件重新发布。 */
+    @Test fun manualDownloadChecksAccessAfterFetch(): Unit = runTest {
+        val target = temporary.newFile("voice.bin")
+        var visible = true
+        val result = loadManualMedia({ visible }, {
+            target.writeText("temporary")
+            visible = false
+            target
+        }) { file ->
+            if (!visible) file.delete()
+            visible
+        }
+        assertNull(result)
+        assertFalse(target.exists())
+        assertNull(loadManualMedia({ false }, { error("已撤回") }) { true })
+    }
+
     /** 同一批可以分别取消，文件音频保持文件类型，并且拒绝越界和日历冲突。 */
     @Test fun batchCreatesIndividualJobsAndLimitsSelection(): Unit {
         val jobs = standaloneTransfers(owner, listOf(photo, audio), 1000)
@@ -125,7 +142,10 @@ class ChatMediaTest {
         }
         val file = cachedAttachment(cache, "full") { it.writeText("complete") }
         assertEquals("complete", file?.readText())
+        // 命中已存在原件也必须更新上次使用记录，不能按首次下载时间提前淘汰。
+        requireNotNull(file).setLastModified(1000)
         assertEquals(file, cachedAttachment(cache, "full") { throw AssertionError("重复下载") })
+        assertTrue(file.lastModified() > 1000L)
         assertEquals(file, cachedAttachment(cache, "full", null))
         assertFalse(attachmentId.matches("../file"))
     }

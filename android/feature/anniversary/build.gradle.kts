@@ -1,6 +1,7 @@
 plugins {
     alias(libs.plugins.library)
     alias(libs.plugins.compose)
+    alias(libs.plugins.serialization)
 }
 
 android {
@@ -23,4 +24,5 @@ dependencies {
     debugImplementation(libs.tooling)
     testImplementation(libs.junit)
     testImplementation(libs.cortest)
+    testImplementation(libs.mockito)
 }

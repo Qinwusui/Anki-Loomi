@@ -3,12 +3,21 @@ package httpapi
 import (
 	"com.anki.loomi/server/internal/store"
 	"context"
+	"errors"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"strings"
 )
 
 func (a *API) shared(v *gin.RouterGroup) {
 	v.GET("/couple", route(a.couple))
+	v.POST("/focus/duo", route(a.duoFocus))
+	v.POST("/lines", route(a.lines))
+	v.POST("/quiz", route(a.quiz))
+	v.POST("/ldr/moment", route(a.moment))
+	v.POST("/ldr/notes", route(a.desk))
+	v.POST("/backup/drafts", route(a.backupDrafts))
+	v.POST("/ldr/board", route(a.board))
 	v.PUT("/couple/meta", route(a.coupleMeta))
 	v.PUT("/plaza/space", route(a.plazaSpace))
 	for _, path := range []string{"invite", "join", "unbind", "unbind/cancel"} {
@@ -26,11 +35,13 @@ func (a *API) shared(v *gin.RouterGroup) {
 			return nil, limited
 		}
 	}))
+	v.GET("/chat/scheduled", route(a.scheduled))
+	v.POST("/chat/scheduled", route(a.scheduled))
 	v.POST("/chat/media/send", route(a.sendAttachments))
 	v.POST("/chat/media/cancel", route(a.cancelAttachments))
 	v.GET("/media/sign/:id", route(a.sign))
 	v.GET("/media/download/:id", route(a.download))
-	for _, path := range []string{"chat/messages", "plaza/posts", "plaza/posts/:id/reactions", "plaza/albums", "plaza/albums/:id/photos", "plaza/guestbook", "finance/accounts", "finance/transactions", "anniversaries", "ldr/daily", "ldr/capsules", "ldr/footprints", "ldr/wishes", "ldr/cowatch"} {
+	for _, path := range []string{"chat/messages", "plaza/posts", "plaza/posts/:id/reactions", "plaza/albums", "plaza/albums/:id/photos", "plaza/guestbook", "finance/accounts", "finance/assets", "finance/jars", "finance/places", "finance/transactions", "calendar", "habits", "chores", "todos", "anniversaries", "ldr/daily", "ldr/capsules", "ldr/footprints", "ldr/wishes", "ldr/cowatch"} {
 		v.GET("/"+path, route(a.data))
 		v.POST("/"+path, route(a.data))
 	}
@@ -54,6 +65,8 @@ func (a *API) shared(v *gin.RouterGroup) {
 	v.GET("/location/share", route(a.locationShare))
 	v.PUT("/location/share", route(a.locationShare))
 	v.PUT("/location/fix", route(a.locationFix))
+	v.GET("/location/meeting", route(a.meeting))
+	v.PUT("/location/meeting", route(a.meeting))
 	v.GET("/finance/summary", route(a.data))
 	v.GET("/chat/reactions", route(a.data))
 	for _, path := range []string{"chat/messages/:id/recall", "chat/messages/:id/reactions", "chat/read", "focus/start", "focus/stop", "ldr/nudge"} {
@@ -86,10 +99,23 @@ func (a *API) couple(c *gin.Context) (any, error) {
 		action = "cancel"
 	}
 	pair, e := a.Pairs.Pair(c.Request.Context(), user(c).ID, action, arg)
+	// Only a fresh, authenticated lookup can authorize clearing local history.
+	// A generic proxy/NoRoute 404 has no challenge response. Older clients keep the same status.
+	if action == "get" {
+		c.Header("Cache-Control", "no-store")
+		if errors.Is(e, store.Missing) {
+			challenge := c.GetHeader("X-Loomi-Pair-Check")
+			if id, err := uuid.Parse(challenge); err == nil && id.String() == challenge {
+				c.Header("X-Loomi-Unpaired", challenge)
+			}
+		}
+	}
 	if e == nil && action == "unbind" {
+		a.Hub.RevokeVoice(pair.ID)
 		// Every unbind invalidates both screens, even when neither user shared.
 		// Uniform delivery reveals nothing about either user's history or grants.
 		a.Hub.Publish(pair, "", "cycle.changed", nil)
+		a.Hub.Publish(pair, "", "moment.changed", nil)
 		// Both consent revisions were invalidated in the same transaction as cooling.
 		a.Hub.Publish(pair, pair.A, "presence.location", nil)
 		a.Hub.Publish(pair, pair.B, "presence.location", nil)
@@ -172,6 +198,7 @@ func (a *API) data(c *gin.Context) (any, error) {
 	var op func(context.Context, store.Group) (any, error)
 	var event string
 	fresh := true
+	purchase := false
 	param := c.Param("id")
 	switch path {
 	case "chat/messages":
@@ -183,6 +210,9 @@ func (a *API) data(c *gin.Context) (any, error) {
 			event = "chat.message"
 			op = func(ctx context.Context, g store.Group) (any, error) {
 				var row store.Row
+				if expected := c.Query("couple_id"); expected != "" && expected != g.Pair.ID {
+					return nil, store.Forbidden
+				}
 				row, fresh, e = g.Chat.Send(ctx, *m)
 				return row, e
 			}
@@ -232,20 +262,7 @@ func (a *API) data(c *gin.Context) (any, error) {
 	case "presence/me":
 		op = func(ctx context.Context, g store.Group) (any, error) { return g.Social.OwnPresence(ctx) }
 	case "ldr/nudge":
-		var nudgeRow store.Row
-		var nudgePair store.Pair
-		e := a.Pairs.Within(ctx, uid, true, func(g store.Group) error {
-			nudgePair = g.Pair
-			var err error
-			nudgeRow, err = g.Chat.NudgeMessage(ctx)
-			return err
-		})
-		if e != nil {
-			return nil, e
-		}
-		a.Hub.Publish(nudgePair, uid, "chat.message", nudgeRow)
-		a.Hub.Publish(nudgePair, uid, "ldr.nudge", gin.H{"ok": true})
-		return gin.H{"ok": true, "id": nudgeRow["id"], "seq": nudgeRow["seq"]}, nil
+		return a.sendNudge(ctx, uid, "", "")
 	case "plaza/posts":
 		x, e := body[store.Post](c, write)
 		if e != nil {
@@ -319,6 +336,93 @@ func (a *API) data(c *gin.Context) (any, error) {
 		op = func(ctx context.Context, g store.Group) (any, error) {
 			return gin.H{"deleted": true, "id": param}, g.Social.DeleteGuestbook(ctx, param)
 		}
+	case "finance/places":
+		var input *store.PlaceChange
+		if write {
+			input = new(store.PlaceChange)
+			if err := decodeLimit(c, input, 4096); err != nil {
+				return nil, err
+			}
+		}
+		op = func(ctx context.Context, g store.Group) (any, error) {
+			result, changed, err := g.Finance.Places(ctx, input)
+			fresh = changed
+			return result, err
+		}
+		event = "finance.event"
+	case "finance/jars":
+		var input *store.JarPatch
+		if write {
+			input = new(store.JarPatch)
+			if err := decodeLimit(c, input, 2<<20); err != nil {
+				return nil, err
+			}
+		}
+		op = func(ctx context.Context, g store.Group) (any, error) {
+			result, changed, err := g.Finance.Jars(ctx, input)
+			fresh = changed
+			return result, err
+		}
+		event = "finance.event"
+	case "calendar":
+		input, e := body[store.CalendarChange](c, write)
+		if e != nil {
+			return nil, e
+		}
+		op = func(ctx context.Context, g store.Group) (any, error) {
+			result, changed, err := g.Calendar.Calendar(ctx, input)
+			fresh = changed
+			return result, err
+		}
+		event = "calendar.changed"
+	case "habits":
+		input, e := body[store.HabitChange](c, write)
+		if e != nil {
+			return nil, e
+		}
+		op = func(ctx context.Context, g store.Group) (any, error) {
+			result, changed, err := g.Habits.Habits(ctx, input)
+			fresh = changed
+			return result, err
+		}
+		event = "habits.changed"
+	case "chores":
+		input, e := body[store.ChoreChange](c, write)
+		if e != nil {
+			return nil, e
+		}
+		op = func(ctx context.Context, g store.Group) (any, error) {
+			result, changed, err := g.Chores.Chores(ctx, input)
+			fresh = changed
+			return result, err
+		}
+		event = "chores.changed"
+	case "todos":
+		input, e := body[store.TodoChange](c, write)
+		if e != nil {
+			return nil, e
+		}
+		op = func(ctx context.Context, g store.Group) (any, error) {
+			result, changed, err := g.Todos.Todos(ctx, input)
+			purchase = len(result.Posted) > 0
+			fresh = changed
+			return result, err
+		}
+		event = "todos.changed"
+	case "finance/assets":
+		var input *store.AssetChange
+		if write {
+			input = new(store.AssetChange)
+			if err := decodeLimit(c, input, 2<<20); err != nil {
+				return nil, err
+			}
+		}
+		op = func(ctx context.Context, g store.Group) (any, error) {
+			result, changed, err := g.Finance.Assets(ctx, input)
+			fresh = changed
+			return result, err
+		}
+		event = "finance.event"
 	case "finance/accounts":
 		x, e := body[store.Account](c, write)
 		if e != nil {
@@ -415,11 +519,53 @@ func (a *API) data(c *gin.Context) (any, error) {
 		}
 	}
 	if write && event != "" && fresh {
-		a.Hub.Publish(pair, uid, event, result)
+		// Only invalidate the ledger. Investment details belong on the authorized read path.
+		payload := result
+		if path == "calendar" || path == "habits" || path == "chores" || path == "todos" || path == "finance/assets" || path == "finance/jars" || path == "finance/places" {
+			payload = nil
+		}
+		a.Hub.Publish(pair, uid, event, payload)
+		if purchase {
+			a.Hub.Publish(pair, uid, "finance.event", nil)
+		}
 	}
 	switch path {
 	case "presence", "presence/partner", "presence/me":
 		return store.ClientPresence(result.(store.Row), locationV2(c)), nil
 	}
 	return result, nil
+}
+
+// sendNudge preserves the original chat message and events for both entry points.
+func (a *API) sendNudge(ctx context.Context, uid, expected, requestID string) (any, error) {
+	fresh := true
+	var nudgeRow store.Row
+	var nudgePair store.Pair
+	e := a.Pairs.Within(ctx, uid, true, func(g store.Group) error {
+		if expected != "" && g.Pair.ID != expected {
+			return store.Forbidden
+		}
+		nudgePair = g.Pair
+		var err error
+		if expected == "" {
+			nudgeRow, err = g.Chat.NudgeMessage(ctx)
+			return err
+		}
+		// Desktop retries use the chat transaction's UUIDv7 reservation and unique client_msg_id.
+		// Never acknowledge a different message or resurrect a recall with the same key.
+		const text = "[[loomi:nudge]]"
+		nudgeRow, fresh, err = g.Chat.Send(ctx, store.Message{ClientMsgID: requestID, MsgType: "text", ContentMD: text})
+		if err == nil && !fresh && (nudgeRow["msg_type"] != "text" || nudgeRow["content_md"] != text || nudgeRow["recalled_at"] != nil) {
+			return store.Conflict
+		}
+		return err
+	})
+	if e != nil {
+		return nil, e
+	}
+	if fresh {
+		a.Hub.Publish(nudgePair, uid, "chat.message", nudgeRow)
+		a.Hub.Publish(nudgePair, uid, "ldr.nudge", gin.H{"ok": true})
+	}
+	return gin.H{"ok": true, "id": nudgeRow["id"], "seq": nudgeRow["seq"]}, nil
 }

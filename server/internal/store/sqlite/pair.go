@@ -9,6 +9,7 @@ import (
 )
 
 type scope struct {
+	db       *DB
 	t        *sql.Tx
 	uid, cid string
 	now      int64
@@ -26,6 +27,15 @@ func (d *DB) Expire(ctx context.Context) error {
 			return err
 		}
 		if err := exec(ctx, t, "DELETE FROM ai_requests WHERE expires<=?", now); err != nil {
+			return err
+		}
+		if err := exec(ctx, t, "UPDATE pair_moments SET body=NULL,expires=0 WHERE body IS NOT NULL AND expires<=?", now); err != nil {
+			return err
+		}
+		if err := exec(ctx, t, "UPDATE pair_moments SET ticket=NULL WHERE ticket IS NOT NULL AND last_pat<=?", now-patTTL); err != nil {
+			return err
+		}
+		if err := expireTrend(ctx, t, now); err != nil {
 			return err
 		}
 		// Inactive users may never reopen the bot. Expire encrypted drafts and replay records too.
@@ -143,6 +153,12 @@ func (d *DB) Pair(ctx context.Context, uid, action, arg string) (store.Pair, err
 			e = change(ctx, t, "UPDATE couples SET status='cooling_off',cooling_until=? WHERE id=?", now+86400, p.ID)
 			// Invalidate even a pending first opt-in from either device before cancellation can reactivate the pair.
 			if e == nil {
+				if err := stopTrend(ctx, t, p.ID); err != nil {
+					return err
+				}
+				if err := exec(ctx, t, "UPDATE meetings SET place=NULL,proposer='',confirmed=0 WHERE couple=?", p.ID); err != nil {
+					return err
+				}
 				if err := revokeCycles(ctx, t, p); err != nil {
 					return err
 				}
@@ -188,8 +204,8 @@ func (d *DB) Within(ctx context.Context, uid string, write bool, fn func(store.G
 		if p.Status == "cooling_off" && write {
 			return store.Cooling
 		}
-		s := &scope{t, uid, p.ID, now, write}
-		return fn(store.Group{Pair: p, Chat: s, Attachments: s, Social: s, Finance: s, Location: s})
+		s := &scope{d, t, uid, p.ID, now, write}
+		return fn(store.Group{Drafts: s, Lines: lineScope{s, p.PartnerID, p.Status == "active"}, Quizzes: quizScope{s, p.PartnerID, p.Status == "active"}, Memories: memoryScope{s, p.PartnerID, p.Status == "active"}, Duo: duoScope{s, p.PartnerID, p.Status == "active"}, Moments: momentScope{s, p.PartnerID, p.Status == "active"}, Boards: boardScope{s, p.PartnerID, p.Status == "active"}, Desk: s, Scheduled: s, Habits: s, Chores: s, Todos: s, Calendar: s, Pair: p, Chat: s, Attachments: s, Social: s, Finance: s, Location: s})
 	})
 	if err != nil {
 		return err

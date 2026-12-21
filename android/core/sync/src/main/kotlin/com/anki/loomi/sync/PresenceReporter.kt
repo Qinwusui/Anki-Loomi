@@ -29,6 +29,8 @@ class Reporter(
     private val completed = MutableStateFlow(0L)
     private val live = LiveLocation(api, prefs, sampler, consent, foreground)
     val locationNotice: StateFlow<String> = consent.notice.asStateFlow()
+    /** 确认撤回后，即使页面退出也由应用作用域完成并核对结果。 */
+    val withdrawal: TrendWithdrawal by lazy { TrendWithdrawal(scope, sync.member, api.sessions, api::meeting) }
 
     /** 宿主暂停后取消采样；消息保活不会开启定位。 */
     fun foreground(active: Boolean): Unit { foreground.value = active }

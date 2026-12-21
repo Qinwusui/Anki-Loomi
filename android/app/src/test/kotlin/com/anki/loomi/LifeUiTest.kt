@@ -32,6 +32,20 @@ import org.robolectric.annotation.GraphicsMode
 class LifeUiTest {
     @get:Rule val ui = createComposeRule()
 
+    /** A candidate can open a review, never the outbound confirmation. */
+    @Test fun memoryReviewIsLocal(): Unit {
+        val events = mutableListOf<MemoryIntent>()
+        val item = MemorySuggestion("m", 10, MemoryValue(MemoryKind.Avoid, "我不吃辣"))
+        ui.setContent {
+            FluentGlassTheme {
+                MemorySheet(MemoryView(ready = true, suggestions = listOf(item)), { events.add(it) }, {})
+            }
+        }
+        ui.onNodeWithTag("memory.confirm").assertDoesNotExist()
+        ui.onNodeWithTag("memory.review.m").performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(listOf(MemoryIntent.Review(item)), events) }
+    }
+
     /** 功能页仅能请求预览，必须确认后才能生成。 */
     @Test fun inputCannotSkipPreview(): Unit {
         val events = mutableListOf<LifeIntent>()
@@ -100,6 +114,7 @@ class LifeUiTest {
             ui.onNodeWithTag(tag).performScrollTo().performClick()
         }
         ui.onNodeWithTag("open").performClick()
+        ui.onNodeWithTag("life.memories").assertExists()
         tap("life.tool.date")
         tap("life.preview")
         tap("life.confirm")

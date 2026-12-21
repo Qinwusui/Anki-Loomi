@@ -47,6 +47,16 @@ internal fun LifeHost(session: String?, onChatDraft: (String) -> Unit, content: 
     }
     CompositionLocalProvider(LocalLifeAI provides launcher) { content() }
     val start = opening ?: return
+    if (start.feature == "on_day") {
+        ProtectedSheet(LockArea.Album, { opening = null }) {
+            DayRoute(member, start.session) { opening = null }
+        }
+        return
+    }
+    if (start.feature == "memories") {
+        MemoryRoute(member, start.session) { opening = null }
+        return
+    }
     val vm = koinViewModel<LifeModel>(key = "life:${start.session}:${member.key}")
     val panel by vm.state.collectAsStateWithLifecycle()
     val send = remember(vm) { vm::accept }
@@ -59,7 +69,7 @@ internal fun LifeHost(session: String?, onChatDraft: (String) -> Unit, content: 
         onStopOrDispose { observer.cancel() }
     }
     Notices(vm.effects)
-    if (panel.session == start.session) CompositionLocalProvider(LocalLifeChatDraft provides onChatDraft) {
+    if (panel.session == start.session) CompositionLocalProvider(LocalLifeChatDraft provides onChatDraft, LocalLifeAI provides launcher) {
         LifeSheet(panel, send) { opening = null }
     }
 }
@@ -76,8 +86,21 @@ internal fun LifeSheet(s: LifePanel, send: (LifeIntent) -> Unit, close: () -> Un
         else -> tool?.label ?: "AI 生活助手"
     }
     FluentSheet(title, close, Modifier.testTag("life.sheet"), sheetGesturesEnabled = false) {
+        // 菜单选择、直接打开和历史草稿共用一道验证，覆盖原图、预览和两种导出。
+        val source = draft?.feature ?: tool?.key ?: s.form.feature
+        val area = protectedSource(source) ?: LockArea.Album.takeIf { draft?.photos?.isNotEmpty() == true }
+        if (needsUnlock(area)) {
+            Action("返回", "life.unlock.close", onClick = close)
+            return@FluentSheet
+        }
+        PickerScope(area)
         key(tool, draft?.id, preview) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
+                // Local memory management also works without a configured AI service.
+                val launcher = LocalLifeAI.current
+                if (tool == null && !preview && draft == null && launcher != null) {
+                    Action("助手记忆", "life.memories") { launcher.open("memories") }
+                }
                 if (s.busy) PillBadge("正在处理，请稍候…", Tone.Primary, Modifier.testTag("life.busy"))
                 s.remote.tasks.forEach { task ->
                     val label = LifeTool.entries.find { it.key == task.feature }?.label ?: "生活助手"
@@ -291,7 +314,13 @@ private fun LifePreview(s: LifePanel, send: (LifeIntent) -> Unit): Unit {
 private fun LifeHistory(drafts: List<LifeDraft>, send: (LifeIntent) -> Unit): Unit {
     if (drafts.isEmpty()) return
     GlassCard("历史草稿", "life.history") {
+        val lock = LocalLock.current
+        val gated = remember(drafts, lock) {
+            drafts.mapNotNull { protectedSource(it.feature) }.filterNot(lock::allowed).toSet()
+        }
+        gated.forEach { needsUnlock(it) }
         drafts.forEach { draft ->
+            if (protectedSource(draft.feature) in gated) return@forEach
             val date = remember(draft.createdAt) {
                 Instant.ofEpochSecond(draft.createdAt).atZone(ZoneId.systemDefault()).toLocalDate().toString()
             }

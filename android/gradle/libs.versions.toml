@@ -35,7 +35,9 @@ serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref 
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 
 [libraries]
+vosk = { module = "com.alphacephei:vosk-android", version = "0.3.75" }
 image-exif = { module = "androidx.exifinterface:exifinterface", version = "1.4.2" }
+mlkit-translate = { module = "com.google.mlkit:translate", version = "17.0.3" }
 mlkit-chinese = { module = "com.google.mlkit:text-recognition-chinese", version = "16.0.1" }
 mlkit-face = { module = "com.google.mlkit:face-detection", version = "16.1.7" }
 mlkit-codes = { module = "com.google.mlkit:barcode-scanning", version = "17.3.0" }

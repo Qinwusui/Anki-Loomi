@@ -13,6 +13,27 @@ import java.io.IOException
 /** 使用虚拟时间控制准备和上传的交界点，测试不接触设备、文件或真实账号。 */
 @OptIn(ExperimentalCoroutinesApi::class)
 class MediaTransfersTest {
+    /** 白板仅交接最终 PNG，无原笔画、文本和磁盘路径。 */
+    @Test fun boardPngHandoff(): Unit = runTest {
+        val store = Store()
+        val (queue) = boot(store)
+        queue.chatActive(true)
+        runCurrent()
+        val bytes = java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+        try { queue.enqueueBoard(sender, "old", bytes); fail() } catch (_: RequestFailure) { }
+        assertTrue(store.staged.isEmpty())
+        val id = queue.enqueueBoard(sender, "session", bytes)
+        runCurrent()
+        val job = store.read(sender.key).jobs.single()
+        assertEquals("image/png", job.parts.single().pick.mime)
+        assertTrue(job.generatedImage)
+        assertEquals("", job.message.contentMd)
+        assertArrayEquals(bytes, store.staged[id])
+        queue.cancel(id)
+        runCurrent()
+        assertTrue(store.staged.isEmpty())
+    }
+
     private val sender = Membership("me", Couple(id = "pair", status = "active"))
 
     /** 按新客户端的选择顺序构造气泡，模拟真实 UUID 幂等标识。 */
@@ -60,18 +81,25 @@ class MediaTransfersTest {
 
         override suspend fun read(owner: String): TransferLedger = decodeLedger(snapshots[owner])
 
-        override suspend fun write(owner: String, ledger: TransferLedger): Unit {
+        override suspend fun write(owner: String, ledger: TransferLedger, gif: GifChange?): Unit {
             holdWrites?.await()
             if (failWrites) throw IOException()
+            when (gif) {
+                is GifChange.Save -> staged[gif.id] = gif.bytes
+                is GifChange.Remove -> staged.remove(gif.id)
+                null -> Unit
+            }
             snapshots[owner] = ledger.encode()
         }
 
+        val staged = mutableMapOf<String, ByteArray>()
         override suspend fun retain(jobs: List<MediaTransfer>): Unit = Unit
 
         override suspend fun prepare(job: MediaTransfer, index: Int): PreparedMedia {
             prepared.add(job.id)
             if (job.id == failPrepare) throw MediaPreparationException("附件过大")
             val pick = job.parts[index].pick
+            if (job.generatedImage) return PreparedMedia(pick.uri, "", pick.name, pick.mime, pick.kind, pick.sizeBytes)
             return PreparedMedia("source-$index", "thumb-$index", pick.name, pick.mime, pick.kind, 100)
         }
 
@@ -111,6 +139,56 @@ class MediaTransfersTest {
         val queue = MediaTransfers(store, StandardTestDispatcher(testScheduler), backgroundScope)
         backgroundScope.launch { queue.tasks.collect() }
         return queue to backgroundScope.launch { queue.run() }
+    }
+
+    /** 待发 GIF 的旧文件描述绝不能回退到普通文件上传。 */
+    @Test fun generatedGifCannotResumeFromPlainFile(): Unit = runTest {
+        val store = Store()
+        val row = task(1)
+        val pick = MediaPick("gif:${row.id}", "动图.gif", "image/gif", "image", 34)
+        val legacy = PreparedMedia("/old/source.bin", name = pick.name, kind = pick.kind, mime = pick.mime, sizeBytes = 34)
+        val job = row.copy(parts = listOf(MediaPart(pick, legacy)))
+        store.snapshots[sender.key] = TransferLedger(listOf(job)).encode()
+        store.mark(job, ResumeMarker.Allowed)
+        val (queue) = boot(store)
+        runCurrent()
+        assertTrue(store.attempts.isEmpty())
+        assertEquals(TransferPhase.Failed, queue.tasks.value.single().phase)
+    }
+
+    /** 仅原会话能移交成品，落盘失败和取消都不会触碰同一配对中的其他消息。 */
+    @Test fun gifHandoffChecksSessionAndCleansOnlyItsSource(): Unit = runTest {
+        val store = Store()
+        val (queue) = boot(store)
+        queue.chatActive(true)
+        val original = task(1)
+        queue.enqueue(sender, listOf(original))
+        runCurrent()
+        val bytes = "GIF89a + test data;".encodeToByteArray()
+        try {
+            queue.enqueueGif(sender, "previous", bytes, false)
+            fail("stale session")
+        } catch (_: RequestFailure) { }
+        assertTrue(store.staged.isEmpty())
+        store.failWrites = true
+        try {
+            queue.enqueueGif(sender, "session", bytes, false)
+            fail("disk full")
+        } catch (_: RequestFailure) { }
+        assertTrue(store.staged.isEmpty())
+        store.failWrites = false
+        val id = queue.enqueueGif(sender, "session", bytes, false)
+        runCurrent()
+        val task = store.read(sender.key).jobs.single { it.id == id }
+        assertEquals("image/gif", task.parts.single().pick.mime)
+        assertEquals(bytes.size.toLong(), task.parts.single().pick.sizeBytes)
+        assertEquals("", task.message.contentMd)
+        assertArrayEquals(bytes, store.staged[id])
+        queue.cancel(id)
+        runCurrent()
+        assertTrue(store.staged.isEmpty())
+        assertEquals(listOf(original.id), store.read(sender.key).jobs.map { it.id })
+        assertTrue(store.sent.isEmpty())
     }
 
     /** 全部气泡先可见，真实预览已经落盘时仍未开始上传，任何时刻最多两条。 */

@@ -8,6 +8,7 @@ import com.anki.loomi.network.Api
 import com.anki.loomi.sync.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import java.io.Closeable
 import java.io.File
 import java.util.UUID
 
@@ -57,6 +58,8 @@ data class State(
 )
 
 sealed interface Intent {
+    /** 只请求当前进入视口的封面、照片或正文中的图片。 */
+    data class VisibleMedia(val ids: List<String>, val markdown: String = "") : Intent
     data class SelectTab(val tab: PlazaTab) : Intent
     data class SelectFilter(val filter: FeedFilter) : Intent
     data class SelectMonth(val month: String) : Intent
@@ -100,7 +103,27 @@ class PlazaViewModel(
     private val io: CoroutineDispatcher,
 ) : ScreenModel<State, Intent>(State()) {
     private var loading: Job? = null
-    private val cache = File(context.cacheDir, "plaza-media")
+    private var restoreFeed = true
+    private val owner = sync.member.value
+    private val editing = mutableListOf<Closeable>()
+
+    /** 编辑期间保留旧帖子照片，即使暂时离开页面也不清理。 */
+    private fun endEdit(): Unit {
+        editing.forEach(Closeable::close)
+        editing.clear()
+    }
+
+    override fun onCleared(): Unit {
+        endEdit()
+    }
+
+    /** 发表得到确认后才将新上传照片转为可重下副本，缓存失败不能导致重复发帖。 */
+    private suspend fun confirmed(id: String, source: File): Unit = safely {
+        val cached = sync.cache.confirmed(owner, DownloadFolder.Plaza, id, source)
+        reduce { copy(media = media + (id to cached)) }
+        withContext(io) { source.delete() }
+    }
+
     private val prefetching = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val mdMediaRegex = Regex("loomi://media/([a-zA-Z0-9_-]+)")
 
@@ -114,12 +137,18 @@ class PlazaViewModel(
         }
     }
 
-    private fun prefetchIds(ids: Iterable<String>) {
+    /** 只核对可见内容。切回页面不遍历旧媒体地图，也不补回已离屏的清理项。 */
+    private fun visibleMedia(intent: Intent.VisibleMedia) {
+        val ids = intent.ids.toMutableSet()
+        for (match in mdMediaRegex.findAll(intent.markdown)) ids.add(match.groupValues[1])
         ids.forEach { id ->
-            if (id.isBlank() || state.value.media.containsKey(id) || !prefetching.add(id)) return@forEach
+            if (id.isBlank() || !prefetching.add(id)) return@forEach
             perform {
                 try {
-                    val file = api.cachedMedia(id, cache)
+                    val known = state.value.media[id]
+                    if (known != null && withContext(io) { known.isFile && known.length() > 0 }) return@perform
+                    if (known != null) reduce { copy(media = media - id) }
+                    val file = sync.cache.download(owner, DownloadFolder.Plaza, id)
                     reduce { copy(media = media + (id to file)) }
                 } catch (error: CancellationException) {
                     throw error
@@ -135,18 +164,6 @@ class PlazaViewModel(
     private fun render(posts: List<Post>, rows: List<Reaction>) {
         val grouped = rows.groupBy { it.postId }
         reduce { copy(threads = posts.map { Thread(it, grouped[it.id].orEmpty()) }) }
-        val ids = buildSet {
-            val coverId = sync.member.value.pair.spaceCoverMediaId
-            if (coverId.isNotBlank()) add(coverId)
-            posts.forEach { post ->
-                decodeMediaIds(post.mediaIdsJson).forEach(::add)
-                mdMediaRegex.findAll(post.contentMd).forEach { add(it.groupValues[1]) }
-            }
-            rows.forEach { r ->
-                mdMediaRegex.findAll(r.content).forEach { add(it.groupValues[1]) }
-            }
-        }
-        prefetchIds(ids)
     }
 
     /** 一个分区失败时保留上次成功结果，不取消其他分区的加载。 */
@@ -165,16 +182,63 @@ class PlazaViewModel(
     }
 
     private var photosJob: Job? = null
+    private val photoRequests = mutableMapOf<String, Any>()
+    private var albumSummaryRequest: Any? = null
+
+    /** 只记录当前摘要查询期间已确认增删的相册编号，结束后释放。 */
+    private var pendingAlbumChanges: MutableSet<String>? = null
+
+    /** 创建响应可能晚于摘要和删除确认。各请求独立保留这段时间的删除记录。 */
+    private val albumCreations = mutableMapOf<Any, MutableSet<String>>()
+
+    /** 摘要覆盖全部相册。仅接收最近一次全量刷新或照片变更的结果。 */
+    private suspend fun loadAlbumSummaries(request: Any) {
+        if (albumSummaryRequest !== request) return
+        val changes = mutableSetOf<String>()
+        pendingAlbumChanges = changes
+        try {
+            val summary = api.albums()
+            currentCoroutineContext().ensureActive()
+            if (albumSummaryRequest !== request) return
+            reduce {
+                // 变动过的编号以本地为准，保留新建顺序，排除已删除项和重复项。
+                val merged = if (changes.isEmpty()) summary else {
+                    albums.filter { it.id in changes } + summary.filterNot { it.id in changes }
+                }
+                copy(albums = merged)
+            }
+        } finally {
+            if (pendingAlbumChanges === changes) pendingAlbumChanges = null
+        }
+    }
+
+    /** 重新浏览只取代同一相册的照片请求，保留上传或删除后仍在途的摘要。 */
+    private suspend fun loadPhotos(aid: String, updateAlbums: Boolean) {
+        val request = Any()
+        photoRequests[aid] = request
+        // 先使旧摘要失效，即使本次照片查询失败也不能恢复已删除的封面。
+        if (updateAlbums) albumSummaryRequest = request
+        try {
+            val photos = api.albumPhotos(aid)
+            currentCoroutineContext().ensureActive()
+            if (photoRequests[aid] === request) reduce {
+                copy(
+                    albumPhotos = albumPhotos + (aid to photos),
+                    failedAlbum = failedAlbum?.takeUnless { it == aid },
+                )
+            }
+        } finally {
+            photoRequests.remove(aid, request)
+        }
+        if (updateAlbums) loadAlbumSummaries(request)
+    }
 
     private fun refreshPhotos(aid: String?) {
         photosJob?.cancel()
         if (aid == null) return
         photosJob = perform {
             try {
-                val photos = api.albumPhotos(aid)
-                ensureActive()
-                reduce { copy(albumPhotos = albumPhotos + (aid to photos), failedAlbum = null) }
-                prefetchIds(photos.map { it.mediaId })
+                loadPhotos(aid, updateAlbums = false)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -191,9 +255,9 @@ class PlazaViewModel(
         loading = perform {
             launch {
                 section(PlazaTab.Albums) {
-                    val albums = api.albums()
-                    reduce { copy(albums = albums) }
-                    prefetchIds(albums.mapNotNull { it.coverMediaId.takeIf(String::isNotBlank) })
+                    val request = Any()
+                    albumSummaryRequest = request
+                    loadAlbumSummaries(request)
                 }
             }
             launch {
@@ -203,15 +267,25 @@ class PlazaViewModel(
                 }
             }
             section(PlazaTab.Feed) {
-                val key = sync.member.value.key
+                val key = owner.key
+                if (sync.member.value.key != key) return@section
                 val archive = sync.archive()
-                if (!state.value.loaded) render(archive.posts(key).orEmpty(), archive.reactions(key).orEmpty())
+                val revision = archive.plazaRevision(key)
+                // 本机快照只用于首次恢复。首次联网失败时也不重复覆盖页面上的删除结果。
+                if (restoreFeed) {
+                    val saved = archive.posts(key).orEmpty()
+                    val replies = archive.reactions(key).orEmpty()
+                    currentCoroutineContext().ensureActive()
+                    render(saved, replies)
+                    restoreFeed = false
+                }
                 val posts = api.posts()
                 val replies = posts.chunked(4).flatMap { batch ->
                     coroutineScope { batch.map { async { api.reactions(it.id) } }.awaitAll().flatten() }
                 }
-                archive.savePosts(key, posts)
-                archive.saveReactions(key, replies)
+                currentCoroutineContext().ensureActive()
+                if (sync.member.value.key != key || !sync.savePlaza(key, revision, posts, replies)) return@section
+                currentCoroutineContext().ensureActive()
                 render(posts, replies)
                 reduce { copy(loaded = true) }
             }
@@ -222,10 +296,7 @@ class PlazaViewModel(
         perform {
             try {
                 val uploaded = api.upload(photo.localFile)
-                val cached = withContext(io) {
-                    cache.mkdirs()
-                    File(cache, "${uploaded.id}.bin").also { dst -> photo.localFile.copyTo(dst, overwrite = true) }
-                }
+                val cached = photo.localFile
                 reduce {
                     copy(
                         media = media + (uploaded.id to cached),
@@ -252,10 +323,7 @@ class PlazaViewModel(
         perform {
             try {
                 val uploaded = api.upload(photo.localFile)
-                val cached = withContext(io) {
-                    cache.mkdirs()
-                    File(cache, "${uploaded.id}.bin").also { dst -> photo.localFile.copyTo(dst, overwrite = true) }
-                }
+                val cached = photo.localFile
                 reduce {
                     copy(
                         media = media + (uploaded.id to cached),
@@ -280,6 +348,7 @@ class PlazaViewModel(
 
     override fun accept(intent: Intent) {
         when (intent) {
+            is Intent.VisibleMedia -> visibleMedia(intent)
             is Intent.SelectTab -> reduce { copy(tab = intent.tab) }
             is Intent.SelectFilter -> reduce { copy(filter = intent.filter) }
             is Intent.SelectMonth -> reduce { copy(monthFilter = intent.month) }
@@ -322,6 +391,8 @@ class PlazaViewModel(
                         DraftPhoto(localId = mid, sourceUri = null, localFile = file, mediaId = mid, uploading = false, failed = false)
                     }
                 }
+                endEdit()
+                for (photo in existingPhotos) editing.add(MediaUse.pin(photo.localFile))
                 reduce {
                     copy(
                         editingPostId = intent.post.id,
@@ -334,8 +405,9 @@ class PlazaViewModel(
                     )
                 }
             }
-            Intent.CancelEdit -> reduce {
-                copy(editingPostId = null, title = "", location = "", draft = "", draftMood = "", draftWeather = "", draftPhotos = emptyList())
+            Intent.CancelEdit -> {
+                endEdit()
+                reduce { copy(editingPostId = null, title = "", location = "", draft = "", draftMood = "", draftWeather = "", draftPhotos = emptyList()) }
             }
             is Intent.TogglePinPost -> perform {
                 api.updatePost(intent.post.id, PostInput(pinned = intent.post.pinned != 1))
@@ -401,10 +473,20 @@ class PlazaViewModel(
                         draftMood = "", draftWeather = "", draftPhotos = emptyList(),
                     )
                 }
+                endEdit()
+                for (photo in s.draftPhotos) if (photo.sourceUri != null) {
+                    confirmed(photo.mediaId.orEmpty(), photo.localFile)
+                }
                 reload()
             }
             is Intent.DeletePost -> perform {
                 api.deletePost(intent.id)
+                loading?.cancel()
+                restoreFeed = false
+                reduce { copy(threads = threads.filterNot { it.post.id == intent.id }) }
+                // 服务端已经确认删除，即使离开页面也要完成本机的短事务。
+                withContext(NonCancellable + io) { sync.removePost(owner.key, intent.id) }
+                ensureActive()
                 reload()
             }
             is Intent.React -> perform {
@@ -425,8 +507,10 @@ class PlazaViewModel(
                     if (combined.isBlank()) return@perform
                     ReactionInput(intent.parent, "reply", content = combined)
                 }
+                val photos = state.value.replyPhotos
                 api.react(intent.post, value)
                 reduce { copy(reply = "", replyPhotos = emptyList(), target = "", parent = "") }
+                if (intent.emoji.isEmpty()) for (photo in photos) confirmed(photo.mediaId.orEmpty(), photo.localFile)
                 reload()
             }
             is Intent.UpdateSpaceCover -> perform {
@@ -434,12 +518,8 @@ class PlazaViewModel(
                 val file = withContext(io) { prepareImageForUpload(context, intent.uri) }
                 try {
                     val m = api.upload(file)
-                    val cached = withContext(io) {
-                        cache.mkdirs()
-                        File(cache, "${m.id}.bin").also { dst -> file.copyTo(dst, overwrite = true) }
-                    }
-                    reduce { copy(media = media + (m.id to cached)) }
                     api.updateSpace(SpaceMetaInput(m.id, sync.member.value.pair.spaceBio))
+                    confirmed(m.id, file)
                     sync.refresh()
                 } finally {
                     file.delete()
@@ -452,11 +532,26 @@ class PlazaViewModel(
             }
             is Intent.CreateAlbum -> perform {
                 if (intent.name.isBlank()) return@perform
-                val album = api.createAlbum(PlazaAlbumInput(intent.name.trim(), intent.description.trim()))
-                reduce { copy(albums = listOf(album) + albums, selectedAlbumId = album.id) }
+                val request = Any()
+                val deleted = mutableSetOf<String>()
+                albumCreations[request] = deleted
+                val album = try {
+                    api.createAlbum(PlazaAlbumInput(intent.name.trim(), intent.description.trim()))
+                } finally {
+                    albumCreations.remove(request)
+                }
+                if (album.id in deleted) return@perform
+                pendingAlbumChanges?.add(album.id)
+                reduce {
+                    // 事件触发的全量刷新可能先于新建响应带回同一相册。
+                    val updated = if (albums.any { it.id == album.id }) albums else listOf(album) + albums
+                    copy(albums = updated, selectedAlbumId = album.id)
+                }
             }
             is Intent.DeleteAlbum -> perform {
                 api.deleteAlbum(intent.id)
+                albumCreations.values.forEach { it.add(intent.id) }
+                pendingAlbumChanges?.add(intent.id)
                 reduce {
                     copy(
                         albums = albums.filterNot { it.id == intent.id },
@@ -477,29 +572,39 @@ class PlazaViewModel(
                             val file = withContext(io) { prepareImageForUpload(context, uri) }
                             try {
                                 val uploaded = api.upload(file)
-                                val cached = withContext(io) {
-                                    cache.mkdirs()
-                                    File(cache, "${uploaded.id}.bin").also { dst -> file.copyTo(dst, overwrite = true) }
-                                }
-                                reduce { copy(media = media + (uploaded.id to cached)) }
                                 api.addAlbumPhoto(intent.albumId, PlazaAlbumPhotoInput(uploaded.id))
+                                confirmed(uploaded.id, file)
                             } finally {
                                 file.delete()
                             }
                         }
-                        val photos = api.albumPhotos(intent.albumId)
-                        val albums = api.albums()
-                        reduce { copy(albumPhotos = albumPhotos + (intent.albumId to photos), albums = albums) }
+                        loadPhotos(intent.albumId, updateAlbums = true)
                     } finally {
                         reduce { copy(uploadingAlbumPhotos = (uploadingAlbumPhotos - intent.uris.size).coerceAtLeast(0)) }
                     }
                 }
             }
             is Intent.DeleteAlbumPhoto -> perform {
+                // 等待删除确认时，推送可能提前刷新照片列表。
+                val deleted = state.value.albumPhotos[intent.albumId]?.firstOrNull { it.id == intent.photoId }
                 api.deleteAlbumPhoto(intent.albumId, intent.photoId)
-                val photos = api.albumPhotos(intent.albumId)
-                val albums = api.albums()
-                reduce { copy(albumPhotos = albumPhotos + (intent.albumId to photos), albums = albums) }
+                // 删除已生效。旧请求或后续刷新失败都不能继续授权查看。
+                if (state.value.selectedAlbumId == intent.albumId) photosJob?.cancel()
+                reduce {
+                    val remaining = albumPhotos[intent.albumId].orEmpty().filterNot { it.id == intent.photoId }
+                    // 服务端按时间倒序返回完整照片列表。等摘要时先用剩余首图替换已删除的封面。
+                    copy(
+                        albumPhotos = albumPhotos + (intent.albumId to remaining),
+                        albums = albums.map { album ->
+                            if (album.id != intent.albumId) return@map album
+                            val cover = if (album.coverMediaId == deleted?.mediaId) {
+                                remaining.firstOrNull()?.mediaId.orEmpty()
+                            } else album.coverMediaId
+                            album.copy(coverMediaId = cover, photoCount = remaining.size)
+                        },
+                    )
+                }
+                loadPhotos(intent.albumId, updateAlbums = true)
             }
             is Intent.PostGuestbook -> perform {
                 if (intent.content.isBlank()) return@perform

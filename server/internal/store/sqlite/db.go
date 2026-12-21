@@ -68,6 +68,75 @@ var migration015 string
 //go:embed 016.sql
 var migration016 string
 
+//go:embed 017.sql
+var migration017 string
+
+//go:embed 018.sql
+var migration018 string
+
+//go:embed 019.sql
+var migration019 string
+
+//go:embed 020.sql
+var migration020 string
+
+//go:embed 021.sql
+var migration021 string
+
+//go:embed 022.sql
+var migration022 string
+
+//go:embed 023.sql
+var migration023 string
+
+//go:embed 024.sql
+var migration024 string
+
+//go:embed 025.sql
+var migration025 string
+
+//go:embed 026.sql
+var migration026 string
+
+//go:embed 027.sql
+var migration027 string
+
+//go:embed 028.sql
+var migration028 string
+
+//go:embed 029.sql
+var migration029 string
+
+//go:embed 030.sql
+var migration030 string
+
+//go:embed 031.sql
+var migration031 string
+
+//go:embed 032.sql
+var migration032 string
+
+//go:embed 033.sql
+var migration033 string
+
+//go:embed 034.sql
+var migration034 string
+
+//go:embed 035.sql
+var migration035 string
+
+//go:embed 036.sql
+var migration036 string
+
+//go:embed 037.sql
+var migration037 string
+
+//go:embed 038.sql
+var migration038 string
+
+//go:embed 039.sql
+var migration039 string
+
 type DB struct {
 	calls     sync.Map // Active cancellation handles, keyed by request ID.
 	waitRetry func(context.Context) error
@@ -84,10 +153,11 @@ func Open(ctx context.Context, path string, c config.Config) (*DB, error) {
 		return nil, e
 	}
 	u := url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(abs), "/")}
-	db, e := sql.Open("sqlite", u.String()+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_txlock=immediate")
+	trend, e := trendPath(abs, c.TrendDir)
 	if e != nil {
 		return nil, e
 	}
+	db := sql.OpenDB(trendConnector{u.String() + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_txlock=immediate", trend, new(sqlite.Driver)})
 	db.SetMaxOpenConns(1)
 	d := &DB{db: db, now: time.Now, key: c.Master, defaults: c.Defaults, waitRetry: waitRetry}
 	e = d.tx(ctx, func(t *sql.Tx) error {
@@ -191,8 +261,152 @@ func Open(ctx context.Context, path string, c config.Config) (*DB, error) {
 			}
 			v = 16
 		}
-		if v != 16 {
+		if v == 16 {
+			if err := exec(ctx, t, migration017); err != nil {
+				return err
+			}
+			v = 17
+		}
+		if v == 17 {
+			if err := exec(ctx, t, migration018); err != nil {
+				return err
+			}
+			v = 18
+		}
+		if v == 18 {
+			if err := exec(ctx, t, migration019); err != nil {
+				return err
+			}
+			v = 19
+		}
+		if v == 19 {
+			if err := exec(ctx, t, migration020); err != nil {
+				return err
+			}
+			v = 20
+		}
+		if v == 20 {
+			if err := exec(ctx, t, migration021); err != nil {
+				return err
+			}
+			v = 21
+		}
+		if v == 21 {
+			if err := exec(ctx, t, migration022); err != nil {
+				return err
+			}
+			v = 22
+		}
+		if v == 22 {
+			if err := exec(ctx, t, migration023); err != nil {
+				return err
+			}
+			v = 23
+		}
+		if v == 23 {
+			if err := exec(ctx, t, migration024); err != nil {
+				return err
+			}
+			v = 24
+		}
+		if v == 24 {
+			if err := exec(ctx, t, migration025); err != nil {
+				return err
+			}
+			v = 25
+		}
+		if v == 25 {
+			if err := exec(ctx, t, migration026); err != nil {
+				return err
+			}
+			v = 26
+		}
+		if v == 26 {
+			if err := exec(ctx, t, migration027); err != nil {
+				return err
+			}
+			v = 27
+		}
+		if v == 27 {
+			if err := exec(ctx, t, migration028); err != nil {
+				return err
+			}
+			v = 28
+		}
+		if v == 28 {
+			if err := exec(ctx, t, migration029); err != nil {
+				return err
+			}
+			v = 29
+		}
+		if v == 29 {
+			if err := exec(ctx, t, migration030); err != nil {
+				return err
+			}
+			v = 30
+		}
+		if v == 30 {
+			if err := exec(ctx, t, migration031); err != nil {
+				return err
+			}
+			v = 31
+		}
+		if v == 31 {
+			if err := exec(ctx, t, migration032); err != nil {
+				return err
+			}
+			v = 32
+		}
+		if v == 32 {
+			if err := exec(ctx, t, migration033); err != nil {
+				return err
+			}
+			v = 33
+		}
+		if v == 33 {
+			if err := exec(ctx, t, migration034); err != nil {
+				return err
+			}
+			v = 34
+		}
+		if v == 34 {
+			if err := exec(ctx, t, migration035); err != nil {
+				return err
+			}
+			v = 35
+		}
+		if v == 35 {
+			if err := exec(ctx, t, migration036); err != nil {
+				return err
+			}
+			v = 36
+		}
+		if v == 36 {
+			if err := exec(ctx, t, migration037); err != nil {
+				return err
+			}
+			v = 37
+		}
+		if v == 37 {
+			if err := exec(ctx, t, migration038); err != nil {
+				return err
+			}
+			v = 38
+		}
+		if v == 38 {
+			if err := exec(ctx, t, migration039); err != nil {
+				return err
+			}
+			v = 39
+		}
+		if v != 39 {
 			return errors.New("unsupported database version")
+		}
+		if err := exec(ctx, t, trendSchema); err != nil {
+			return err
+		}
+		if err := expireTrend(ctx, t, d.now().Unix()); err != nil {
+			return err
 		}
 		// Older v16 databases may have overlapping schedules. Preserve drafts and the
 		// latest active batch per pair, including ties created within the same second.
@@ -214,7 +428,7 @@ func (d *DB) Ping(ctx context.Context) error { return d.db.PingContext(ctx) }
 
 // Backup takes a consistent snapshot including committed WAL frames.
 func (d *DB) Backup(ctx context.Context, path string) error {
-	_, e := d.db.ExecContext(ctx, "VACUUM INTO ?", path)
+	_, e := d.db.ExecContext(ctx, "VACUUM main INTO ?", path)
 	return e
 }
 func id() string { return uuid.NewString() }

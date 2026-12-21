@@ -247,7 +247,7 @@ bind('theme',()=>document.documentElement.classList.toggle('dark'));
  * patchMode:''|'silent'|'prompt'|'force',patchBaseId:string,size:number,sha256:string,changelog:string,
  * status:'draft'|'published'|'paused'|'withdrawn',createdAt:number,updatedAt:number,cleaned:boolean,
  * percent:number,devices:string[]|null,accounts:string[]|null,events:Record<string,number>|null,
- * failures:Record<string,number>|null,lastFailure:string}} UpdateItem */
+ * failures:Record<string,number>|null,lastFailure:string,reportingDevices:number,failedDevices:number,rollbackDevices:number}} UpdateItem */
 /** @typedef {{items:UpdateItem[],channels:Record<string,boolean>,tokenActive:boolean,storageBytes:number,
  * distribution:{channel:string,version:number,patchVersion:number,devices:number}[]}} UpdateDashboard */
 
@@ -400,6 +400,11 @@ function renderUpdateStats(card,item){
  }
  const failures=card.querySelector('.updateFailures');
  failures.textContent='回滚 '+(events.rollback||0)+' 次 · 最近失败 '+(item.lastFailure||'暂无');
+ if(item.patchVersion){
+  const total=item.reportingDevices||0,failed=item.failedDevices||0;
+  const rate=total?(100*failed/total).toLocaleString('zh-CN',{maximumFractionDigits:1})+'%':'—';
+  failures.prepend('安装、合成或启动失败 '+failed+' / '+total+' 台 · '+rate+' · 启动回滚 '+(item.rollbackDevices||0)+' 台（按设备去重） · ');
+ }
  for(const [reason,count] of Object.entries(item.failures||{})){
   const row=document.createElement('div');
   row.textContent=reason+' · '+count+' 次';
@@ -416,6 +421,13 @@ function rolloutIDs(raw){
 /** @param {HTMLElement} card @param {UpdateItem} item @param {string} title */
 function bindRollout(card,item,title){
  const rollout=card.querySelector('.rollout'),form=rollout.querySelector('form');
+ const trial=item.patchVersion>0&&item.status==='draft';
+ if(trial){
+  form.querySelector('span').textContent='补丁首次试发仅限指定设备，比例 0%。扩大范围需另行确认。';
+  form.elements.percent.readOnly=true;
+  form.elements.accounts.disabled=form.elements.user.disabled=true;
+  form.elements.devices.required=true;
+ }
  const action={draft:'发布',paused:'恢复发布',published:'调整灰度'}[item.status];
  rollout.querySelector('summary').textContent=action+' · 当前 '+item.percent+'%';
  form.querySelector('button').textContent='确认'+action;
@@ -429,7 +441,7 @@ function bindRollout(card,item,title){
   select.length=1;
   if(!rollout.open)return;
   for(const user of financeState?.accounts||[])select.add(new Option(user.email,user.user_id));
-  select.disabled=select.length===1;
+  select.disabled=trial||select.length===1;
  };
  fields.user.onchange=()=>{
   fields.accounts.value=rolloutIDs(fields.accounts.value+' '+fields.user.value).join('\n');
@@ -439,7 +451,19 @@ function bindRollout(card,item,title){
   e.preventDefault();
   const percent=fields.percent.valueAsNumber,accounts=rolloutIDs(fields.accounts.value),devices=rolloutIDs(fields.devices.value);
   const scope=percent+'% · 指定 '+accounts.length+' 个账号、'+devices.length+' 台设备';
-  if(confirm('确认'+action+' '+title+'？\n'+scope))manageUpdates('/'+item.id+'/publish','POST',{percent,accounts,devices},'已发布 · '+scope);
+  const body={percent,accounts,devices};
+  if(item.patchVersion){
+   if(trial&&!devices.length)return updateNotice('请指定试发设备',true);
+   if(item.status==='paused'){
+    if(!confirm('已排查失败和回滚报告，确认恢复这份补丁？'))return;
+    body.resume=true;
+   }
+   if(!trial&&(percent>item.percent||devices.some(id=>!(item.devices||[]).includes(id))||accounts.some(id=>!(item.accounts||[]).includes(id)))){
+    if(!confirm('确认扩大补丁分发范围？\n'+scope))return;
+    body.expand=true;
+   }
+  }
+  if(confirm('确认'+action+' '+title+'？\n'+scope))manageUpdates('/'+item.id+'/publish','POST',body,'已发布 · '+scope);
  };
 }
 

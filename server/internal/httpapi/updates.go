@@ -165,6 +165,8 @@ func (u updateRoutes) change(c *gin.Context) (any, error) {
 	var r updates.Rollout
 	if action == "publish" {
 		var body struct {
+			Resume   bool     `json:"resume"`
+			Expand   bool     `json:"expand"`
 			Percent  *int     `json:"percent"`
 			Devices  []string `json:"devices"`
 			Accounts []string `json:"accounts"`
@@ -172,7 +174,7 @@ func (u updateRoutes) change(c *gin.Context) (any, error) {
 		if decode(c, &body) != nil || body.Percent == nil {
 			return nil, store.Bad
 		}
-		r = updates.Rollout{Percent: *body.Percent, Devices: body.Devices, Accounts: body.Accounts}
+		r = updates.Rollout{Percent: *body.Percent, Devices: body.Devices, Accounts: body.Accounts, Resume: body.Resume, Expand: body.Expand}
 	}
 	err = u.db.ChangeRelease(c.Request.Context(), id, action, r, u.pins, u.dir)
 	if errors.Is(err, updates.ErrUnconfigured) {

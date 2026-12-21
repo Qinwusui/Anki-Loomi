@@ -12,7 +12,12 @@ import coil3.SingletonImageLoader
 import com.anki.loomi.designsystem.createLoomiImageLoader
 import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
+import com.anki.loomi.movie.clearOldMovies
+import com.anki.loomi.network.sameSocketOwner
 import com.anki.loomi.sync.Sync
+import com.anki.loomi.sync.DownloadFolder
+import com.anki.loomi.sync.clearSessionMedia
+import com.anki.loomi.sync.PrivateNotices
 import com.anki.loomi.sync.Reporter
 import com.anki.loomi.sync.CycleAlerts
 import com.anki.loomi.sync.MediaTransfers
@@ -37,6 +42,7 @@ class LoomiDelegate(
     private val sync: Sync by inject()
     private val reporter: Reporter by inject()
     private val alerts: CycleAlerts by inject()
+    private val deskWidgets: DeskWidgets by inject()
     private val chatAlerts: ChatAlerts by inject()
     private val transfers: MediaTransfers by inject()
     private val api: Api by inject()
@@ -47,6 +53,9 @@ class LoomiDelegate(
         super.onCreate()
         val tinker = installPatches()
         if (!tinker.isMainProcess) return
+        // 进程被系统终止时没有页面销毁回调。新编辑器尚未创建，旧预览可以全部回收。
+        File(application.cacheDir, "chat-preview").deleteRecursively()
+        DeviceLock.install(application, scope)
         val patches = PatchBridge(application, tinker, scope)
         SingletonImageLoader.setSafe { createLoomiImageLoader(it) }
         val providers = ServiceLoader.load(KoinModuleProvider::class.java, application.classLoader)
@@ -57,6 +66,7 @@ class LoomiDelegate(
                 single<CoroutineDispatcher> { Dispatchers.IO }
                 single<CoroutineScope> { scope }
                 single { ChatAlerts(application) }
+                single { createDeskWidgets(application, get(), get()) }
                 // 每个登录和配对组合使用独立的助手状态。
                 viewModel {
                     val transport = get<Api>()
@@ -64,12 +74,21 @@ class LoomiDelegate(
                     LifeModel(transport.online, { id ->
                         withContext(io) {
                             require(id.matches(Regex("[a-zA-Z0-9_-]+")))
-                            val file = transport.cachedMedia(id, File(application.cacheDir, "life-images"))
-                            SafeImages.album { file.inputStream() }
+                            val file = sync.cache.download(sync.member.value, DownloadFolder.Life, id)
+                            MediaUse.pin(file).use { SafeImages.album { file.inputStream() } }
                         }
                     }, transport::lifeAI)
                 }
             })
+        }
+        scope.launch {
+            combine(api.sessions, sync.member) { session, member ->
+                when {
+                    session == null -> "" to ""
+                    member.uid == session.user.id -> session.sessionId to "${member.key}/${member.pair.status}"
+                    else -> session.sessionId to ""
+                }
+            }.distinctUntilChanged().collect { (sid, key) -> DeviceLock.bind(sid, key) }
         }
         // 先订阅提醒，再启动同步，避免漏掉刚连上时补回的新消息。
         scope.launch {
@@ -83,25 +102,46 @@ class LoomiDelegate(
                 if (owner != null) chatAlerts.observeLockScreen()
             }
         }
+        scope.launch { receivePats(application, api) { sync.member.value } }
         scope.launch(Dispatchers.IO) { sync.run() }
         scope.launch(Dispatchers.IO) { transfers.run() }
+        scope.launch { sync.cache.observe() }
+        scope.launch(Dispatchers.IO) { deskWidgets.run() }
         scope.launch { reporter.run() }
         scope.launch(Dispatchers.IO) { alerts.run() }
         scope.launch(Dispatchers.IO) {
+            application.clearOldMovies(this)
             // 仅在退出时清理已解密的临时媒体，保留隔离的加密记录。
+            var previousSession: String? = null
             api.sessions.collect { session ->
+                if (previousSession != null && previousSession != session?.sessionId) {
+                    File(application.cacheDir, "chat-preview").deleteRecursively()
+                }
+                previousSession = session?.sessionId
                 val exports = File(application.cacheDir, "chat-exports")
                 if (session == null) {
-                    File(application.cacheDir, "session-media").deleteRecursively()
+                    application.clearSessionMedia()
                     exports.deleteRecursively()
                 } else {
                     val expired = System.currentTimeMillis() - 86_400_000L
-                    exports.listFiles()?.filter { it.lastModified() < expired }?.forEach { it.deleteRecursively() }
+                    // 旧版匿名目录和新版分区目录均按单份导出过期，避免删除同一分区的新文件。
+                    exports.walkBottomUp().filter { it.isFile && it.lastModified() < expired }.forEach { it.delete() }
                 }
             }
         }
         scope.launch {
-            sync.member.collectLatest { member ->
+            // 账号、配对或连接代次变化都结束本次同意；资料变化不复用旧连接。
+            val foreground = SleepVoiceHost(application)
+            combine(api.voiceLine, sync.member, api.sessions) { line, member, session ->
+                line?.takeIf { member.uid == session?.user?.id && it.belongs(member, session.sessionId) }
+            }.distinctUntilChanged().collectLatest { line ->
+                if (line != null) calls.sleep.listen(line, foreground) {
+                    sync.focus.value.any { it.userId == line.member.uid }
+                }
+            }
+        }
+        scope.launch {
+            sync.member.distinctUntilChanged(::sameSocketOwner).collectLatest { member ->
                 if (member.writable) calls.receive { sync.focus.value.any { it.userId == member.uid } }
             }
         }
@@ -110,8 +150,8 @@ class LoomiDelegate(
                 .collect { if (!it) application.stopService(Intent(application, KeepAliveService::class.java)) }
         }
         scope.launch(Dispatchers.IO) {
-            combine(sync.member, sync.widgetCity) { member, city ->
-                member to Triple(city?.city, city?.weatherSummary, city?.tempC)
+            combine(sync.member, sync.widgetCity, DeviceLock.state) { member, city, lock ->
+                Triple(member, city, lock.widgets)
             }.distinctUntilChanged().collectLatest {
                 safely { IslandWidget(false).updateAll(application); IslandWidget(true).updateAll(application) }
             }
@@ -127,8 +167,11 @@ class KeepAliveService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("sync", "消息同步", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val notice = Notification.Builder(this, "sync").setSmallIcon(R.drawable.ic_island)
-            .setContentTitle("恋屿正在同步消息").setContentIntent(open).setOngoing(true).build()
+        val safe = Notification.Builder(this, "sync").setSmallIcon(R.drawable.ic_island)
+            .setContentTitle("恋屿").setContentIntent(open).setOngoing(true).build()
+        val notice = if (PrivateNotices.visible) Notification.Builder(this, "sync").setSmallIcon(R.drawable.ic_island)
+            .setContentTitle("恋屿正在同步消息").setContentIntent(open).setOngoing(true)
+            .setPublicVersion(safe).build() else safe
         if (Build.VERSION.SDK_INT >= 34)
             startForeground(7, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING)
         else startForeground(7, notice)

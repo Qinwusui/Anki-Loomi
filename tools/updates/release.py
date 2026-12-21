@@ -15,6 +15,11 @@ from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 import zipfile
 
+if __package__:
+    from .patch_checks import check_boot, check_resources, inspect_apk, require
+else:
+    from patch_checks import check_boot, check_resources, inspect_apk, require
+
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parents[1]
 ANDROID = ROOT / "android"
@@ -52,7 +57,8 @@ def payload(info, patch, mode, notes, digest, size, withdrawn=False):
     empty = ["", 0, ""]
     return encode([info["version"], info["versionName"], *(empty if patch else file),
                    notes, patch, info["patchBaseId"], *(file if patch else empty),
-                   mode if patch else "", info["channel"], withdrawn, info["packageName"]])
+                   mode if patch else "", info["channel"], withdrawn, info["packageName"],
+                   info.get("verificationSha256") if patch else None])
 
 
 def next_folder(root, number):
@@ -65,6 +71,37 @@ def next_folder(root, number):
 def sha(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def patch_mapping(base, work, overrides):
+    """只为指定 R8 基准补齐缺失的类名，不改变既有类或成员的映射。"""
+    extra = overrides / (sha(base) + ".map")
+    if not extra.is_file():
+        return base
+    sources, targets = set(), set()
+    with base.open(encoding="utf-8") as lines:
+        for line in lines:
+            if line.startswith((" ", "#")) or " -> " not in line:
+                continue
+            source, target = line.rstrip().removesuffix(":").split(" -> ", 1)
+            sources.add(source)
+            targets.add(target)
+    additions = extra.read_text(encoding="utf-8").splitlines()
+    for line in additions:
+        match = re.fullmatch(r"([\w.$-]+) -> ([A-Za-z_$][\w$]*):", line)
+        if not match or match[1] in sources or match[2] in targets:
+            raise ValueError(f"补丁类名映射非法或冲突 {line}")
+        sources.add(match[1])
+        targets.add(match[2])
+    merged = work / "combined.map"
+    shutil.copyfile(base, merged)
+    with merged.open("ab+") as stream:
+        if stream.tell():
+            stream.seek(-1, os.SEEK_END)
+            if stream.read(1) != b"\n":
+                stream.write(b"\n")
+        stream.write(("\n".join(additions) + "\n").encode("utf-8"))
+    return merged
 
 
 def loader_digest(app, channel):
@@ -119,6 +156,77 @@ def sign(info, directory, *extra):
                     directory, *extra], check=True)
 
 
+def audit(base, candidate=None):
+    """只读核验一份明确指定的基准，补丁和目标整包必须与其逐项匹配。"""
+    try:
+        return audit_files(base.resolve(), candidate.resolve() if candidate else None)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        raise ValueError(f"无法核验 {base}，请改发整包") from error
+
+
+def audit_files(base, candidate):
+    """绑定签名证书、实际清单、资源、DEX 与原始 APK 摘要，不能以版本号代替身份。"""
+    saved = json.loads((base / "metadata.json").read_text())
+    original = base / "app.apk"
+    require(saved["patchVersion"] == 0 and sha(original) == saved["sha256"]
+            and saved["certificate"] == sha(base / "cert.der") == signed_by(original)
+            and saved["patchBaseId"] == f"loomi-{saved['channel']}-{saved['buildId']}"
+            and re.fullmatch("[a-f0-9]{64}", saved["loaderDigest"]), "基准身份不匹配")
+    names, packed = inspect_apk(original, base / "ids.txt", saved)
+    patch = target = ""
+    if candidate:
+        info = json.loads((candidate / "metadata.json").read_text())
+        patch = candidate / "patch.apk"
+        require(all(saved[key] == info[key] for key in (
+            "version", "versionName", "packageName", "channel", "buildId", "patchBaseId",
+            "certificate", "loaderDigest")) and info["patchVersion"] > 0
+            and sha(patch) == info["sha256"] and sha(candidate / "cert.der") == saved["certificate"],
+            "补丁身份不匹配")
+        check_resources(base / "ids.txt", candidate / "ids.txt")
+        if (candidate / "target.apk").is_file():
+            target = candidate / "target.apk"
+            require(info["baseSha256"] == saved["sha256"] and sha(target) == info["targetSha256"]
+                    and signed_by(target) == saved["certificate"], "目标整包不匹配")
+            target_names, target_packed = inspect_apk(target, candidate / "ids.txt", saved)
+            require(names == target_names, "目标整包反射入口变化")
+            # R8 can remove packaged resources while stableIds still reserves their IDs.
+            require(packed <= target_packed, "目标整包缺少基准资源或编号变化")
+    gradle("--offline", "--max-workers=1", "-p", str(TOOLS / "patcher"), "auditPatch",
+           f"-PbaseFolder={base}", f"-PpatchFile={patch}", f"-PtargetApk={target}",
+           f"-PbaseId={saved['patchBaseId']}", "-Pregistrars=" + ",".join(names))
+    if candidate:
+        require(target, "缺少目标整包")
+        return {key: info[key] for key in ("baseSha256", "targetSha256", "sha256", "certificate",
+                "version", "versionName", "packageName", "channel", "buildId", "patchBaseId",
+                "loaderDigest", "patchVersion", "revision")}
+    return saved
+
+
+def verify_evidence(folder, identity):
+    """按签发时的归档记录重验每个启动窗口及对应文件摘要。"""
+    metadata = json.loads((folder / "metadata.json").read_text())
+    require(metadata.get("verificationSha256") == check_boot(identity, folder / "boot.json"),
+            "核验记录已变化")
+
+
+def approve(args, work):
+    """只对手工验收的同一份候选签发配置，避免重新构建引入新的补丁字节。"""
+    base = ARCHIVE / args.channel / str(args.base)
+    dest = next_folder(base, args.number)
+    out = work / "signed"
+    out.mkdir()
+    for name in ["target.apk", "patch.apk", "cert.der", "metadata.json", "ids.txt", "mapping.txt"]:
+        if name != "mapping.txt" or args.channel == "release":
+            shutil.copyfile(args.candidate / name, out / name)
+    info = audit(base, out)
+    require(info["version"] == args.base and info["channel"] == args.channel
+            and info["patchVersion"] == args.number, "候选编号或渠道不匹配")
+    evidence = out / "boot.json"
+    shutil.copyfile(args.evidence, evidence)
+    info.update(filename="patch.apk", verificationSha256=check_boot(info, evidence))
+    return archive(info, args, out, dest)
+
+
 def build(args, work):
     """Produce a fresh immutable archive; patch inputs always reference the original APK."""
     variant = args.channel.capitalize()
@@ -131,15 +239,14 @@ def build(args, work):
     params = ["-PloomiArm64=true"]
     if patch:
         dest = next_folder(base, number)
-        saved = json.loads((base / "metadata.json").read_text())
-        if sha(base / "app.apk") != saved["sha256"]:
-            raise ValueError("基准包摘要不匹配")
+        saved = audit(base)
         identifier = saved["buildId"]
         mapping = work / "mapping"
         mapping.mkdir()
         shutil.copyfile(base / "ids.txt", mapping / "ids.txt")
         if args.channel == "release":
-            (mapping / "apply.pro").write_text(f"-applymapping '{base / 'mapping.txt'}'\n")
+            names = patch_mapping(base / "mapping.txt", mapping, TOOLS / "patch-mappings")
+            (mapping / "apply.pro").write_text(f"-applymapping '{names}'\n", encoding="utf-8")
         params.append(f"-PloomiMapping={mapping}")
     else:
         identifier = secrets.token_hex(12)
@@ -153,8 +260,8 @@ def build(args, work):
     data = json.loads((outputs / "output-metadata.json").read_text())
     entry, = data["elements"]
     apk = outputs / entry["outputFile"]
-    with zipfile.ZipFile(apk) as archive:
-        if {p.split("/")[1] for p in archive.namelist() if p.startswith("lib/")} != {"arm64-v8a"}:
+    with zipfile.ZipFile(apk) as apk_zip:
+        if {p.split("/")[1] for p in apk_zip.namelist() if p.startswith("lib/")} != {"arm64-v8a"}:
             raise ValueError("需要 ARM64 单架构包")
     info = dict(version=entry["versionCode"], versionName=entry["versionName"],
                 packageName=data["applicationId"], channel=args.channel, buildId=identifier,
@@ -183,6 +290,26 @@ def build(args, work):
     shutil.copyfile(ids, out / "ids.txt")
     info.update(sha256=sha(bundle), patchVersion=number, filename=bundle.name,
                 revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip())
+    if patch:
+        # No config is signed before validation. Keep the exact candidate
+        # outside the immutable archive for the owner's subsequent boot test.
+        shutil.copyfile(apk, out / "target.apk")
+        shutil.copyfile(base / "cert.der", out / "cert.der")
+        info.update(baseSha256=saved["sha256"], targetSha256=sha(apk))
+        (out / "metadata.json").write_text(json.dumps(info, indent=2))
+        identity = audit(base, out)
+        (out / "identity.json").write_text(json.dumps(identity, indent=2))
+        candidate = TEMP / ("patch-" + info["sha256"])
+        require(not candidate.exists(), "候选目录已存在")
+        out.rename(candidate)
+        raise ValueError(f"仅保留待验收候选 {candidate}，无启动回滚证据请改发整包")
+    return archive(info, args, out, dest)
+
+
+def archive(info, args, out, dest):
+    """已通过核验才写入不可变归档。"""
+    number = info["patchVersion"]
+    bundle = out / info["filename"]
     for name in ["config", "withdrawal"]:
         raw = payload(info, number, args.mode, args.notes, info["sha256"], bundle.stat().st_size, name == "withdrawal")
         (out / (name + ".raw")).write_bytes(raw)
@@ -206,6 +333,10 @@ def upload(folder, endpoint, token):
     if not token or "\n" in token or "\r" in token:
         raise ValueError("无效上传凭据")
     info = json.loads((folder / "metadata.json").read_text())
+    if info["patchVersion"]:
+        require(info.get("verificationSha256"), "缺少补丁核验记录")
+        identity = audit(folder.parent, folder)
+        verify_evidence(folder, identity)
     boundary = secrets.token_hex(20)
     parts = []
     for key, filename in [("config", "config.pb"), ("withdrawal", "withdrawal.pb"),
@@ -244,7 +375,11 @@ def main():
     parser.add_argument("--mode", choices=["silent", "prompt", "force"], default="silent")
     parser.add_argument("--notes", default="")
     parser.add_argument("--local", action="store_true")
+    parser.add_argument("--candidate", type=Path)
+    parser.add_argument("--evidence", type=Path)
     args = parser.parse_args()
+    if (args.candidate or args.evidence) and (args.command != "patch" or not args.candidate or not args.evidence):
+        parser.error("核验补丁须同时提供 --candidate 和 --evidence，无法验证请改发整包")
     if args.command != "full" and (not args.base or args.base < 1):
         parser.error("请指定 --base 基准 versionCode")
     if args.command != "upload" and (not args.notes.strip() or len(args.notes.encode()) > 8192):
@@ -258,7 +393,12 @@ def main():
         os.environ.setdefault("LOOMI_KEYSTORE_PROPERTIES", str(config if config.exists() else ANDROID / config.name))
         TEMP.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=TEMP) as work:
-            dest = build(args, Path(work))
+            try:
+                dest = approve(args, Path(work)) if args.candidate else build(args, Path(work))
+            except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+                if args.command == "patch":
+                    parser.error(f"{error}，未签发补丁配置，请改发整包")
+                raise
     if not args.local or args.command == "upload":
         token = os.environ.get("LOOMI_UPLOAD_TOKEN") or (ROOT / ".update-token").read_text().strip()
         upload(dest, os.environ["LOOMI_UPLOAD_ORIGIN"], token)

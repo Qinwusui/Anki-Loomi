@@ -34,6 +34,15 @@ func (a *API) bots(c *gin.Context) (any, error) {
 		if err := decodeLimit(c, &q, 6<<20); err != nil {
 			return nil, err
 		}
+		// A private command must never dispatch through the public ask code,
+		// even when the client is using an incompatible protocol.
+		private := c.FullPath() == "/api/v1/chat/bot/private"
+		if private && q.Action == "rewrite" {
+			q.Action = "revise"
+		}
+		if q.Action != "confirm" && q.Action != "cancel" && private != q.PrivateAction() {
+			return nil, store.Bad
+		}
 		if err := q.Validate(); err != nil {
 			return nil, err
 		}

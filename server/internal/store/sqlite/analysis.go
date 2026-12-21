@@ -28,10 +28,23 @@ func (d *DB) Analysis(ctx context.Context, uid, keyHash string, q analysis.Reque
 		var e error
 		s, e = openReviews(ctx, t, uid, keyHash, now)
 		s.state.AutoChat = true
+		s.state.PrivatePreview = true
+		// Separate wire actions fail closed against servers which only know preview/confirm.
+		switch q.Action {
+		case "private_preview":
+			s.private, q.Action = true, "preview"
+		case "private_confirm":
+			s.private, q.Action = true, "confirm"
+		}
 		if e != nil {
 			return e
 		}
 		switch q.Action {
+		case "share":
+			if e = d.shareReview(ctx, t, s, q.ReportID); e != nil {
+				return e
+			}
+			s.state.Message = "已分享这份解读到两人聊天"
 		case "delete", "delete_question":
 			if e = d.deleteReview(ctx, t, s, q); e != nil {
 				return e
@@ -203,8 +216,8 @@ func (d *DB) finishReview(ctx context.Context, t *sql.Tx, s reviewSession, j rev
 		r.data.Questions = append(r.data.Questions, storedQuestion{ID: id(), Author: s.uid, Question: j.question, Answer: answer})
 		return d.saveReview(ctx, t, s, r, false)
 	}
-	err := exec(ctx, t, `INSERT INTO finance_ai_groups(id,couple,owner,testing,week) VALUES(?,?,?,?,?)
-  ON CONFLICT(id) DO NOTHING`, r.group, s.cid, s.uid, s.state.Testing, s.week)
+	err := exec(ctx, t, `INSERT INTO finance_ai_groups(id,couple,owner,testing,week,private) VALUES(?,?,?,?,?,?)
+  ON CONFLICT(id) DO NOTHING`, r.group, s.cid, s.uid, s.state.Testing, s.week, r.private)
 	if err != nil {
 		return fmt.Errorf("record review group: %w", err)
 	}

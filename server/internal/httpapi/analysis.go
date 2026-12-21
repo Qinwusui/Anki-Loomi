@@ -31,6 +31,10 @@ func (a *API) billAnalysis(c *gin.Context) (any, error) {
 			return nil, store.Bad
 		}
 	}
+	// A private action must never be interpreted as a legacy, auto-publishing request.
+	if (q.Action == "private_preview" || q.Action == "private_confirm" || q.Action == "share") && c.GetHeader("X-Loomi-AI") != "2" {
+		return nil, store.Bad
+	}
 	// Legacy clients describe personal analysis as private. Require a client that displays the new result audience.
 	if (q.Action == "preview" || q.Action == "confirm") && c.GetHeader("X-Loomi-AI") != "2" {
 		return analysis.State{Reports: []analysis.Report{}, Message: "请升级恋屿后再生成，正式 AI 结果将自动发送至两人聊天"}, nil

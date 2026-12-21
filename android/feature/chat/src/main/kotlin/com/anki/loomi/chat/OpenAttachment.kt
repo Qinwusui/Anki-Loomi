@@ -10,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
+import com.anki.loomi.sync.chatExportDirectory
 import com.anki.loomi.model.LoomiLogger
 import com.anki.loomi.model.safeAttachmentName
 import java.io.File
@@ -48,7 +49,7 @@ internal fun saveOnly(name: String, mime: String): Boolean {
 
 /** 只把选中的一份副本放进 FileProvider 目录，避免暴露聊天缓存和其他消息。 */
 private suspend fun exportAttachment(context: Context, request: OpenedMedia, name: String): Uri {
-    val base = File(context.cacheDir, "chat-exports")
+    val base = context.chatExportDirectory(request.file)
     val dir = File(base, UUID.randomUUID().toString())
     check(dir.mkdirs())
     val destination = File(dir, name)

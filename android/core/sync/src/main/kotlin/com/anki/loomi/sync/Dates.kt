@@ -4,13 +4,24 @@ import android.Manifest
 import androidx.core.content.edit
 import android.app.*
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.work.WorkerParameters
 import com.anki.loomi.model.*
 import com.nlf.calendar.Lunar
 import com.nlf.calendar.Solar
+import kotlinx.coroutines.flow.first
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
+
+/** 只传递归属，不在系统通知或桌面动作中保存日期、标题或令牌。 */
+const val DATE_TARGET: String = "com.anki.loomi.DATE_TARGET"
+
+/** 复用当前宿主，保留主页面和聊天通知原有的启动路径。 */
+fun dateIntent(launch: Intent, owner: String): Intent = launch
+    .setAction(DATE_TARGET)
+    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    .putExtra(DATE_TARGET, owner)
 
 val offsets: List<Int> = listOf(7, 3, 1, 0)
 
@@ -55,8 +66,10 @@ class ReminderWorker(context: Context, params: WorkerParameters) : LoomiWorker(c
             android.os.Build.VERSION.SDK_INT >= 33) return
         val member = sync.member.value.takeIf { it.paired } ?: sync.refresh()
         if (!member.paired) return
+        val login = api.sessions.first()?.takeIf { it.user.id == member.uid } ?: return
+        val owner = "${member.key}/${member.pair.status}"
         val archive = sync.archive()
-        safely { archive.saveAnniversaries(member.key, api.anniversaries()) }
+        safely { sync.saveDates(member.key, api.anniversaries()) }
         val entries = archive.anniversaries(member.key).orEmpty() + listOfNotNull(loveDate(member.pair))
         val manager = context.getSystemService(NotificationManager::class.java)
         val prefs = context.getSharedPreferences("reminded", Context.MODE_PRIVATE)
@@ -67,12 +80,21 @@ class ReminderWorker(context: Context, params: WorkerParameters) : LoomiWorker(c
                 val days = due(entry, today) ?: return@safely
                 val id = member.key + entry.id
                 if (prefs.getLong(id, -1) == today.toEpochDay()) return@safely
+                if (sync.member.value.key != member.key || !sync.member.value.paired) return@safely
+                val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return@safely
+                val open = PendingIntent.getActivity(context, id.hashCode(), dateIntent(launch, member.key),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
                 val notification = Notification.Builder(context, "dates")
+                    .setContentIntent(open).setAutoCancel(true)
                     .setSmallIcon(android.R.drawable.ic_menu_today).setContentTitle(entry.title)
                     .setContentText(if (days == 0L) "纪念日就在今天" else "还有 $days 天")
                     .setVisibility(Notification.VISIBILITY_PRIVATE).build()
-                manager.notify(id.hashCode(), notification)
-                prefs.edit { putLong(id, today.toEpochDay()) }
+                val active = api.sessions.first()
+                if (active?.sessionId != login.sessionId || active.user.id != member.uid ||
+                    sync.member.value.key != member.key || !sync.member.value.paired) return@safely
+                if (PrivateNotices.postDate(context, login.sessionId, owner, id.hashCode(), notification)) {
+                    prefs.edit { putLong(id, today.toEpochDay()) }
+                }
             }
         }
     }

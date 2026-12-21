@@ -3,6 +3,7 @@ package com.anki.loomi.sync
 import android.content.Context
 import android.net.Uri
 import com.anki.loomi.model.ReceiptScan
+import com.anki.loomi.model.ScannedPayment
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -39,7 +40,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 随包模型只在本机处理。调用方在受生命周期约束的 I/O 协程内传入可重复开启的流。
- * 只返回处理后的 JPEG 或固定词表标签，不能可靠识别时禁止回退到原图。
+ * 对外只返回处理后的 JPEG 或固定词表标签。仅 [readText] 用于本人本机查看。
  */
 object SafeImages {
     private val scans = Semaphore(1)
@@ -130,15 +131,29 @@ object SafeImages {
         ImagePolicy.tags(labels(input), recognize(input).text, false)
     }
 
+    /** 仅在用户主动长按后调用。模型随包提供，原图和识别文字均不外发。 */
+    suspend fun readText(open: () -> InputStream): ImageText = scans.withPermit {
+        localImageText({ decode(open) }) { picture ->
+            // SDK 没有中止接口。取消时 use 关闭识别器，让仍持有位图的任务释放它。
+            val words = recognize(InputImage.fromBitmap(picture, 0))
+            try { receiptText(words) } finally { picture.recycle() }
+        }
+    }
+
+    /** 和脱敏路径使用相同的像素限制及 EXIF 处理。 */
+    private fun decode(open: () -> InputStream): Bitmap {
+        val orientation = open().use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) }
+        val decoded = decodeSampled(1600, open) ?: throw unsafe()
+        return rotated(decoded, orientation)
+    }
+
     private fun unsafe(): RequestFailure = RequestFailure(400, "图片无法可靠脱敏，请换一张照片或改用文字")
 
     /** 单张串行，关闭面板时关闭检测器，避免把迟到的结果写回新会话。 */
     private suspend fun <T> scan(open: () -> InputStream, block: suspend (Bitmap, InputImage) -> T): T =
         scans.withPermit {
             try {
-                val orientation = open().use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) }
-                val decoded = decodeSampled(1600, open) ?: throw unsafe()
-                val picture = rotated(decoded, orientation)
+                val picture = decode(open)
                 var finished = false
                 try {
                     if (minOf(picture.width, picture.height) < 96) throw unsafe()
@@ -201,5 +216,33 @@ object SafeImages {
     private fun encode(image: Bitmap): String = ByteArrayOutputStream().use { output ->
         if (!image.compress(Bitmap.CompressFormat.JPEG, 85, output) || output.size() !in 1..900 * 1024) throw unsafe()
         Base64.getEncoder().encodeToString(output.toByteArray())
+    }
+}
+
+/** 原文只在当前预览有效。普通类避免生成包含原文和付款信息的 toString。 */
+sealed interface ImageText {
+    class Found(val text: String, val payments: List<ScannedPayment>) : ImageText
+    data object Empty : ImageText
+    data object Decode : ImageText
+    data object Model : ImageText
+}
+
+/** 区分原件、模型和空白图片。超时只转换本次等待，保留宿主取消信号。 */
+internal suspend fun <T> localImageText(decode: () -> T, read: suspend (T) -> String): ImageText {
+    var failure: ImageText = ImageText.Decode
+    return try {
+        val picture = decode()
+        currentCoroutineContext().ensureActive()
+        failure = ImageText.Model
+        val text = withTimeoutOrNull(30_000) { read(picture) } ?: return ImageText.Model
+        currentCoroutineContext().ensureActive()
+        if (text.isBlank()) ImageText.Empty else ImageText.Found(text, ImagePolicy.receiptPayments(text))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        currentCoroutineContext().ensureActive()
+        failure
+    } catch (_: LinkageError) {
+        failure
     }
 }

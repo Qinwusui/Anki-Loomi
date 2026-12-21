@@ -148,12 +148,34 @@ func (s *scope) DeleteAccount(ctx context.Context, aid string) error {
 	if cnt > 0 {
 		return store.Conflict
 	}
+	// An empty ledger may still carry investments. Never cascade an open position.
+	books, err := s.readAssets(ctx, aid)
+	if err != nil {
+		return err
+	}
+	positions, err := validateAssets(books.Books[aid])
+	if err != nil {
+		return err
+	}
+	for _, p := range positions {
+		if p.units != 0 {
+			return store.Conflict
+		}
+	}
 	return change(ctx, s.t, "DELETE FROM finance_accounts WHERE couple_id=? AND id=?", s.cid, aid)
 }
 
 func (s *scope) DeleteTransaction(ctx context.Context, tid string) error {
 	if !s.write {
 		return store.Forbidden
+	}
+	// A linked transfer must be explicitly unlinked before rolling back either balance.
+	var linked bool
+	if e := s.t.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM finance_jars WHERE couple=? AND transfer=?)", s.cid, tid).Scan(&linked); e != nil {
+		return e
+	}
+	if linked {
+		return store.Conflict
 	}
 	var aid, toID, txType, opID string
 	var amount int64

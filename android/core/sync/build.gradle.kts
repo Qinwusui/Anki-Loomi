@@ -1,5 +1,6 @@
 plugins {
     alias(libs.plugins.library)
+    alias(libs.plugins.serialization)
 }
 
 android {

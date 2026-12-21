@@ -31,11 +31,13 @@ type Request struct {
 
 // State is always projected for the caller and the current test mode.
 type State struct {
-	AutoChat  bool          `json:"auto_chat"`
-	RequestID string        `json:"request_id,omitempty"`
-	Tasks     []aitask.Task `json:"tasks,omitempty"`
-	Enabled   bool          `json:"enabled"`
-	Testing   bool          `json:"testing"`
+	// PrivatePreview advertises the separate, owner-only generation protocol.
+	PrivatePreview bool          `json:"private_preview"`
+	AutoChat       bool          `json:"auto_chat"`
+	RequestID      string        `json:"request_id,omitempty"`
+	Tasks          []aitask.Task `json:"tasks,omitempty"`
+	Enabled        bool          `json:"enabled"`
+	Testing        bool          `json:"testing"`
 
 	Message string   `json:"message,omitempty"`
 	Token   string   `json:"token,omitempty"`
@@ -45,6 +47,9 @@ type State struct {
 
 // Report is a single visibility scope. Shared reports contain no private context.
 type Report struct {
+	// Shared describes the source ledger. Private always restricts report access to the owner.
+	Private   bool             `json:"private,omitempty"`
+	Published bool             `json:"published,omitempty"`
 	ID        string           `json:"id"`
 	GroupID   string           `json:"group_id"`
 	Shared    bool             `json:"shared"`

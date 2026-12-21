@@ -38,6 +38,9 @@ import kotlin.math.roundToInt
 /** 宿主注入渠道对应的版本卡片，设置模块不直接访问更新服务。 */
 val LocalUpdateCard = staticCompositionLocalOf<@Composable () -> Unit> { {} }
 
+/** 应用宿主负责跨模块备份，设置页只提供受配对约束的入口。 */
+val LocalBackupSheet = staticCompositionLocalOf<@Composable (() -> Unit) -> Unit> { {} }
+
 /** 仅路由层依赖 ViewModel。 */
 @Composable
 fun SettingsRoute(back: () -> Unit): Unit {
@@ -61,6 +64,28 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
         }
         requested = SharingMode.Off
     }
+    // 其他设备也可能已开启精确共享。仅本人主动关闭或切换城市时确认，不拦截系统撤权。
+    var pending by remember(member.key, member.writable, p.sharingRevision) { mutableStateOf<SharingMode?>(null) }
+    fun choose(mode: SharingMode) {
+        denied = false
+        requested = mode
+        when (mode) {
+            SharingMode.Off -> send(Intent.LocationMode(mode))
+            SharingMode.City -> permission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION))
+            SharingMode.Precise -> permission.launch(arrayOf(
+                Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+        }
+    }
+    pending?.let { mode ->
+        FluentSheet("确认更改位置共享", { pending = null }, Modifier.testTag("location.confirm")) {
+            val label = if (mode == SharingMode.Off) "关闭位置共享" else "改为仅城市"
+            Muted("$label 将停止记录距离趋势，并清除双方全部历史距离。再次开启需要双方重新同意。")
+            Actions {
+                Action("保留现状", "location.keep") { pending = null }
+                Action("确认更改并清除", "location.erase") { pending = null; choose(mode) }
+            }
+        }
+    }
     val notify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) send(Intent.Share(p.copy(keepAlive = true)))
     }
@@ -69,10 +94,19 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
     }
     fun share(value: Privacy) = send(Intent.Share(value))
     var nickEdit by remember(s.nickname) { mutableStateOf(s.nickname) }
+    var lockSettings by remember(member.key) { mutableStateOf(false) }
+    var cacheOpen by remember(member.key, s.sid) { mutableStateOf(false) }
+    if (cacheOpen && member.writable) CacheSheet(member, s.sid) { cacheOpen = false }
+    var backup by remember(member.key, member.writable) { mutableStateOf(false) }
+    if (backup && member.writable) LocalBackupSheet.current.invoke { backup = false }
+    if (lockSettings) FluentSheet("应用锁与通知预览", { lockSettings = false }) { DevicePrivacy() }
     FluentPage("settings", top = {
         FluentTopBar("设置", "账号、配对与安全", leading = {
             IconPill(Icons.AutoMirrored.Rounded.ArrowBack, "返回", "settings.back", onClick = back)
-        }, showAvatar = false)
+        }, showAvatar = false) {
+            Action("加密备份", "settings.backup", enabled = member.writable) { backup = true }
+            Action("应用锁", "settings.lock") { lockSettings = true }
+        }
     }, master = {
         item {
             GlassCard("个人资料", "profile") {
@@ -92,6 +126,7 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
                     }
                 }
                 Muted("点击左侧头像可从相册更换头像")
+                if (member.writable) Action("缓存管理", "settings.cache", s.sid.isNotBlank()) { cacheOpen = true }
             }
         }
         item {
@@ -112,22 +147,16 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
                         tags = remember { SharingMode.entries.map { "location." + it.wire } },
                     ) { index ->
                         val mode = SharingMode.entries[index]
-                        denied = false
-                        requested = mode
-                        when (mode) {
-                            SharingMode.Off -> send(Intent.LocationMode(mode))
-                            SharingMode.City -> permission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION))
-                            SharingMode.Precise -> permission.launch(arrayOf(
-                                Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
-                        }
+                        if (mode == SharingMode.Precise) choose(mode) else pending = mode
                     }
                     Muted("选择关闭会撤回所有设备的位置。重新配对后需再次授权。")
+                    Muted("关闭或改为仅城市会停记距离趋势并清除双方历史距离，再次开启须双方重新同意。")
                 } else if (member.paired) Muted("冷静期内已停止共享，恢复关系后需要重新授权。")
                 else Muted("配对后可设置位置共享。")
                 if (denied) Muted("未获相应权限，请在系统设置中授权或选择仅城市。")
                 if (p.pendingRevoke) {
                     Muted("本机已停止，全部设备撤回待同步")
-                    Action("重试撤回", "location.retry") { send(Intent.LocationMode(SharingMode.Off)) }
+                    Action("重试撤回", "location.retry", member.writable) { pending = SharingMode.Off }
                 } else if (s.locationNotice.isNotBlank()) {
                     Muted(s.locationNotice, Modifier.testTag("location.notice"))
                 }
@@ -176,6 +205,11 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
         item {
             GlassCard("配对与冷静期", "couple") {
                 if (member.writable) {
+                    if (s.confirm) {
+                        Muted("确认解除会立即清除双方历史距离和见面地点。解除生效后，本机将清除这段配对的账单导入批次和未完成记录。")
+                        Muted("冷静期内无法打开双人白板。期满会清除画板、历史和未同步笔画，请先导出需要保留的画面。",
+                            Modifier.testTag("unbind.board"))
+                    }
                     Text("解除后进入 24 小时只读冷静期。期满将归档，无法继续访问。")
                     Actions {
                         FluentButton(if (s.confirm) "确认解除" else "解除配对", ButtonStyle.Danger, Modifier.testTag("unbind")) { send(Intent.Unbind) }
@@ -294,4 +328,35 @@ private fun ThemeCustomizerCard(theme: ThemeConfig, onChange: (ThemeConfig) -> U
 @Preview @Composable
 private fun SettingsPreview() {
     FluentGlassTheme { SettingsScreen(State(), {}) {} }
+}
+
+/** 本机设置与远端隐私偏好分离，不同步到对方或本人的其他设备。 */
+@Composable
+private fun DevicePrivacy(): Unit {
+    val options = LocalLock.current.options
+    val change = LocalConfigureLock.current
+    GlassCard("验证方式", "privacy.lock") {
+        Muted("仅本设备 · 使用系统生物识别或锁屏凭据。开启后最近任务隐藏预览，锁屏立即上锁。")
+        Toggle("应用锁", "appLock", options.app) { change(options.copy(app = it)) }
+        Toggle("账本二次验证", "ledgerLock", options.ledger) { change(options.copy(ledger = it)) }
+        Toggle("相册二次验证", "albumLock", options.album) { change(options.copy(album = it)) }
+        if (options.protected) {
+            Muted("离开后上锁 · 上锁后需重新验证已打开的模块")
+            val delays = remember { listOf(0L, 30_000L, 60_000L, 300_000L) }
+            FluentSegmentedControl(
+                options = remember { listOf("立即", "30 秒", "1 分钟", "5 分钟") },
+                selected = delays.indexOf(options.delayMs).coerceAtLeast(0),
+                modifier = Modifier.fillMaxWidth().testTag("privacy.delay"),
+                tags = remember { delays.map { "privacy.delay.$it" } },
+            ) { index -> change(options.copy(delayMs = delays[index])) }
+        }
+        Toggle("未锁定时显示通知预览", "previews", options.previews) { change(options.copy(previews = it)) }
+        Muted("应用锁定时，通知和桌面组件都隐藏正文。")
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun DevicePrivacyPreview(): Unit {
+    FluentGlassTheme { DevicePrivacy() }
 }

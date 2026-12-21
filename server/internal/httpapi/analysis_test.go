@@ -37,6 +37,13 @@ func TestAnalysisPreview(t *testing.T) {
 	if !strings.Contains(old["message"].(string), "升级") {
 		t.Fatal("legacy client should not generate")
 	}
+	q["action"] = "private_preview"
+	s.request("POST", path, a, q, 400)
+	private := s.requestWithProtocol("POST", path, a, q, 200, "X-Loomi-AI", "2")
+	if private["private_preview"] != true || private["token"] == nil || strings.Contains(private["preview"].(string), "自动发送") {
+		t.Fatal("private review unavailable")
+	}
+	q["action"] = "preview"
 	q["testing"] = true
 	s.request("POST", path, a, q, 400)
 	s.request("POST", "/couple/unbind", a, nil, 200)

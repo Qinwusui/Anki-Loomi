@@ -1,6 +1,9 @@
 package com.anki.loomi.chat
 
 import com.anki.loomi.designsystem.LocalDecisions
+import com.anki.loomi.sync.ScheduleAction
+import com.anki.loomi.sync.ChatSource
+import com.anki.loomi.sync.ChatLifeTarget
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -88,6 +91,9 @@ import kotlin.math.roundToInt
 val LocalStartCompanion: ProvidableCompositionLocal<(SessionMode, Boolean, Boolean) -> Unit> =
     staticCompositionLocalOf { { _, _, _ -> } }
 
+/** 伴睡连接或通话中关闭录音入口。仅收到邀请时不影响原有操作。 */
+val LocalSleepVoice: ProvidableCompositionLocal<Boolean> = compositionLocalOf { false }
+
 /** 宿主传递一次性聊天草稿，AI 操作端不能触发发送。 */
 val LocalLifeChatDraft: ProvidableCompositionLocal<((String) -> Unit)?> = compositionLocalOf { null }
 
@@ -119,10 +125,30 @@ fun ChatRoute(
     quoteMemory: ChatQuoteMemory? = null,
     pendingLifeText: String? = null,
     consumeLifeText: () -> Unit = {},
+    openLife: ((ChatLifeTarget) -> Unit)? = null,
+    commandContent: (@Composable (CommandForm, (Boolean) -> Unit) -> Unit)? = null,
+    batchContent: (@Composable (String, () -> Unit) -> Unit)? = null,
 ): Unit {
     val vm = koinViewModel<ChatViewModel>()
+    val searchAccess = LocalLock.current.searchAccess()
+    SideEffect { vm.updateSearchAccess(searchAccess) }
     val state by vm.state.collectAsStateWithLifecycle()
     val draft by vm.draft.collectAsStateWithLifecycle()
+    var later by remember(vm) { mutableStateOf(false) }
+    LaunchedEffect(vm) { vm.checkRecovered() }
+    if (!state.draftUnavailable && state.recoveredDraft && !later && LocalMember.current.writable && !hideCycleCards) {
+        FluentSheet("已恢复一份聊天草稿", { later = true }) {
+            Muted("仅本机。请先处理当前输入和引用，取回后仍需手动发送。")
+            FluentButton("放入输入框", ButtonStyle.Primary, Modifier.testTag("chat.recovered.take"),
+                enabled = draft.isBlank() && state.draftImages.isEmpty() && !state.preparingImages &&
+                    state.pendingCycle == null && state.quote == null && state.quoteTx == null &&
+                    state.quotePost == null && state.quoteQuestion == null && !state.scheduleBusy) {
+                vm.takeRecovered(false)
+            }
+            Action("下次再说", "chat.recovered.later") { later = true }
+            Action("删除恢复的副本", "chat.recovered.drop") { vm.takeRecovered(true) }
+        }
+    }
     Notices(vm.effects)
     val notice = LocalNoticeJump.current
     LaunchedEffect(notice?.seq) {
@@ -132,6 +158,13 @@ fun ChatRoute(
         }
     }
     var resumed by remember(vm) { mutableStateOf(false) }
+    // 只在可见聊天中刷新共同置顶和待接受邀请。
+    LaunchedEffect(vm, resumed) {
+        while (resumed) {
+            vm.accept(Intent.Markers(MarkerAction.Tick))
+            delay(30_000)
+        }
+    }
     LifecycleResumeEffect(vm, hideCycleCards) {
         resumed = true
         vm.mediaWindow(true)
@@ -146,19 +179,23 @@ fun ChatRoute(
     DisposableEffect(vm, quoteMemory) {
         vm.restoreReferences(quoteMemory)
         onDispose {
+            vm.accept(Intent.Search(false))
             vm.leaveComposer(quoteMemory)
             vm.accept(Intent.VisibleCycles(emptyList()))
             vm.accept(Intent.ClearCycle)
         }
     }
-    LaunchedEffect(vm, pendingLifeText, state.cycleSending) {
+    LaunchedEffect(vm, pendingLifeText, state.cycleSending, state.draftUnavailable) {
+        if (state.draftUnavailable) return@LaunchedEffect
         val text = pendingLifeText ?: return@LaunchedEffect
-        if (state.cycleSending) return@LaunchedEffect
+        if (state.cycleSending || !vm.awaitDraftReady()) return@LaunchedEffect
         vm.accept(Intent.Type(appendLifeText(vm.draft.value, text)))
         consumeLifeText()
     }
-    LaunchedEffect(vm, pendingCycle) {
+    LaunchedEffect(vm, pendingCycle, state.draftUnavailable) {
+        if (state.draftUnavailable) return@LaunchedEffect
         pendingCycle ?: return@LaunchedEffect
+        if (!vm.awaitDraftReady()) return@LaunchedEffect
         vm.accept(Intent.AttachCycle(pendingCycle))
         onPendingCycleConsumed()
     }
@@ -177,6 +214,18 @@ fun ChatRoute(
         vm.accept(Intent.QuoteTransaction(tx))
         onPendingTransactionQuoteConsumed()
     }
+    var batch by remember(vm, hideCycleCards) { mutableStateOf<String?>(null) }
+    if (!hideCycleCards && LocalMember.current.writable) batch?.let { id ->
+        ProtectedSheet(LockArea.Ledger, { batch = null }) {
+            batchContent?.invoke(id) { batch = null }
+        }
+    }
+    if (!hideCycleCards && LocalMember.current.writable) state.bot.form?.let { form ->
+        val area = if (form is CommandForm.Budget) LockArea.Ledger else null
+        ProtectedSheet(area, { vm.accept(Intent.Bot(BotEvent.FinishForm(false))) }) {
+            key(form) { commandContent?.invoke(form) { saved -> vm.accept(Intent.Bot(BotEvent.FinishForm(saved))) } }
+        }
+    }
     CompositionLocalProvider(LocalCycleHidden provides (hideCycleCards || !resumed)) {
         ChatScreen(
             s = state,
@@ -187,6 +236,8 @@ fun ChatRoute(
             onOpenDailyQuestion = onOpenDailyQuestion,
             onOpenPlazaPost = onOpenPlazaPost,
             onOpenFinanceTransaction = onOpenFinanceTransaction,
+            openLife = openLife,
+            openBatch = if (batchContent == null) null else { id -> batch = id },
             send = vm::accept,
         )
     }
@@ -209,18 +260,59 @@ fun ChatScreen(
     onOpenDailyQuestion: (String) -> Unit = {},
     onOpenPlazaPost: (String) -> Unit = {},
     onOpenFinanceTransaction: (String) -> Unit = {},
+    openLife: ((ChatLifeTarget) -> Unit)? = null,
+    openBatch: ((String) -> Unit)? = null,
     send: (Intent) -> Unit,
 ): Unit {
     val member = LocalMember.current
     var sheet by rememberSaveable { mutableStateOf<Sheet?>(null) }
+    val voice = s.voiceText
+    val translated = s.translation
+    val visible = member.writable && !LocalCycleHidden.current
+    if (translated != null && translated.target.owner == member.key && visible &&
+        translated.target.source.message !in LocalDecisions.current?.invitations.orEmpty() &&
+        remember(translated, s.items, voice) { translated.target.original(s.items, voice) == translated.original }) {
+        TranslationSheet(translated, send)
+    } else if (voice != null && voice.target.owner == member.key && visible) {
+        VoiceTextSheet(voice, send)
+    }
+    val image = s.imageText
+    if (image != null && image.target.owner == member.key && member.writable && !LocalCycleHidden.current) {
+        ImageTextSheet(image, send)
+    }
+    if (s.creation.source != null && member.writable && !LocalCycleHidden.current) {
+        CreationSheet(s.creation, openBatch, onOpenFinanceTransaction, openLife, send)
+    }
+    if (s.searching && member.paired) ChatSearchSheet(s.search, send)
+    val gif = s.stars.gif
+    if (s.stars.open && member.writable) {
+        // 系统选择器会暂停宿主。仅隐藏内容，原会话的结果注册和待选凭证必须继续存活。
+        key(member.key, gif) {
+            if (gif == null) StarSheet(s.stars, send)
+            else if (gif.owner == member.key) {
+                GifPanel(gif, s.stars, visible, s.urgent && s.partnerFocus != null, send)
+            }
+        }
+    }
+    if (s.markers.open && member.writable && !LocalCycleHidden.current) MarkerSheet(s.markers, member.uid, s, send)
+    var scheduleOpen by remember(member.key) { mutableStateOf(false) }
+    if (scheduleOpen && member.writable) {
+        ChatSchedules(s.schedules, s.scheduleBusy, s.scheduleSaved, { send(Intent.Schedule(it)) },
+            s.schedulePreview, { send(Intent.SchedulePreview(it)) }) {
+            if (!s.scheduleBusy) scheduleOpen = false
+        }
+    }
     var confirm by rememberSaveable { mutableStateOf(false) }
     var moreOpen by rememberSaveable { mutableStateOf(false) }
     var emojiOpen by rememberSaveable { mutableStateOf(false) }
     var fullEditorOpen by rememberSaveable { mutableStateOf(false) }
-    var focusTitle by rememberSaveable { mutableStateOf("专心学习") }
+    var focusTitle by remember(member.key) { mutableStateOf("专心学习") }
     var focusMins by rememberSaveable { mutableStateOf(25) }
     var ambience by rememberSaveable { mutableStateOf(Ambience.Rain) }
     var previewPhoto by remember { mutableStateOf<File?>(null) }
+    LaunchedEffect(s.recallTick) {
+        if (s.recallTick > 0) previewPhoto = null
+    }
     var selection by rememberSaveable(member.key, stateSaver = SelectionSaver) {
         mutableStateOf(MediaSelection())
     }
@@ -342,20 +434,30 @@ fun ChatScreen(
     val cameraPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) takePhoto.launch(newCaptureUri("jpg"))
     }
+    val sleeping = LocalSleepVoice.current
     val videoCamPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        if (result.isNotEmpty() && result.values.all { it }) takeVideo.launch(newCaptureUri("mp4"))
+        if (!sleeping && result.isNotEmpty() && result.values.all { it }) takeVideo.launch(newCaptureUri("mp4"))
     }
 
     if (s.noise) Noise(ambience)
+    val showDuo = canAct && s.duo.visible && s.duo.view.state?.couple == member.pair.id
+    if (canAct && s.duo.view.state?.couple == member.pair.id) FocusTargets(s.duo, send)
     val tools: @Composable () -> Unit = {
+        if (showDuo) DuoCard(s.duo, member.uid, send)
         if (s.partnerFocus != null || s.mine) {
             val warning = LocalFluentPalette.current.warning
             GlassCard("", "focus.card", accentColor = warning) {
-                if (s.mine) PillBadge("我正在专注 · ${s.mineFocusTitle.ifBlank { "专注中" }}", Tone.Warning)
+                if (s.mine) {
+                    val label = if (s.duo.view.state?.mode == DuoMode.Together) "双人专注" else "我正在专注"
+                    PillBadge("$label · ${s.mineFocusTitle.ifBlank { "专注中" }}", Tone.Warning)
+                    FocusCountdown(s.duo.view, s.mineFocusEndsAt)
+                    if (!s.duo.view.online && canAct) FluentButton("重新连接", ButtonStyle.Ghost,
+                        Modifier.testTag("duo.reconnect")) { send(Intent.Duo(FocusAction.Refresh)) }
+                }
                 if (s.partnerFocus != null) {
-                    val left = ((s.partnerFocusEndsAt - now()).coerceAtLeast(0L) / 60L)
                     Heading("对方正在专注 · " + s.partnerFocus)
-                    Muted(if (left > 0) "预计还剩 $left 分钟 · 普通消息将静默送达。" else "普通消息将静默送达。")
+                    if (s.duo.view.state?.mode != DuoMode.Together) FocusCountdown(s.duo.view, s.partnerFocusEndsAt)
+                    Muted("普通消息将静默送达。")
                     if (canAct) FluentButton(if (s.urgent) "取消紧急穿透" else "紧急穿透",
                         ButtonStyle.Danger, Modifier.testTag("urgent"), Icons.Rounded.Bolt) {
                         if (s.urgent) send(Intent.Pierce) else confirm = true
@@ -408,9 +510,10 @@ fun ChatScreen(
                     if (!tablet) {
                         IconPill(Icons.AutoMirrored.Rounded.ArrowBack, "返回", "chat.back", onClick = onBack)
                     }
-                    Box(Modifier.size(38.dp).clip(CircleShape)) {
+                    Box(Modifier.size(48.dp).clip(CircleShape)
+                        .patAvatar(LocalMoment.current.takeIf { member.writable }, "chat.pat")) {
                         if (s.partnerAvatarFile != null) LoomiImage(s.partnerAvatarFile, member.partnerName, Modifier.fillMaxSize(), ContentScale.Crop)
-                        else GradientAvatar(member.partnerName, 38.dp)
+                        else GradientAvatar(member.partnerName, 48.dp)
                     }
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -441,6 +544,10 @@ fun ChatScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    if (canAct) IconPill(Icons.Rounded.Schedule, "定时发送", "chat.scheduled") {
+                        scheduleOpen = true
+                        send(Intent.Schedule(ScheduleAction.Refresh))
+                    }
                     if (canAct) IconPill(Icons.Rounded.Call, "通话", "dial") { sheet = Sheet.Dial }
                     Box {
                         IconPill(Icons.Rounded.MoreVert, "更多", "chat.more", moreOpen) { moreOpen = true }
@@ -454,13 +561,30 @@ fun ChatScreen(
                                 toolsOpen = s.tools,
                                 writable = canAct,
                                 onDismiss = { moreOpen = false },
+                                onCommands = {
+                                    moreOpen = false
+                                    send(Intent.Bot(BotEvent.Open(BotPage.Help)))
+                                },
+                                onMarkers = {
+                                    moreOpen = false
+                                    send(Intent.Markers(MarkerAction.Open()))
+                                },
+                                onGif = {
+                                    moreOpen = false
+                                    send(Intent.Stars(StarAction.Open(gif = true)))
+                                },
+                                onStars = {
+                                    moreOpen = false
+                                    send(Intent.Stars(StarAction.Open()))
+                                },
                                 onToggleSearch = {
                                     send(Intent.Search(!s.searching, ""))
                                     moreOpen = false
                                 },
                                 onToggleFocus = {
                                     moreOpen = false
-                                    if (s.mine) send(Intent.Focus) else sheet = Sheet.Focus
+                                    if (s.mine) send(Intent.Duo(FocusAction.Act(DuoAction.Stop, s.duo.view.state?.mine.orEmpty())))
+                                    else sheet = Sheet.Focus
                                 },
                                 onStartCompanion = { mode ->
                                     moreOpen = false
@@ -478,16 +602,12 @@ fun ChatScreen(
                 }
 
                 ChatLocationStrip(s.myPresence, s.partnerPresence)
-                if (s.searching) {
-                    FluentInput("搜索聊天记录…", s.query, Modifier.testTag("chat.searchInput")) {
-                        send(Intent.Search(true, it))
-                    }
-                }
+                if (canAct && !LocalCycleHidden.current) MarkerStrip(s.markers, member.uid, s, send)
                 Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     if (tablet) Column(Modifier.weight(.88f).verticalScroll(rememberScrollState()),
                         Arrangement.spacedBy(14.dp)) { tools() }
                     Column(Modifier.weight(1.12f), Arrangement.spacedBy(8.dp)) {
-                        if (!tablet && cycle == null && (s.mine || s.partnerFocus != null || s.tools || s.noise)) {
+                        if (!tablet && cycle == null && (showDuo || s.mine || s.partnerFocus != null || s.tools || s.noise)) {
                             Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
                                 Arrangement.spacedBy(8.dp)) { tools() }
                         }
@@ -496,11 +616,11 @@ fun ChatScreen(
                                 MessageTimeline(
                                     pageReady = s.pageReady,
                                     initialUnread = s.initialUnread,
-                                    canRead = member.writable && sheet == null && s.bot.page == null && !confirm && !moreOpen &&
-                                        !fullEditorOpen && previewPhoto == null && s.openedMedia == null &&
+                                    canRead = member.writable && s.duo.targets == null && sheet == null && s.bot.page == null && !confirm && !moreOpen &&
+                                        !fullEditorOpen && s.imageText == null && s.voiceText == null && s.translation == null && s.creation.source == null && !s.stars.open && !s.markers.open && previewPhoto == null && s.openedMedia == null &&
                                         reactPickerTarget == null && selection.uris.isEmpty() &&
                                         s.receipt == null && !LocalChatCovered.current && !requestCall &&
-                                        s.displayedQuery == s.query && s.targetSeq == 0L && LocalNoticeJump.current == null,
+                                        !s.searching && s.targetSeq == 0L && LocalNoticeJump.current == null,
                                     items = s.items,
                                     cycles = cycles,
                                     media = s.media,
@@ -548,7 +668,22 @@ fun ChatScreen(
                             s.bot, if (s.botComposerEnabled()) draft else "", member,
                             pickReceipt = { receiptPicker.launch(arrayOf("image/*")) }, scanPhoto = scanPhoto,
                         ) { send(Intent.Bot(it)) }
-                        if (member.writable) ChatComposer(
+                        if (member.writable && s.draftUnavailable) {
+                            var confirm by remember(member.key) { mutableStateOf(false) }
+                            Muted("聊天草稿读取失败，原稿已保留。请检查剩余空间后重试。")
+                            Row {
+                                Action("重新读取", "draft.reload") { send(Intent.ReloadDraft(false)) }
+                                Action("清除草稿", "draft.discard") { confirm = true }
+                            }
+                            if (confirm) FluentSheet("清除当前聊天草稿？", { confirm = false }) {
+                                Muted("草稿文字和插图将无法找回。待发消息和备份恢复的待取副本会保留。")
+                                Action("确认清除", "draft.discard.confirm") {
+                                    confirm = false
+                                    send(Intent.ReloadDraft(true))
+                                }
+                                Action("取消", "draft.discard.cancel") { confirm = false }
+                            }
+                        } else if (member.writable) ChatComposer(
                             draft = draft,
                             cycle = cycle,
                             onClearCycle = { send(Intent.ClearCycle) },
@@ -660,6 +795,7 @@ fun ChatScreen(
     previewPhoto?.let { FullscreenImageDialog(it) { previewPhoto = null } }
     s.openedMedia?.let { request ->
         key(request.file) {
+            HoldMedia(request.file)
             val consumedMedia = { send(Intent.MediaConsumed) }
             when (request.kind) {
                 "image" -> FullscreenImageDialog(request.file, consumedMedia)
@@ -761,6 +897,11 @@ fun ChatScreen(
                     }
                 }
             }
+            FluentButton("睡眠陪伴 · 后台语音与起床留言", ButtonStyle.Tonal,
+                Modifier.fillMaxWidth().testTag("dial.sleep"), enabled = s.partnerFocus == null) {
+                sheet = null
+                startCompanion(SessionMode.Sleep, false, false)
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 FluentButton("🔊 默认免提", if (s.defaultSpeaker) ButtonStyle.Primary else ButtonStyle.Ghost) {
                     send(Intent.ToggleDefaultSpeaker)
@@ -772,6 +913,18 @@ fun ChatScreen(
             FluentButton("取消", ButtonStyle.Ghost, Modifier.fillMaxWidth()) { sheet = null }
         }
         Sheet.Focus -> FluentSheet("开启专注模式", { sheet = null }) {
+            val panel = s.duo
+            val state = panel.view.state
+            val ready = canAct && panel.view.online && !panel.busy && focusTitle.isNotBlank() && focusTitle.length <= 80
+            val latest = state?.finished
+            if (latest != null) {
+                if (latest.marked) Muted("上次专注已记入习惯")
+                else FluentButton("上次专注 · 查看打卡", ButtonStyle.Ghost, Modifier.testTag("duo.last"),
+                    enabled = canAct && panel.view.online && !panel.busy) {
+                    sheet = null
+                    send(Intent.Duo(FocusAction.Preview(latest.id)))
+                }
+            }
             Muted("开启后对方发送消息会看到你的专注状态，不被打扰")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("专心学习", "深度工作", "开会中", "准备答辩", "小憩片刻").forEach { preset ->
@@ -782,17 +935,31 @@ fun ChatScreen(
             }
             FluentInput("专注事由", focusTitle, Modifier.testTag("focus.title")) { focusTitle = it }
             Muted("专注时长")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(15, 25, 45, 60).forEach { mins ->
                     FluentButton("${mins}分钟", if (focusMins == mins) ButtonStyle.Primary else ButtonStyle.Ghost) {
                         focusMins = mins
                     }
                 }
             }
-            FluentButton("开始专注", ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("focus.start"),
-                enabled = focusTitle.isNotBlank()) {
-                send(Intent.StartFocus(focusTitle, focusMins))
+            if (!panel.view.online) FluentButton("联网刷新专注状态", ButtonStyle.Ghost,
+                Modifier.testTag("duo.retry")) { send(Intent.Duo(FocusAction.Refresh)) }
+            if (panel.view.missing) Muted("当前服务仅支持个人专注，升级后可邀请对方")
+            if (state?.invite != null) Muted("开始个人专注将取消当前邀请")
+            FluentButton("开始个人专注", ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("focus.start"),
+                enabled = ready && (panel.view.missing || state?.mode == DuoMode.Idle)) {
+                send(Intent.Duo(FocusAction.Act(DuoAction.Start, state?.key.orEmpty(), focusTitle, focusMins)))
                 sheet = null
+            }
+            if (state != null && state.invite == null) {
+                if (state.active.isEmpty()) {
+                    Muted("邀请有效 5 分钟，对方接受后一起计时")
+                    FluentButton("邀请一起专注", ButtonStyle.Ghost, Modifier.fillMaxWidth().testTag("duo.invite"),
+                        enabled = ready) {
+                        send(Intent.Duo(FocusAction.Act(DuoAction.Invite, state.key, focusTitle, focusMins)))
+                        sheet = null
+                    }
+                } else Muted("专注中不打扰，结束后请重新邀请")
             }
         }
         null -> Unit
@@ -988,6 +1155,10 @@ private fun MessageTimeline(
                 key = { it.stableKey },
                 contentType = { it.contentType },
             ) { item ->
+                if (item is BubbleItem && !item.recalled) {
+                    val area = if (item.quoteTx != null) LockArea.Ledger else item.chatCard?.protection()
+                    if (needsUnlock(area)) return@items
+                }
                 when (item) {
                     is DateDividerItem -> if (item.stableKey.startsWith("unread_")) {
                         Row(Modifier.fillMaxWidth().padding(vertical = 12.dp).testTag("chat.unread.divider"),
@@ -1150,6 +1321,7 @@ private fun ChatComposer(
     val p = LocalFluentPalette.current
     val keyboard = LocalSoftwareKeyboardController.current
     val member = LocalMember.current
+    val sleeping = LocalSleepVoice.current
     val focusRequester = remember { FocusRequester() }
     var inputFocused by remember { mutableStateOf(false) }
     // 用户键入时保留输入法组合状态；选择指令补全时把光标放到已补全文字末尾。
@@ -1276,6 +1448,7 @@ private fun ChatComposer(
                     FluentInput(
                         label = when {
                             cycle != null -> "可附上一段文字"
+                            sleeping -> "睡眠陪伴中 · 可发文字"
                             inputFocused -> "写给你 · / 指令 · @ 机器人"
                             draft.isNotBlank() || draftImages.isNotEmpty() -> "有草稿 · 失焦长按直接录音"
                             else -> "写给你 · 失焦长按直接录音"
@@ -1294,7 +1467,7 @@ private fun ChatComposer(
                         },
                     )
                     // 仅当输入框未获焦时拦截手势：轻点获焦打字，长按弹出底部录音对话框并支持拖拽锁定/取消
-                    if (!inputFocused && cycle == null) {
+                    if (!inputFocused && cycle == null && !sleeping) {
                         Box(
                             Modifier.matchParentSize()
                                 .pointerInput(Unit) {
@@ -1346,7 +1519,7 @@ private fun ChatComposer(
                 LocalDecisions.current?.launch?.invoke()
                 IconPill(Icons.Rounded.SentimentSatisfiedAlt, "表情与贴纸", "emoji.open", emojiOpen, onToggleEmoji)
                 IconPill(Icons.Rounded.PhotoCamera, "拍照", "cam.photo", onClick = onCameraPhoto)
-                IconPill(Icons.Rounded.Videocam, "拍视频", "cam.video", onClick = onCameraVideo)
+                if (!sleeping) IconPill(Icons.Rounded.Videocam, "拍视频", "cam.video", onClick = onCameraVideo)
                 IconPill(Icons.Rounded.AttachFile, "相册或文件", "attach", onClick = onPickMedia)
                 IconPill(Icons.Rounded.Image, "Markdown 插图", "md.image", onClick = onPickMdImage)
                 IconPill(Icons.Rounded.FormatBold, "加粗", "md.bold") { onType(draft + "**粗体**") }
@@ -1466,7 +1639,13 @@ private fun ChatBubbleRow(
     val maxSwipePx = with(density) { 64.dp.toPx() }
     val thresholdPx = with(density) { 42.dp.toPx() }
     var triggered by remember(item.stableKey) { mutableStateOf(false) }
-    var menuOpen by remember(item.stableKey) { mutableStateOf(false) }
+    val owner = LocalMember.current.key
+    val images = remember(item) { item.imageChoices() }
+    var menuOpen by remember(owner, item.stableKey) { mutableStateOf(false) }
+    var pressedImage by remember(owner, item.stableKey) { mutableStateOf<String?>(null) }
+    val imageMenu: ((String) -> Unit)? = if (writable && images.isNotEmpty() && !LocalCycleHidden.current) {
+        { id -> if (images.any { it.value == id }) { pressedImage = id; menuOpen = true } }
+    } else null
     val highlightColor by animateColorAsState(
         targetValue = if (highlighted) p.primary.copy(.18f) else Color.Transparent,
         animationSpec = tween(250),
@@ -1531,10 +1710,10 @@ private fun ChatBubbleRow(
                                 .then(if (standaloneCard) Modifier else Modifier.clip(shape).then(fill))
                                 .combinedClickable(
                                     enabled = actionable || (item.status == MsgStatus.Failed && item.transfer == null),
-                                    onLongClick = if (actionable) ({ menuOpen = true }) else null,
+                                    onLongClick = if (actionable) ({ pressedImage = null; menuOpen = true }) else null,
                                 ) {
                                     if (item.status == MsgStatus.Failed) onRetry(item.stableKey)
-                                    else menuOpen = true
+                                    else { pressedImage = null; menuOpen = true }
                                 }
                                 .then(if (standaloneCard) Modifier else Modifier.padding(horizontal = 13.dp, vertical = 9.dp)),
                             verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -1605,7 +1784,7 @@ private fun ChatBubbleRow(
                                     val scheme = MaterialTheme.colorScheme
                                     MaterialTheme(colorScheme = scheme.copy(onSurface = ink, onBackground = ink, onSurfaceVariant = ink)) {
                                         CompositionLocalProvider(LocalContentColor provides ink) {
-                                            BubbleMarkdown(item, onMediaAction)
+                                            BubbleMarkdown(item, onMediaAction, imageMenu)
                                         }
                                     }
                                 }
@@ -1628,7 +1807,7 @@ private fun ChatBubbleRow(
                                     )
                                 }
                             } else {
-                                BubbleAttachments(item, ink, onMediaAction)
+                                BubbleAttachments(item, ink, onMediaAction, imageMenu)
                             }
                         }
 
@@ -1674,6 +1853,36 @@ private fun ChatBubbleRow(
                             onOpenMoreReactions = {
                                 menuOpen = false
                                 onOpenReactPicker(item.messageId)
+                            },
+                            imageChoices = if (pressedImage == null) images else
+                                listOfNotNull(images.firstOrNull { it.value == pressedImage }),
+                            onTranslate = {
+                                menuOpen = false
+                                val target = TranslationTarget(owner, ChatSource(item.messageId, item.seq))
+                                onMediaAction(Intent.Translate(TranslationAction.Start(target)))
+                            },
+                            onReadVoice = { id ->
+                                menuOpen = false
+                                val target = ChatVoice(owner, ChatSource(item.messageId, item.seq), id)
+                                onMediaAction(Intent.Voice(VoiceAction.Read(target)))
+                            },
+                            onReadImage = { id ->
+                                menuOpen = false
+                                val target = ChatImage(owner, ChatSource(item.messageId, item.seq), id)
+                                onMediaAction(Intent.Image(ImageAction.Read(target)))
+                            },
+                            onCreate = {
+                                menuOpen = false
+                                onMediaAction(Intent.Create(CreationAction.Open(ChatSource(item.messageId, item.seq))))
+                            },
+                            onMarker = {
+                                menuOpen = false
+                                onMediaAction(Intent.Markers(MarkerAction.Open(Marker(item.messageId, item.seq, 0))))
+                            },
+                            onStar = {
+                                menuOpen = false
+                                val gif = item.attachments.any { it.kind == "image" && it.mime.equals("image/gif", true) }
+                                onMediaAction(Intent.Stars(StarAction.Open(ChatStar(item.messageId, item.seq, false, ""), gif)))
                             },
                             onCopy = {
                                 clipboard.setText(AnnotatedString(item.contentMd))
@@ -1989,6 +2198,10 @@ private fun ChatMoreGlassPopover(
     toolsOpen: Boolean,
     writable: Boolean,
     onDismiss: () -> Unit,
+    onCommands: () -> Unit,
+    onMarkers: () -> Unit,
+    onStars: () -> Unit,
+    onGif: () -> Unit,
     onToggleSearch: () -> Unit,
     onToggleFocus: () -> Unit,
     onStartCompanion: (SessionMode) -> Unit,
@@ -2016,7 +2229,7 @@ private fun ChatMoreGlassPopover(
                 border = BorderStroke(1.dp, borderBrush),
             ) {
                 Column(
-                    Modifier.padding(12.dp),
+                    Modifier.verticalScroll(rememberScrollState()).padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     if (writable) {
@@ -2046,7 +2259,11 @@ private fun ChatMoreGlassPopover(
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         val life = LocalLifeAI.current
-                        if (writable && life != null) {
+                        if (writable) GlassPopoverActionRow(
+                            icon = Icons.Rounded.AutoAwesome, label = "助手指令", tone = p.primary,
+                            modifier = Modifier.testTag("chat.commands"), onClick = onCommands,
+                        )
+                        if (writable && life != null && botInput(draft) == null) {
                             GlassPopoverActionRow(
                                 icon = Icons.Rounded.AutoAwesome,
                                 label = if (draft.isBlank()) "AI 聊天助手" else "用 AI 编辑草稿",
@@ -2058,11 +2275,33 @@ private fun ChatMoreGlassPopover(
                                 },
                             )
                         }
+                        if (writable) GlassPopoverActionRow(
+                            icon = Icons.Rounded.Notifications,
+                            label = "置顶和提醒",
+                            tone = p.primary,
+                            modifier = Modifier.testTag("chat.markers.open"),
+                            onClick = onMarkers,
+                        )
+                        if (writable) GlassPopoverActionRow(
+                            icon = Icons.Rounded.Gif,
+                            label = "GIF 制作与收藏",
+                            tone = p.primary,
+                            modifier = Modifier.testTag("chat.gif.open"),
+                            onClick = onGif,
+                        )
+                        if (writable) GlassPopoverActionRow(
+                            icon = Icons.Rounded.Star,
+                            label = "聊天收藏",
+                            tone = p.primary,
+                            modifier = Modifier.testTag("chat.stars.open"),
+                            onClick = onStars,
+                        )
                         GlassPopoverActionRow(
                             icon = Icons.Rounded.Search,
                             label = if (searching) "关闭搜索" else "搜索消息",
                             tone = p.primary,
                             badge = if (searching) "进行中" else null,
+                            modifier = Modifier.testTag("chat.search.open"),
                             onClick = onToggleSearch,
                         )
                         if (writable) {
@@ -2199,6 +2438,13 @@ private fun MessageGlassMenuPopup(
     onDismiss: () -> Unit,
     onReact: (String, String) -> Unit,
     onOpenMoreReactions: () -> Unit,
+    imageChoices: List<IndexedValue<String>>,
+    onReadImage: (String) -> Unit,
+    onReadVoice: (String) -> Unit,
+    onTranslate: () -> Unit,
+    onCreate: () -> Unit,
+    onMarker: () -> Unit,
+    onStar: () -> Unit,
     onCopy: () -> Unit,
     onQuote: () -> Unit,
     onRecall: () -> Unit,
@@ -2291,6 +2537,57 @@ private fun MessageGlassMenuPopup(
                                 label = "复制",
                                 tint = p.primary,
                                 onClick = onCopy,
+                            )
+                        }
+                        if (showQuote && item.seq > 0 && writable && !item.recalled) {
+                            if (!LocalCycleHidden.current && !item.isCycleCard && item.chatCard == null &&
+                                item.msgType != "system") {
+                                if (item.messageId !in LocalDecisions.current?.invitations.orEmpty()) {
+                                    val direction = remember(item) { item.translationBody()?.suggestTranslation() }
+                                    if (direction != null) {
+                                        TranslateButton(direction, "chat.translate.${item.messageId}", onTranslate)
+                                    }
+                                }
+                                item.voiceId()?.let { id ->
+                                    MessageGlassActionItem(
+                                        icon = Icons.Rounded.Mic,
+                                        label = "语音转文字",
+                                        tint = p.primary,
+                                        modifier = Modifier.testTag("chat.voiceText.${item.messageId}"),
+                                        onClick = { onReadVoice(id) },
+                                    )
+                                }
+                                for ((index, id) in imageChoices) {
+                                    val suffix = if (imageChoices.size > 1) ".${index + 1}" else ""
+                                    MessageGlassActionItem(
+                                        icon = Icons.Rounded.Image,
+                                        label = if (imageChoices.size > 1) "识别第${index + 1}张文字" else "识别图片文字",
+                                        tint = p.primary,
+                                        modifier = Modifier.testTag("chat.imageText.${item.messageId}$suffix"),
+                                        onClick = { onReadImage(id) },
+                                    )
+                                }
+                                MessageGlassActionItem(
+                                    icon = Icons.Rounded.Add,
+                                    label = "创建或查看事项",
+                                    tint = p.primary,
+                                    modifier = Modifier.testTag("chat.create." + item.messageId),
+                                    onClick = onCreate,
+                                )
+                            }
+                            MessageGlassActionItem(
+                                icon = Icons.Rounded.Notifications,
+                                label = "置顶和提醒",
+                                tint = p.primary,
+                                modifier = Modifier.testTag("chat.marker." + item.messageId),
+                                onClick = onMarker,
+                            )
+                            MessageGlassActionItem(
+                                icon = Icons.Rounded.Star,
+                                label = "收藏",
+                                tint = p.primary,
+                                modifier = Modifier.testTag("chat.star." + item.messageId),
+                                onClick = onStar,
                             )
                         }
                         if (showQuote) {
@@ -2552,6 +2849,7 @@ private fun FinanceQuoteCard(
     onClick: (() -> Unit)? = null,
 ) {
     val partnerName = LocalPartnerName.current.ifBlank { "TA" }
+    if (needsUnlock(LockArea.Ledger)) return
     val operator = if (q.operatorId == myUid) "我" else partnerName
     val category = q.category.ifBlank { q.accountName }
     val meta = listOf(q.accountName, transactionDateLabel(q.occurredAt), "操作人 $operator")

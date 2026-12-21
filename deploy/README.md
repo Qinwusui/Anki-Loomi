@@ -6,6 +6,8 @@
 
 ## 首次运行
 
+启动前准备独立的 [趋势目录](/opt/loomi/trend/)，权限 700，由服务用户拥有，挂载到 `LOOMI_TREND_DIR=/trend`。该目录包含七天距离样本和趋势授权，禁止备份、打包或随 data 做快照。恢复主库时使用空趋势目录，双方需重新同意。
+
 1. 将本地生成的 [loomi-server](../temp/loomi-server) 放到 [二进制目录](/opt/loomi/bin/)，权限 755。准备 [数据目录](/opt/loomi/data/) 和 [备份目录](/opt/loomi/backups/)，权限 700。将 [docker-compose.yml](docker-compose.yml)、[Caddyfile](Caddyfile) 和 [backup.sh](backup.sh) 放到 [/opt/loomi/](/opt/loomi/)。
 2. 创建 [运行环境文件](/opt/loomi/.env)，权限 600。使用独立随机密钥。主密钥和数据分开保管，丢失主密钥将无法解密已有配置。
 3. 域名解析到服务器，允许 TCP 80 和 10443 入站。Caddy 用 HTTP-01 申请证书，自动处理 WebSocket Upgrade。容器间使用 8080，宿主机无需开放该端口。

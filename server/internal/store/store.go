@@ -89,6 +89,19 @@ type Couples interface {
 	Ping(context.Context) error
 }
 type Group struct {
+	Drafts      DraftHistory
+	Duo         DuoFocus
+	Moments     Moments
+	Desk        Desk
+	Boards      Boards
+	Memories    Memories
+	Scheduled   Scheduled
+	Calendar    Calendar
+	Todos       Todos
+	Habits      Habits
+	Lines       Lines
+	Quizzes     Quizzes
+	Chores      Chores
 	Attachments Attachments
 	Pair        Pair
 	Chat        Chat
@@ -250,6 +263,9 @@ type Transaction struct {
 }
 
 type Finance interface {
+	Places(context.Context, *PlaceChange) (PlaceBook, bool, error)
+	Jars(context.Context, *JarPatch) (JarBook, bool, error)
+	Assets(context.Context, *AssetChange) (AssetBooks, bool, error)
 	Accounts(context.Context, *Account) (Rows, error)
 	UpdateAccount(context.Context, string, string) (Rows, error)
 	DeleteAccount(context.Context, string) error

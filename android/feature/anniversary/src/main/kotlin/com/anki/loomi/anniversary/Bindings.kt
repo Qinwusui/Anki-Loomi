@@ -8,5 +8,6 @@ import org.koin.core.module.dsl.viewModel
 class AnniversaryBindings : KoinModuleProvider {
     override val bindings: Module = module {
         viewModel { AnniversaryViewModel(get(), get(), get()) }
+        viewModel { LifeHomeModel(get(), get(), get()) }
     }
 }

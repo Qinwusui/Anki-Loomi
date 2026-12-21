@@ -36,9 +36,10 @@ internal fun BotDock(ui: BotUi, text: String, member: Membership, pickReceipt: (
         else emptyList()
     }
     val pending = ui.draft
-    if (pending != null && !ui.success || ui.busy != null && ui.busy != BotAction.Ask) {
-        if (pending != null) DraftCard(pending, ui, send)
-    } else if (ui.busy == BotAction.Ask || ui.scanning) {
+    if (pending?.kind == BotKind.Ledger && !ui.folded && needsUnlock(LockArea.Ledger)) return
+    if (pending != null && !ui.folded && (!ui.success || ui.busy != null)) {
+        DraftCard(pending, ui, send)
+    } else if (ui.busy != null || ui.scanning) {
         GlassSurface(Modifier.fillMaxWidth().testTag("bot.working")) {
             Heading(if (ui.scanning) "正在本机处理票据…" else "机器人正在处理…",
                 Modifier.fillMaxWidth().botShimmer(true).padding(12.dp))
@@ -64,7 +65,7 @@ internal fun BotDock(ui: BotUi, text: String, member: Membership, pickReceipt: (
             Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
                 val page = input.command?.page
                 if (page != null) Muted("只打开「${page.title}」，不发送聊天消息")
-                else Muted("${input.recipient.display} · 提问和正式 AI 答复双方可见，操作草稿仅自己可见")
+                else Muted("${input.recipient.display} · 仅自己可见 · 写入先核对，分享结果才发到聊天")
                 if (input.acceptsReceipt) {
                     Actions {
                         Action(if (ui.receiptCount == 0) "拍照扫描" else "继续拍照", "bot.scan", ui.receiptCount < 4, scanPhoto)
@@ -75,11 +76,65 @@ internal fun BotDock(ui: BotUi, text: String, member: Membership, pickReceipt: (
                 }
             }
         }
-    } else if (pending != null) DraftCard(pending, ui, send)
+    } else if (pending != null) {
+        if (ui.folded) Action("查看待确认草稿", "bot.unfold") { send(BotEvent.FoldDraft) }
+        else if (pending.kind != BotKind.Ledger || !needsUnlock(LockArea.Ledger)) DraftCard(pending, ui, send)
+    }
     ui.page?.let { page ->
         val close = { send(BotEvent.Open(null)) }
         FluentSheet(page.title, close, Modifier.testTag("bot.page.$page")) {
+            val ledger = (page == BotPage.Answer && ui.ledgerAnswer) ||
+                (page == BotPage.Local && ui.local?.kind == BotKind.Ledger) ||
+                (page == BotPage.Edit && pending?.kind == BotKind.Ledger)
+            if (ledger && needsUnlock(LockArea.Ledger)) return@FluentSheet
             when (page) {
+                BotPage.Local -> {
+                    Muted("未收到私有草稿回执。联网并支持私有指令后再重试，或返回修改。")
+                    ui.local?.let { draft ->
+                        when (draft.kind) {
+                            BotKind.Ledger -> draft.entries.forEach { entry ->
+                                val direction = if (entry.type == "income") "收入" else "支出"
+                                Text("$direction " + entry.amountCents.botMoney() + " · " + entry.note)
+                                Muted(entry.occurredAt.ledgerTime())
+                            }
+                            BotKind.Decision -> {
+                                Text(draft.title)
+                                draft.options.forEach { Text(it) }
+                            }
+                        }
+                    }
+                    Actions {
+                        Action("返回修改", "bot.localEdit", onClick = close)
+                        Action("重试私有草稿", "bot.localRetry") { send(BotEvent.RetryLocal) }
+                    }
+                }
+                BotPage.Clarify -> {
+                    Text(ui.hint)
+                    Muted("已保留输入，点返回后可继续手动修改。")
+                    Action("返回修改", "bot.manual", onClick = close)
+                    if (ui.receiptCount == 0 && ui.prompt.length in 1..1800) {
+                        Action("仍无法识别？预览云端请求", "bot.previewCloud") { send(BotEvent.PreviewCloud) }
+                    }
+                }
+                BotPage.Cloud -> {
+                    Muted("仅将下面的文字交给生活助手模型帮助理解指令。不会附加聊天、流水或图片。模型可能收费，取消后已受理的请求也可能计费。")
+                    Text(ui.prompt, Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState()).testTag("bot.cloudText"))
+                    Actions {
+                        Action("取消", "bot.cloudCancel", ui.busy == null, close)
+                        Action("确认并调用一次", "bot.consult", ui.busy == null) { send(BotEvent.Consult) }
+                    }
+                }
+                BotPage.Answer -> {
+                    if (ui.suggestion) Muted("模型建议可能有误，尚未执行。采用后仍需本机解析并核对。")
+                    Text(ui.answer, Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()).testTag("bot.answer"))
+                    Actions {
+                        Action("返回修改", "bot.answerClose", ui.busy == null, close)
+                        if (ui.suggestion && botInput(ui.answer)?.command != null) {
+                            Action("填入指令", "bot.suggestion", ui.busy == null) { send(BotEvent.UseSuggestion) }
+                        }
+                        Action("分享结果到双人聊天", "bot.share", ui.busy == null) { send(BotEvent.Share) }
+                    }
+                }
                 BotPage.Edit -> pending?.let { DraftEditor(it, ui.accounts, send) }
                 BotPage.Replace -> {
                     Text("原决定尚未结束。发起「${pending?.title.orEmpty()}」将替换原决定，并清除其未完成的偏好。")
@@ -92,7 +147,7 @@ internal fun BotDock(ui: BotUi, text: String, member: Membership, pickReceipt: (
                 }
                 BotPage.Rewrite -> {
                     var prompt by remember(ui.correction) { mutableStateOf(ui.correction) }
-                    Muted("补充需要改动的地方，纠正内容仅自己可见。")
+                    Muted("修正内容仅自己可见，不调用云端模型。多笔请点编辑逐笔调整。")
                     FluentInput("例如：其实是昨晚的晚餐", prompt, Modifier.testTag("bot.correction"), lines = 4) {
                         prompt = it.take(500)
                     }
@@ -101,7 +156,7 @@ internal fun BotDock(ui: BotUi, text: String, member: Membership, pickReceipt: (
                 BotPage.Profiles, BotPage.Weekly -> ReadingPanel(ui, member, send)
                 BotPage.Help -> {
                     Text("输入 / 选择指令，或输入 @ 选择一位机器人。点击发送后执行，跨职责的问题会转给合适的机器人。")
-                    Muted("提问和正式 AI 结果会发到两人聊天。记账和决定先生成仅本人可见的草稿，确认后才写入。断网后请手动重试。")
+                    Muted("指令和结果先自己看。账目和决定只在确认后按原规则共享。联网失败可返回手动修改。")
                     BotCommand.entries.forEach { command ->
                         ChoiceRow("/" + command.label, command.hint, command.recipient, "bot.help.$command") {
                             close()
@@ -170,6 +225,7 @@ private fun DraftCard(draft: BotDraft, ui: BotUi, send: (BotEvent) -> Unit) {
             Column(Modifier.heightIn(max = 104.dp).verticalScroll(rememberScrollState())) {
                 when (draft.kind) {
                     BotKind.Decision -> {
+                        Muted("确认后向伴侣发出决定邀请，双方可见题目和候选项。")
                         Text(draft.title)
                         draft.options.forEachIndexed { i, option -> Muted("${i + 1} · $option") }
                     }
@@ -178,11 +234,19 @@ private fun DraftCard(draft: BotDraft, ui: BotUi, send: (BotEvent) -> Unit) {
                             val account = ui.accounts.find { it.id == item.accountId }
                             val type = if (item.type == "expense") "支出" else "收入"
                             Text("${account?.name ?: "请选择账户"} · $type ${item.amountCents.botMoney()} ${account?.currency.orEmpty()}")
-                            Muted(listOf(item.occurredAt.ledgerTime(), item.category, item.note).filter(String::isNotBlank).joinToString(" · "))
+                            val scope = when (account?.poolType) {
+                                "shared" -> "共同账户"
+                                "personal" -> "个人账户"
+                                else -> ""
+                            }
+                            Muted(listOf(scope, item.occurredAt.ledgerTime(), item.category, item.note).filter(String::isNotBlank).joinToString(" · "))
                         }
                         Muted("入账后双方都能在账本查看。个人账户的成功卡仅本人可见。")
                     }
                 }
+            }
+            if (ui.unsupported) {
+                Muted("旧服务暂不能确认或取消此草稿。可先收起使用本机功能，服务升级后再处理。")
             }
             if (!ui.success && !complete && draft.kind == BotKind.Ledger) {
                 Muted("请点编辑，逐笔核对账户、金额和其他必填项。")
@@ -198,6 +262,7 @@ private fun DraftCard(draft: BotDraft, ui: BotUi, send: (BotEvent) -> Unit) {
                 Action("重写", "bot.rewrite", live) { send(BotEvent.Open(BotPage.Rewrite)) }
                 Action("取消", "bot.cancel", live) { send(BotEvent.Write(BotAction.Cancel)) }
                 Action("编辑", "bot.edit", live) { send(BotEvent.Open(BotPage.Edit)) }
+                Action("收起", "bot.fold", live) { send(BotEvent.FoldDraft) }
             }
         }
     }

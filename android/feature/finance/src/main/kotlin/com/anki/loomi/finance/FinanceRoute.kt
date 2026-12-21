@@ -49,13 +49,19 @@ fun FinanceRoute(
     val vm = koinViewModel<FinanceViewModel>()
     val state by vm.state.collectAsStateWithLifecycle()
     Notices(vm.effects)
-    FinanceScreen(
+    MonitorLedger(state, LocalMember.current)
+    // 与退款选择器共享同一份已校验快照。收支和明细仍读取原始流水。
+    val local by koinViewModel<BudgetModel>().state.collectAsStateWithLifecycle()
+    val sameLedger = local.key == LocalMember.current.key && local.key == state.ledgerKey && local.month == state.month
+    LedgerContent(
         s = state,
+        categories = local.categories.takeIf { sameLedger },
         targetTransactionId = targetTransactionId,
         targetTransactionTick = targetTransactionTick,
         onTransactionTargetConsumed = onTransactionTargetConsumed,
         onQuoteToChat = onQuoteToChat,
         send = vm::accept,
+        budget = { close -> BudgetRoute(close) },
     )
 }
 
@@ -76,6 +82,25 @@ fun FinanceScreen(
     onQuoteToChat: (QuotedTransaction) -> Unit = {},
     send: (Intent) -> Unit,
 ): Unit {
+    LedgerContent(s, targetTransactionId, targetTransactionTick, onTransactionTargetConsumed, onQuoteToChat, send) {
+        close -> BudgetRoute(close)
+    }
+}
+
+/** 将预算面板的装配留给路由，账本仍只处理打开和返回。 */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun LedgerContent(
+    s: State, targetTransactionId: String?, targetTransactionTick: Int, onTransactionTargetConsumed: () -> Unit,
+    onQuoteToChat: (QuotedTransaction) -> Unit, send: (Intent) -> Unit,
+    categories: Map<String, List<Pair<String, Long>>>? = null,
+    heat: @Composable (() -> Unit) -> Unit = { close -> HeatRoute(s, close) },
+    jars: @Composable (() -> Unit) -> Unit = { close -> JarRoute(s, close) },
+    assets: @Composable (() -> Unit) -> Unit = { close -> AssetRoute(s, close) },
+    recurring: @Composable (() -> Unit) -> Unit = { close -> CycleRoute(close) },
+    reconcile: @Composable (() -> Unit, () -> Unit) -> Unit = { close, files -> ReconcileRoute(close, files) },
+    budget: @Composable (() -> Unit) -> Unit,
+): Unit {
     val member = LocalMember.current
     val life = LocalLifeAI.current
     val p = LocalFluentPalette.current
@@ -84,6 +109,15 @@ fun FinanceScreen(
     val editable = remember(s.accounts, member.uid) { s.accounts.filter { it.editableBy(member.uid) } }
     val pools = remember(s.accounts, member.uid) { s.accounts.groupBy { it.pool(member.uid) } }
     // 关闭或切换配对时销毁分析会话，明细授权不进入保存状态。
+    var tools by remember(member.key, member.writable) { mutableStateOf(false) }
+    var cycles by remember(member.key, member.writable) { mutableStateOf(false) }
+    var showingHeat by remember(member.key, member.writable) { mutableStateOf(false) }
+    var showingJars by remember(member.key, member.writable) { mutableStateOf(false) }
+    var showingAssets by remember(member.key, member.writable) { mutableStateOf(false) }
+    var reconciling by remember(member.key, member.writable) { mutableStateOf(false) }
+    var comparing by rememberSaveable(member.key, member.writable) { mutableStateOf(false) }
+    var budgeting by remember(member.key, member.writable) { mutableStateOf(false) }
+    var importing by rememberSaveable(member.key, member.writable) { mutableStateOf(false) }
     var analysis by remember(member.key, member.writable) { mutableStateOf(false) }
     var editor by rememberSaveable { mutableStateOf<Editor?>(null) }
     var editingAccount by remember { mutableStateOf<Account?>(null) }
@@ -121,6 +155,9 @@ fun FinanceScreen(
     LaunchedEffect(targetTransactionTick, targetTransactionId) {
         val id = targetTransactionId ?: return@LaunchedEffect
         analysis = false
+        importing = false
+        budgeting = false
+        tools = false
         pendingTargetTxId = id
         if (editor == Editor.Record) send(Intent.CancelRecord)
         editor = null
@@ -162,6 +199,43 @@ fun FinanceScreen(
         if (f.source.isNotBlank()) edit(Form())
         editor = Editor.Account
     }
+    if (cycles && member.writable) recurring {
+        cycles = false
+        send(Intent.Refresh)
+    }
+    if (showingHeat && member.writable) heat { showingHeat = false }
+    if (showingJars && member.writable) jars { showingJars = false }
+    if (showingAssets && member.writable) assets { showingAssets = false }
+    if (comparing && member.writable) {
+        BillRoute(s, member, reconciling = true) {
+            comparing = false
+            reconciling = true
+            send(Intent.Refresh)
+        }
+    } else if (reconciling && member.writable) {
+        reconcile({ reconciling = false }, { comparing = true })
+    }
+    if (budgeting && member.writable) budget { budgeting = false }
+    if (tools && member.writable) {
+        FluentSheet("全部", { tools = false }, Modifier.testTag("finance.all")) {
+            Action("周期账单", "cycle.open") { tools = false; cycles = true }
+            Action("预算", "budget.open") { tools = false; budgeting = true }
+            Action("对账", "reconcile.open") { tools = false; reconciling = true }
+            Action("消费热力图", "heat.open") { tools = false; showingHeat = true }
+            Action("共同存钱罐", "jar.open") { tools = false; showingJars = true }
+            Action("资产", "asset.open") { tools = false; showingAssets = true }
+            if (life != null) {
+                Action("智能记账", "receipt.open") { tools = false; life.open("receipt") }
+            }
+            Action("AI 账单分析", "bill.open") { tools = false; analysis = true }
+        }
+    }
+    if (importing && member.writable) {
+        BillRoute(s, member) {
+            importing = false
+            send(Intent.Refresh)
+        }
+    }
     if (analysis) {
         AnalysisRoute(s, member, onDismiss = { analysis = false }, onTransaction = { id ->
             analysis = false
@@ -173,6 +247,7 @@ fun FinanceScreen(
             if (member.writable) {
                 FluentButton("记账", ButtonStyle.Primary, Modifier.testTag("ledger.open"), Icons.Rounded.Add,
                     enabled = editable.isNotEmpty()) { record(editable.find { it.id == f.source }?.id ?: editable.first().id) }
+                IconPill(Icons.Rounded.FileOpen, "导入账单", "import.open") { importing = true }
                 FluentButton("账户", ButtonStyle.Ghost, Modifier.testTag("create.open"), Icons.Rounded.Add) { create() }
             }
         }
@@ -201,14 +276,7 @@ fun FinanceScreen(
                     IconPill(Icons.Rounded.Refresh, "刷新", "finance.refresh") { send(Intent.Refresh) }
                 }
                 if (member.writable) {
-                    Actions {
-                        if (life != null) {
-                            FluentButton("智能记账", ButtonStyle.Primary, Modifier.testTag("receipt.open"),
-                                Icons.Rounded.AutoAwesome) { life.open("receipt") }
-                        }
-                        FluentButton("AI 账单分析", ButtonStyle.Tonal, Modifier.testTag("bill.open"),
-                            Icons.Rounded.AutoAwesome) { analysis = true }
-                    }
+                    Action("全部", "finance.tools") { tools = true }
                 }
                 if (s.summary.isEmpty()) Muted("本月暂无流水")
                 s.summary.forEach { summary ->
@@ -235,8 +303,10 @@ fun FinanceScreen(
                     }
                     Text("全账本收入 ${money(summary.income)}  ·  支出 ${money(summary.expense)}", fontSize = 13.sp)
                 }
-                if (s.breakdown.isNotEmpty()) {
-                    CategoryBreakdownBar(s.breakdown)
+                if (categories != null) {
+                    categories.forEach { (unit, totals) -> CategoryBreakdownBar(totals, unit) }
+                } else if (s.breakdown.isNotEmpty()) {
+                    CategoryBreakdownBar(s.breakdown, s.accounts.firstOrNull()?.currency.orEmpty())
                 }
                 Muted("共同支出按操作人代付估算，转账不计入收支。")
             }
@@ -396,7 +466,7 @@ fun FinanceScreen(
                         editor = null
                     }
                 }
-                Muted("注：仅当账户无关联流水时支持直接删除。")
+                Muted("删除需无流水、无未清仓资产。删除会清除已同步持仓历史，请先核对本机待同步记录。")
             }
         }
         null -> Unit
@@ -442,12 +512,12 @@ fun FinanceScreen(
 }
 
 @Composable
-private fun CategoryBreakdownBar(items: List<Pair<String, Long>>) {
+private fun CategoryBreakdownBar(items: List<Pair<String, Long>>, currency: String) {
     val p = LocalFluentPalette.current
     val total = items.sumOf { it.second }.coerceAtLeast(1L)
     val palette = listOf(p.primary, p.loveAccent, p.secondary, p.warning, p.success)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Muted("本月支出分类占比")
+        Muted("$currency · 本月消费分类占比")
         Row(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             items.forEachIndexed { idx, (_, amt) ->
                 Box(Modifier.weight(amt.toFloat() / total.toFloat()).fillMaxHeight().background(palette[idx % palette.size]))
@@ -457,7 +527,7 @@ private fun CategoryBreakdownBar(items: List<Pair<String, Long>>) {
             items.forEachIndexed { idx, (cat, amt) ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Box(Modifier.size(8.dp).clip(CircleShape).background(palette[idx % palette.size]))
-                    Muted("$cat ¥${money(amt)}")
+                    Muted("$cat ${money(amt)}")
                 }
             }
         }

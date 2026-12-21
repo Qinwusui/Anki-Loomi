@@ -107,7 +107,7 @@ internal class ReadBatch(initial: Progress, private val clock: () -> Long) {
 /** 进度只在现有加密数据库保存，不改消息正文或伪造 read_at。 */
 internal class ReadingSession(
     val member: Membership, private val session: String, private val api: Api,
-    private val timeline: TimelineDao, private val archive: ArchiveDao,
+    private val timeline: TimelineDao, private val save: suspend (Snapshot) -> Unit,
     initial: Progress,
 ) {
     val batch = ReadBatch(initial, SystemClock::elapsedRealtime)
@@ -122,7 +122,7 @@ internal class ReadingSession(
                 val row = Snapshot(owner, SECTION, "${p.seen},${p.accepted},${p.partner}")
                 while (isActive) {
                     try {
-                        archive.put(row)
+                        save(row)
                         break
                     } catch (e: CancellationException) {
                         throw e

@@ -45,6 +45,9 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
+/** 传情使用独立弹层，未装配的宿主不显示无效入口。 */
+val LocalOpenDesk = staticCompositionLocalOf<(() -> Unit)?> { null }
+
 private fun display(seconds: Long): String =
     Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault()).toLocalDateTime().toString().replace("T", " ")
 
@@ -62,8 +65,16 @@ fun HomeRoute(
     val member = LocalMember.current
     // 导航恢复可能比会员信息流更早，冷静期的第一帧也不得展示上一对的位置。
     val current = remember(state, member.key, member.writable) {
-        if (member.writable && member.key == state.memberKey) state.visibleAt(now())
-        else state.copy(partner = null, myPresence = null, myCity = "", distance = "", locationShared = false)
+        when {
+            member.key != state.memberKey -> State()
+            member.writable -> state.visibleAt(now())
+            else -> state.copy(partner = null, myPresence = null, myCity = "", distance = "", locationShared = false,
+                meeting = null, myArrival = null, peerArrival = null)
+        }
+    }
+    LifecycleResumeEffect(member.key, member.writable) {
+        vm.accept(Intent.MeetingVisible(member.writable))
+        onPauseOrDispose { vm.accept(Intent.MeetingVisible(false)) }
     }
     Notices(vm.effects)
     HomeScreen(
@@ -169,7 +180,8 @@ fun HomeScreen(
         }
         item(key = "location") {
             LocationCard(s, write, mapInView && !expandedMap && panel == null,
-                onRefresh = { send(Intent.RefreshLocation) }, onExpand = { expandedMap = true })
+                onRefresh = { send(Intent.RefreshLocation) }, onExpand = { expandedMap = true },
+                onMeeting = { send(Intent.MeetingChange(it)) })
         }
         if (member.writable) item(key = "decision") { LocalDecisions.current?.home?.invoke() }
         item {
@@ -519,15 +531,20 @@ private fun Partner(s: State, write: Boolean, onOpenChat: () -> Unit, send: (Int
     val openSettings = LocalOpenSettings.current
     val pulse = remember { Animatable(1f) }
     val scope = rememberCoroutineScope()
+    val moment = LocalMoment.current.takeIf { write }
     HeroGlassCard("partner") {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.size(44.dp).clip(CircleShape)) {
+            Box(Modifier.size(48.dp).clip(CircleShape).patAvatar(moment, "home.pat")) {
                 if (s.partnerAvatar != null) LoomiImage(s.partnerAvatar, member.partnerName, Modifier.fillMaxSize())
-                else GradientAvatar(member.partnerName, 44.dp)
+                else GradientAvatar(member.partnerName, 48.dp)
             }
             Column(Modifier.weight(1f)) {
                 Heading("${member.partnerName} · ${cityLabel(p)}")
                 Muted(weatherLabel(p))
+                val openDesk = LocalOpenDesk.current
+                if (write && openDesk != null) {
+                    FluentButton("传情", ButtonStyle.Ghost, Modifier.testTag("home.desk"), onClick = openDesk)
+                }
             }
             // 以较宽的按钮为准，系统字号变化时两枚胶囊保持对齐。
             Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -555,6 +572,12 @@ private fun Partner(s: State, write: Boolean, onOpenChat: () -> Unit, send: (Int
                         Text(if (unread > 99) "99+" else unread.toString(), maxLines = 1)
                     }
                 }
+            }
+        }
+        if (moment != null) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Muted(moment.summary.ifBlank { "点头像，给对方摸摸头" }, Modifier.weight(1f).testTag("home.moment.summary"))
+                FluentButton("心情", ButtonStyle.Ghost, Modifier.testTag("home.moment"), onClick = moment.edit)
             }
         }
         val myCity = if (s.locationShared) cityLabel(s.myPresence) else "未共享"

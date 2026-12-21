@@ -15,6 +15,8 @@ enum class BotIdentity(val display: String, val duty: String) {
 
 @Serializable
 enum class BotAction {
+    @SerialName("stage") Stage, @SerialName("read") Read,
+    @SerialName("share") Share, @SerialName("consult") Consult,
     @SerialName("ask") Ask, @SerialName("rewrite") Rewrite,
     @SerialName("confirm") Confirm, @SerialName("cancel") Cancel,
 }
@@ -57,12 +59,13 @@ data class BotDraft(
 data class BotRequest(
     val couple: String, val id: String, val action: BotAction, val bot: BotIdentity,
     val text: String = "", val images: List<String> = emptyList(), val draft: BotDraft? = null,
+    val filter: LedgerFilter? = null, val consent: Boolean = false, val source: String = "",
 )
 
 @Immutable @Serializable
 data class BotResult(
     val status: BotStatus, val accounts: List<BotAccount> = emptyList(),
-    val draft: BotDraft? = null, val bot: String = "",
+    val draft: BotDraft? = null, val bot: String = "", val answer: String = "",
 )
 
 /** 画像条目属于唯一用户，对方只有读取权。 */
@@ -77,3 +80,17 @@ data class BotReport(
     val id: String, val title: String, val body: String,
     @SerialName("created_at") val createdAt: Long,
 )
+
+/** 本机按时区解析的左闭右开账本范围，商户仅按备注字面匹配。 */
+@Immutable @Serializable
+data class LedgerFilter(
+    val start: Long, val end: Long, val merchant: String, val scope: String, val zone: String,
+)
+
+/** 只在当前宿主的内存里交接表单。业务页自行校验、预览和写入。 */
+@Immutable
+sealed interface CommandForm {
+    data class Calendar(val plan: Plan, val reminder: Boolean = false) : CommandForm
+    data class Product(val title: String, val quantity: String = "1", val unit: String = "件") : CommandForm
+    data class Budget(val total: String, val shared: Boolean?) : CommandForm
+}

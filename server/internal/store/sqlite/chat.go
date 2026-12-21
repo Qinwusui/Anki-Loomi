@@ -10,7 +10,9 @@ import (
 	"strings"
 )
 
-const messages = "SELECT bot_card,id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,media_id,quote_msg_id,recalled_at,read_at,created_at,quote_question_id,quote_question_title,quote_question_answers_json,quote_post_id,quote_post_author_id,quote_post_title,quote_post_excerpt,quote_post_media_id,quote_tx_id,quote_tx_type,quote_tx_category,quote_tx_amount_cents,quote_tx_currency,quote_tx_account_name,quote_tx_to_account_name,quote_tx_operator_id,quote_tx_note,quote_tx_occurred_at,quote_tx_receipt_media_id,attachments_json,EXISTS(SELECT 1 FROM cycle_chat_cards WHERE message_id=messages.id) AS cycle_card FROM messages WHERE couple_id=?"
+// A local recall can erase quote_msg_id. Preserve the exclusion bit on every
+// delivery, without exposing the bot key or the original message identifier.
+const messages = "SELECT (bot_key IS NOT NULL OR EXISTS(SELECT 1 FROM detached_replies WHERE message=messages.id)) AS day_excluded,bot_card,id,couple_id,sender_id,client_msg_id,seq,msg_type,content_md,media_id,quote_msg_id,recalled_at,read_at,created_at,quote_question_id,quote_question_title,quote_question_answers_json,quote_post_id,quote_post_author_id,quote_post_title,quote_post_excerpt,quote_post_media_id,quote_tx_id,quote_tx_type,quote_tx_category,quote_tx_amount_cents,quote_tx_currency,quote_tx_account_name,quote_tx_to_account_name,quote_tx_operator_id,quote_tx_note,quote_tx_occurred_at,quote_tx_receipt_media_id,attachments_json,EXISTS(SELECT 1 FROM cycle_chat_cards WHERE message_id=messages.id) AS cycle_card FROM messages WHERE couple_id=?"
 
 // History returns a bounded page. Clients continue from the last sequence.
 func (s *scope) History(ctx context.Context, after int64) (store.Rows, error) {
@@ -42,6 +44,10 @@ func (s *scope) send(ctx context.Context, m store.Message, attachments string) (
 		return old, false, nil
 	}
 	if !errors.Is(e, store.Missing) {
+		return nil, false, e
+	}
+	// 新消息需同时检查计划与取消记录。已提交的重试仍走上方幂等回执。
+	if e := s.checkReserved(ctx, m.ClientMsgID, true); e != nil {
 		return nil, false, e
 	}
 	switch m.MsgType {
@@ -85,7 +91,7 @@ func (s *scope) send(ctx context.Context, m store.Message, attachments string) (
 	}
 	if m.QuoteMsgID != "" {
 		var x int
-		if e = s.t.QueryRowContext(ctx, "SELECT 1 FROM messages WHERE couple_id=? AND id=?", s.cid, m.QuoteMsgID).Scan(&x); e != nil {
+		if e = s.t.QueryRowContext(ctx, "SELECT 1 FROM messages WHERE couple_id=? AND id=? AND recalled_at IS NULL", s.cid, m.QuoteMsgID).Scan(&x); e != nil {
 			return nil, false, e
 		}
 	}

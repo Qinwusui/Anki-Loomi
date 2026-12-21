@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.anki.loomi.designsystem.ButtonStyle
+import com.anki.loomi.designsystem.HoldMedia
 import com.anki.loomi.designsystem.FluentButton
 import com.anki.loomi.designsystem.GlassSurface
 import com.anki.loomi.designsystem.LocalFluentPalette
@@ -65,12 +66,19 @@ import java.io.File
 import java.io.IOException
 import kotlin.random.Random
 
+/** 只报告主线程实际打开的录音器数量，不持有文件或页面。 */
+private var recordingCount by mutableIntStateOf(0)
+val chatRecording: Boolean get() = recordingCount > 0
+
 /** 独立录音会话，支持实时振幅采样与最短时长校验。 */
 internal class VoiceRecorderSession(
     val file: File,
     private val recorder: MediaRecorder,
     private val startedMs: Long = System.currentTimeMillis(),
 ) {
+    private var closed = false
+    init { recordingCount++ }
+
     fun amplitude(): Float = try {
         (recorder.maxAmplitude / 22000f).coerceIn(0.10f, 1f)
     } catch (_: RuntimeException) {
@@ -80,6 +88,9 @@ internal class VoiceRecorderSession(
     fun elapsedMs(): Long = (System.currentTimeMillis() - startedMs).coerceAtLeast(0L)
 
     fun finish(keep: Boolean): File? {
+        if (closed) return null
+        closed = true
+        recordingCount--
         val elapsed = elapsedMs()
         var ok = false
         try {
@@ -420,6 +431,7 @@ internal fun VoiceWaveformPlayer(
     accent: Color,
     compact: Boolean = false,
 ) {
+    HoldMedia(file)
     var playing by remember(file) { mutableStateOf(false) }
     var durationMs by remember(file) { mutableStateOf(0L) }
     var positionMs by remember(file) { mutableStateOf(0L) }

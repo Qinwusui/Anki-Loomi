@@ -167,3 +167,39 @@ test('failed refresh hides stale actions until the dashboard can be fetched', as
   await page.waitForSelector('#updateStatus.error');
   assert.equal(await page.isVisible('#updateContent'),false);
 });
+
+test('patch failures count devices and manual recovery carries explicit acknowledgement', async t => {
+  const {page,calls,data} = await login(t);
+  Object.assign(data.items[1],{status:'paused',reportingDevices:4,failedDevices:1,rollbackDevices:1});
+  await page.selectOption('#updateChannel','debug');
+  await page.locator('#updateReload').click();
+  const row = page.locator('[data-update-id="2"]');
+  await row.locator('.updateBadge[data-status=paused]').waitFor();
+  assert.match(await row.textContent('.updateFailures'), /1 \/ 4 台.*25%/);
+  await row.locator('.rollout summary').click();
+  await row.locator('.publish').click();
+  await row.locator('.pause').waitFor();
+  assert.equal(calls.find(r=>r.url().endsWith('/publish')).postDataJSON().resume,true);
+});
+
+test('a patch pilot only accepts device IDs and expansion requires acknowledgement', async t => {
+  const {page,calls,data} = await login(t);
+  Object.assign(data.items[1],{status:'draft',percent:0,accounts:[],devices:[]});
+  await page.selectOption('#updateChannel','debug');
+  await page.locator('#updateReload').click();
+  const row = page.locator('[data-update-id="2"]');
+  await row.locator('.updateBadge[data-status=draft]').waitFor();
+  await row.locator('.rollout summary').click();
+  assert.equal(await row.locator('[name=percent]').isEditable(),false);
+  assert.equal(await row.locator('[name=accounts]').isEnabled(),false);
+  await row.locator('[name=devices]').fill(device);
+  await row.locator('.publish').click();
+  await row.locator('.pause').waitFor();
+  await row.locator('.rollout summary').click();
+  await row.locator('[name=percent]').fill('1');
+  await row.locator('.publish').click();
+  await page.waitForFunction(() => !document.querySelector('#updateControls').disabled);
+  const writes=calls.filter(r=>r.url().endsWith('/publish'));
+  assert.deepEqual(writes[0].postDataJSON(),{percent:0,accounts:[],devices:[device]});
+  assert.equal(writes[1].postDataJSON().expand,true);
+});

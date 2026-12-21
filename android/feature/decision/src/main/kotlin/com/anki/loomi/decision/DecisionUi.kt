@@ -31,6 +31,9 @@ import org.koin.compose.viewmodel.koinViewModel
 /** 把候选方案交给原有邀请编辑页，发送与替换邀请均由用户确认。 */
 val LocalDateDecision: ProvidableCompositionLocal<((List<String>) -> Unit)?> = compositionLocalOf { null }
 
+/** 只预填一个选项，另一项由本人输入，不会自动发出邀请。 */
+internal fun favoriteTopic(option: String): Topic = Topic("自定义", "一起选哪个？", listOf(option, ""))
+
 /** 为三个候选标号，截短相似标题后仍能区分，避免拆分代理对。 */
 internal fun dateTopic(options: List<String>): Topic = Topic(
     "去哪里", "这次约会选哪个方案？", options.mapIndexed { i, label ->
@@ -63,6 +66,8 @@ fun DecisionHost(session: String, member: Membership, hidden: Boolean, content: 
                 send(Event.Show(Page.Topics))
             } },
             invitations = cards.keys,
+            pendingAction = current?.pendingAction(),
+            openDecision = { send(Event.Show(if (current == null || current.done) Page.Topics else Page.Current)) },
             invitation = { message ->
                 cards[message]?.let { round ->
                     DecisionStyle {
@@ -77,7 +82,11 @@ fun DecisionHost(session: String, member: Membership, hidden: Boolean, content: 
     val dateEditor: ((List<String>) -> Unit)? = remember(active, send) {
         if (!active) null else { options -> send(Event.Edit(dateTopic(options))) }
     }
-    CompositionLocalProvider(LocalDecisions provides slots, LocalDateDecision provides dateEditor) { content() }
+    val favoriteEditor: ((String) -> Unit)? = remember(active, send) {
+        if (!active) null else { option -> send(Event.Edit(favoriteTopic(option))) }
+    }
+    CompositionLocalProvider(LocalDecisions provides slots, LocalDateDecision provides dateEditor,
+        LocalFavoriteDecision provides favoriteEditor) { content() }
     if (active && state.page != Page.Closed) DecisionStyle { Panel(state, send) }
 }
 
@@ -94,6 +103,10 @@ private fun DecisionStyle(content: @Composable () -> Unit) {
         LocalFluentPalette provides palette.copy(primary = accent),
     ) { GlassPillButtons(content) }
 }
+
+/** 已确认、等待另一方或已完成的轮次不打扰用户。 */
+internal fun DecisionRound.pendingAction(): String? =
+    if (done || confirmed || (mine != null && !other_submitted)) null else actionLabel()
 
 internal fun DecisionRound.actionLabel(): String = when {
     done -> "查看共同决定"

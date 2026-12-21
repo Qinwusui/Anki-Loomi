@@ -101,11 +101,18 @@ func Verify(config, withdrawal []byte, pins Pins, channel, digest string, size i
 	}
 	url := "/api/updates/files/" + digest
 	if r.PatchVersion == 0 {
-		if r.ApkUrl != url || r.ApkSize != size || r.ApkSha256 != digest || r.PatchUrl != "" || r.PatchSize != 0 || r.PatchSha256 != "" || r.PatchMode != "" {
+		if r.VerificationSha256 != "" || r.ApkUrl != url || r.ApkSize != size || r.ApkSha256 != digest || r.PatchUrl != "" || r.PatchSize != 0 || r.PatchSha256 != "" || r.PatchMode != "" {
 			return Item{}, store.Bad
 		}
-	} else if !slices.Contains([]string{"silent", "prompt", "force"}, r.PatchMode) || r.PatchUrl != url || r.PatchSize != size || r.PatchSha256 != digest || r.ApkUrl != "" || r.ApkSize != 0 || r.ApkSha256 != "" {
+	} else if !verifiedPatch(r.VerificationSha256) || !slices.Contains([]string{"silent", "prompt", "force"}, r.PatchMode) || r.PatchUrl != url || r.PatchSize != size || r.PatchSha256 != digest || r.ApkUrl != "" || r.ApkSize != 0 || r.ApkSha256 != "" {
 		return Item{}, store.Bad
 	}
 	return Item{Channel: r.Channel, Version: r.Version, VersionName: r.VersionName, PatchVersion: r.PatchVersion, PatchBaseID: r.PatchBaseId, PatchMode: r.PatchMode, Changelog: r.Changelog, Size: size, SHA256: digest, Pin: pin, Config: config, Withdrawal: withdrawal}, nil
+}
+
+// verifiedPatch requires a canonical evidence digest covered by both signed
+// lifecycle records. Existing publications remain readable without re-signing.
+func verifiedPatch(value string) bool {
+	digest, err := hex.DecodeString(value)
+	return err == nil && len(digest) == sha256.Size && value == hex.EncodeToString(digest)
 }

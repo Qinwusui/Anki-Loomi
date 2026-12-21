@@ -35,6 +35,10 @@ type Request struct {
 	Images []string `json:"images"`
 	OCR    string   `json:"ocr"`
 	Draft  *Draft   `json:"draft"`
+	// Optional fields stay out of legacy request fingerprints.
+	Filter  *LedgerFilter `json:"filter,omitempty"`
+	Consent bool          `json:"consent,omitempty"`
+	Source  string        `json:"source,omitempty"`
 }
 
 // Entry deliberately omits transfers, receipt IDs and other cross-account edits.
@@ -70,6 +74,7 @@ type Account struct {
 type Result struct {
 	Bot      string    `json:"bot"`
 	Status   string    `json:"status"`
+	Answer   string    `json:"answer,omitempty"`
 	Accounts []Account `json:"accounts,omitempty"`
 	Draft    *Draft    `json:"draft,omitempty"`
 }
@@ -171,7 +176,28 @@ func (q Request) Validate() error {
 	if len(q.Images) > 4 || utf8.RuneCountInString(q.OCR) > 4000 || utf8.RuneCountInString(q.Text) > 1800 {
 		return store.Bad
 	}
+	if q.Action != "consult" && q.Consent || q.Action != "share" && q.Source != "" || q.Action != "read" && q.Filter != nil {
+		return store.Bad
+	}
+	if q.PrivateAction() && (len(q.Images) > 0 || q.OCR != "") {
+		return store.Bad
+	}
 	switch q.Action {
+	case "read":
+		if q.Draft != nil || (q.Filter == nil) == (strings.TrimSpace(q.Text) == "") {
+			return store.Bad
+		}
+		if q.Filter != nil && !q.Filter.valid() {
+			return store.Bad
+		}
+	case "consult":
+		if q.Draft != nil || !q.Consent || strings.TrimSpace(q.Text) == "" {
+			return store.Bad
+		}
+	case "share":
+		if _, err := uuid.Parse(q.Source); err != nil || len(q.Source) != 36 || q.Text != "" || q.Draft != nil {
+			return store.Bad
+		}
 	case "ask":
 		if strings.TrimSpace(q.Text) == "" || q.Draft != nil {
 			return store.Bad
@@ -179,8 +205,11 @@ func (q Request) Validate() error {
 		if k, _, _ := q.Resolve(); k != Ledger && (len(q.Images) != 0 || q.OCR != "") {
 			return store.Bad
 		}
-	case "rewrite", "confirm", "cancel":
-		if q.Draft == nil || q.Draft.ID == "" || len(q.Images) > 0 || q.OCR != "" || len(q.Draft.Options) > 8 || len(q.Draft.Entries) > 12 || len(q.Draft.Title) > 192 {
+	case "stage", "revise", "rewrite", "confirm", "cancel":
+		if q.Action == "stage" && (q.Text != "" || q.Draft == nil || q.Draft.ID != "" || q.Draft.Version != 0 || q.Draft.Replace) {
+			return store.Bad
+		}
+		if q.Draft == nil || (q.Action != "stage" && q.Draft.ID == "") || len(q.Images) > 0 || q.OCR != "" || len(q.Draft.Options) > 8 || len(q.Draft.Entries) > 12 || len(q.Draft.Title) > 192 {
 			return store.Bad
 		}
 		for _, v := range q.Draft.Options {

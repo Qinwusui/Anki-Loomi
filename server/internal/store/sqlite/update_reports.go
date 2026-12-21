@@ -26,12 +26,35 @@ func (d *DB) ReportUpdate(ctx context.Context, e updates.Event) error {
 			e.TargetPatch = e.PatchVersion
 		}
 		var id int64
-		err := tx.QueryRowContext(ctx, `SELECT id FROM update_releases WHERE channel=? AND version=? AND patch=? AND published_once=1`, e.Channel, e.TargetVersion, e.TargetPatch).Scan(&id)
+		var rollout updates.Rollout
+		var devices, accounts string
+		err := tx.QueryRowContext(ctx, `SELECT id,percent,devices,accounts FROM update_releases WHERE channel=? AND version=? AND patch=? AND published_once=1`, e.Channel, e.TargetVersion, e.TargetPatch).Scan(&id, &rollout.Percent, &devices, &accounts)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("find release: %w", err)
+		}
+		if e.TargetPatch > 0 && e.Event != "check" {
+			if e.Version != e.TargetVersion {
+				return nil
+			}
+			if err := readRollout(&rollout, devices, accounts); err != nil {
+				return err
+			}
+			key := sha256.Sum256([]byte(e.InstallID))
+			if !rollout.Includes(e.InstallID, "") {
+				var offered bool
+				if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM update_patch_reports WHERE release=? AND installation=? AND event='offered')", id, key[:]).Scan(&offered); err != nil {
+					return fmt.Errorf("check offer: %w", err)
+				}
+				if !offered {
+					return nil
+				}
+			}
+			if err := d.patchReport(ctx, tx, id, key[:], e); err != nil {
+				return err
+			}
 		}
 		if err := exec(ctx, tx, `INSERT INTO update_counts VALUES(?,?,?,1) ON CONFLICT(release,event,reason) DO UPDATE SET count=count+1`, id, e.Event, e.Reason); err != nil {
 			return err
@@ -96,6 +119,9 @@ func (d *DB) UpdateDashboard(ctx context.Context) (updates.Dashboard, error) {
 		if err := counts.Err(); err != nil {
 			return err
 		}
+		if err := patchStatistics(ctx, tx, result.Items, index); err != nil {
+			return err
+		}
 		dist, err := tx.QueryContext(ctx, "SELECT channel,version,patch,count(*) FROM update_installations GROUP BY channel,version,patch ORDER BY channel,version DESC,patch DESC")
 		if err != nil {
 			return err
@@ -111,4 +137,58 @@ func (d *DB) UpdateDashboard(ctx context.Context) (updates.Dashboard, error) {
 		return dist.Err()
 	})
 	return result, err
+}
+
+// patchReport deduplicates each device and outcome before changing status. The
+// Android boot guard sends both load_failed and rollback for the same incident.
+func (d *DB) patchReport(ctx context.Context, tx *sql.Tx, id int64, key []byte, e updates.Event) error {
+	event := e.Event
+	pause := false
+	switch event {
+	case "install_failed", "merge_failed":
+		pause = true
+	case "rollback", "load_failed":
+		if e.Reason != "load" {
+			return nil
+		}
+		event = "rollback"
+		pause = true
+	case "install", "merge", "load":
+	case "download", "download_failed", "check":
+		return nil
+	}
+	result, err := tx.ExecContext(ctx, `INSERT INTO update_patch_reports VALUES(?,?,?) ON CONFLICT DO NOTHING`, id, key, event)
+	if err != nil {
+		return fmt.Errorf("record patch event: %w", err)
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count patch event: %w", err)
+	}
+	if inserted == 0 || !pause {
+		return nil
+	}
+	return exec(ctx, tx, "UPDATE update_releases SET status='paused',updated_at=? WHERE id=? AND status='published'", d.now().UnixMilli(), id)
+}
+
+// patchStatistics counts installations once across all stages. Raw legacy
+// event totals remain separate because they cannot identify devices.
+func patchStatistics(ctx context.Context, tx *sql.Tx, items []updates.Item, index map[int64]int) error {
+	rows, err := tx.QueryContext(ctx, `SELECT release,count(*),sum(failed),sum(rolled_back) FROM (
+ SELECT release,installation,max(event IN ('install_failed','merge_failed','rollback')) AS failed,
+ max(event='rollback') AS rolled_back FROM update_patch_reports WHERE event!='offered'
+ GROUP BY release,installation) GROUP BY release`)
+	if err != nil {
+		return fmt.Errorf("read patch device counts: %w", err)
+	}
+	defer closeUpdateRows(rows)
+	for rows.Next() {
+		var id, total, failed, rollback int64
+		if err := rows.Scan(&id, &total, &failed, &rollback); err != nil {
+			return fmt.Errorf("scan patch device counts: %w", err)
+		}
+		item := &items[index[id]]
+		item.ReportingDevices, item.FailedDevices, item.RollbackDevices = total, failed, rollback
+	}
+	return rows.Err()
 }

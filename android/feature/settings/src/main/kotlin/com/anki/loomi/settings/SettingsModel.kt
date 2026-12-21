@@ -36,7 +36,6 @@ class SettingsViewModel(private val api: Api, private val sync: Sync, private va
     private val reporter: Reporter, private val context: Application, private val io: CoroutineDispatcher) : ScreenModel<State, Intent>(State()) {
     private val styles = Channel<ThemeConfig>(Channel.CONFLATED)
     private val sharing = Channel<Privacy>(Channel.CONFLATED)
-    private val avatarCacheDir = File(context.cacheDir, "avatars")
     init {
         perform {
             val theme = prefs.theme.first()
@@ -49,7 +48,7 @@ class SettingsViewModel(private val api: Api, private val sync: Sync, private va
             }
             if (!user?.avatarUrl.isNullOrBlank()) {
                 safely {
-                    val file = api.cachedMedia(user.avatarUrl, avatarCacheDir)
+                    val file = sync.cache.download(sync.member.value, DownloadFolder.Avatar, user.avatarUrl)
                     reduce { copy(avatarFile = file) }
                 }
             }
@@ -117,7 +116,7 @@ class SettingsViewModel(private val api: Api, private val sync: Sync, private va
                 try {
                     val media = api.upload(tmp)
                     val updated = api.updateProfile(ProfileInput(state.value.nickname.ifBlank { "我" }, media.id))
-                    val cached = api.cachedMedia(media.id, avatarCacheDir)
+                    val cached = sync.cache.download(sync.member.value, DownloadFolder.Avatar, media.id)
                     reduce { copy(avatarUrl = updated.avatarUrl, avatarFile = cached) }
                     sync.refresh()
                     emit("头像已更新")

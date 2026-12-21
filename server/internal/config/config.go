@@ -7,12 +7,14 @@ import (
 	"errors"
 	"net/mail"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
 
 // Config holds private process settings. Never serialize or log it.
 type Config struct {
+	TrendDir  string // Never include the rolling distance store in data backups.
 	GeminiKey string
 	// BasemapKey belongs to the mobile CARTO tile layer, separate from admin provider settings.
 	BasemapKey                             string
@@ -83,6 +85,7 @@ func Load() (Config, error) {
 		key = k
 	}
 	c := Config{Port: value("LOOMI_PORT", "8080"), DataDir: value("LOOMI_DATA_DIR", "data"), Domain: os.Getenv("LOOMI_DOMAIN"), Email: strings.ToLower(strings.TrimSpace(os.Getenv("ADMIN_EMAIL"))), Password: os.Getenv("ADMIN_PASSWORD"), Master: key, JWT: []byte(os.Getenv("JWT_SECRET")), Defaults: Settings{SMTPPort: 587, TURNHost: os.Getenv("TURN_HOST"), TURNPort: port("TURN_PORT", "3478"), TLS: port("TURN_TLS_PORT", "5349"), Secret: os.Getenv("TURN_SHARED_SECRET"), Weather: "open-meteo"}}
+	c.TrendDir = value("LOOMI_TREND_DIR", filepath.Clean(c.DataDir)+"-trend")
 	c.GeminiKey = strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
 	c.BasemapKey = strings.TrimSpace(os.Getenv("MAP_API_KEY"))
 	allowReg := strings.TrimSpace(os.Getenv("ALLOW_REGISTER"))

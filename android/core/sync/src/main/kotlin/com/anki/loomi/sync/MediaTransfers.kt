@@ -40,13 +40,40 @@ class MediaTransfers internal constructor(
     }
 
     /** Markdown 草稿仅在本次会话的快照已写入后才能清空。接收器未就绪时保留原草稿。 */
-    suspend fun enqueueDurably(member: Membership, jobs: List<MediaTransfer>): Unit {
+    suspend fun enqueueDurably(member: Membership, jobs: List<MediaTransfer>): Unit =
+        handOff(member, jobs, null, null)
+
+    /** 仅接收已确认的 GIF 成品。独立消息无正文、引用、选择器 URI 或原视频。 */
+    suspend fun enqueueGif(member: Membership, session: String, bytes: ByteArray, urgent: Boolean): String {
+        require(bytes.size in 14..5_000_000 && bytes.decodeToString(0, 6) == "GIF89a" && bytes.last() == 59.toByte())
+        val now = System.currentTimeMillis()
+        val id = messageKey(now)
+        val pick = MediaPick("gif:$id", "动图.gif", "image/gif", "image", bytes.size.toLong(), original = true)
+        val job = MediaTransfer(member.key, Outgoing(id, "image"), listOf(MediaPart(pick)), now, urgent = urgent)
+        handOff(member, listOf(job), session, bytes)
+        return id
+    }
+
+    /** 复用受保护的成品存储键和上传队列。只有 PNG 和缩略图离开白板。 */
+    suspend fun enqueueBoard(member: Membership, session: String, bytes: ByteArray): String {
+        require(isBoardPng(bytes))
+        val now = System.currentTimeMillis()
+        val id = messageKey(now)
+        val pick = MediaPick("gif:$id", "白板.png", "image/png", "image", bytes.size.toLong(), original = true)
+        val job = MediaTransfer(member.key, Outgoing(id, "image"), listOf(MediaPart(pick)), now)
+        handOff(member, listOf(job), session, bytes)
+        return id
+    }
+
+    /** 消费者换代后即使账号和配对相同，也不接受上次会话的确认。 */
+    private suspend fun handOff(member: Membership, jobs: List<MediaTransfer>, session: String?, gif: ByteArray?): Unit {
         validate(member, jobs)
         val consumer = ready ?: throw RequestFailure(503, "正在恢复附件队列，请稍后重试")
+        if (session != null && !consumer.matches(session)) throw RequestFailure(403, "登录已变化，请重新选择")
         val accepted = CompletableDeferred<Boolean>()
         val stop = consumer.host.coroutineContext.job.invokeOnCompletion { accepted.complete(false) }
         try {
-            queue.send(Command.Add(member.key, jobs.toList(), consumer, accepted))
+            queue.send(Command.Add(member.key, jobs.toList(), consumer, accepted, gif))
             if (!accepted.await()) throw RequestFailure(503, "附件未能保存，请检查登录状态和本机空间")
         } finally {
             stop.dispose()
@@ -105,7 +132,7 @@ class MediaTransfers internal constructor(
     /** 仅消费者修改任务、写入快照；网络线程投递的旧回调必须同时匹配工作协程。 */
     private sealed interface Command {
         data class Add(val owner: String, val jobs: List<MediaTransfer>, val consumer: SessionQueue? = null,
-            val accepted: CompletableDeferred<Boolean>? = null) : Command
+            val accepted: CompletableDeferred<Boolean>? = null, val gif: ByteArray? = null) : Command
         data class Delivered(val identity: MediaSession, val id: String) : Command
         data class Cancel(val owner: String, val id: String) : Command
         data class Retry(val owner: String, val id: String) : Command
@@ -123,6 +150,9 @@ class MediaTransfers internal constructor(
         private val preparing = Semaphore(2)
         private val uploading = Semaphore(2)
         private val items get() = snapshot.value
+
+        /** 匹配原登录代次，避免同账号重新登录后误发。 */
+        fun matches(session: String): Boolean = identity.sessionId == session && host.isActive
 
         /** 恢复时仅调度未结束项目。磁盘读取失败时等待，防止用空快照覆盖原队列。 */
         suspend fun consume(): Unit {
@@ -221,8 +251,11 @@ class MediaTransfers internal constructor(
             val before = items
             snapshot.value = (items + added).sortedBy { it.queuedAt }
             store.retain(added)
-            val saved = persist(added, grant = true)
-            if (!saved && cmd.accepted != null) snapshot.value = before
+            val saved = persist(added, grant = true, gif = cmd.gif?.let { GifChange.Save(added.single().id, it) })
+            if (!saved && cmd.accepted != null) {
+                snapshot.value = before
+                if (cmd.gif != null) safely { store.release(added.single(), before) }
+            }
             cmd.accepted?.complete(saved)
             if (saved) added.forEach(::start)
         }
@@ -254,10 +287,10 @@ class MediaTransfers internal constructor(
         }
 
         /** 在每次可恢复的状态转换后落盘，进度回调除外。仅新任务和手动重试可签发恢复许可。 */
-        private suspend fun persist(changed: List<MediaTransfer>, grant: Boolean = false): Boolean {
+        private suspend fun persist(changed: List<MediaTransfer>, grant: Boolean = false, gif: GifChange? = null): Boolean {
             try {
                 if (grant) changed.forEach { store.mark(it, ResumeMarker.Allowed) }
-                store.write(owner, TransferLedger(items, pendingCancels.toSet()))
+                store.write(owner, TransferLedger(items, pendingCancels.toSet()), gif)
                 return true
             } catch (e: CancellationException) {
                 throw e
@@ -278,7 +311,8 @@ class MediaTransfers internal constructor(
             presented.update { it - job.id }
             snapshot.value = items.filterNot { it.id == job.id }
             if (cancelled) pendingCancels.add(job.id)
-            if (!persist(emptyList())) {
+            val remove = if (job.generatedImage) GifChange.Remove(job.id) else null
+            if (!persist(emptyList(), gif = remove)) {
                 pendingCancels.remove(job.id)
                 snapshot.value = (items + job.copy(phase = TransferPhase.Failed, error = "本机存储不可用")).sortedBy { it.queuedAt }
                 return
@@ -346,6 +380,10 @@ class MediaTransfers internal constructor(
                 }
                 val part = job.parts[index]
                 val ready = requireNotNull(part.prepared)
+                // 旧开发快照若保留了明文路径，只允许取消，不得通过普通文件接口上传。
+                if (job.generatedImage && ready.path != "gif:${job.id}") {
+                    throw MediaPreparationException("此图片需要取消后重新制作")
+                }
                 val selected = local.map { job.parts[it] }
                 val total = selected.sumOf { it.prepared?.sizeBytes ?: it.uploaded!!.sizeBytes }.coerceAtLeast(1)
                 val completed = selected.sumOf { it.uploaded?.sizeBytes ?: 0L }

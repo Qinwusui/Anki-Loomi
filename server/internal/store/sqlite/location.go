@@ -59,6 +59,12 @@ func (d *DB) ChangeLocationShare(ctx context.Context, uid string, in store.Locat
 		default:
 			return store.Bad
 		}
+		// Renewing precise permission resets the fix, but must not erase an independent consent round.
+		if in.Mode != store.LocationPrecise {
+			if err := stopTrend(ctx, t, p.ID); err != nil {
+				return err
+			}
+		}
 		if err := resetShare(ctx, t, p.ID, uid, in.Mode, now); err != nil {
 			return err
 		}
@@ -137,6 +143,9 @@ func (s *scope) SaveFix(ctx context.Context, f store.LocationFix, city string) (
 		WHERE couple_id=? AND user_id=? AND location_revision=?`,
 		*f.Latitude, *f.Longitude, f.Accuracy, f.Geofence, city, f.Weather, f.TempC, f.SampledAt, s.now, s.cid, s.uid, f.Revision)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.recordDistance(ctx); err != nil {
 		return nil, err
 	}
 	return s.OwnPresence(ctx)

@@ -43,7 +43,8 @@ class BackupUiTest {
                 }
             }
         }
-        ui.onNodeWithTag("settings.backup").assertIsEnabled().performClick()
+        ui.onNodeWithTag("settings.list").performScrollToNode(hasTestTag("settings.security"))
+        ui.onNodeWithTag("settings.backup").performScrollTo().assertIsEnabled().performClick()
     }
 
     @Test fun optInAndSeparateConfirmation(): Unit {

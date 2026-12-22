@@ -213,7 +213,8 @@ class DeviceLockTest {
                 }
             }
         }
-        ui.onNodeWithTag("settings.lock").performClick()
+        ui.onNodeWithTag("settings.list").performScrollToNode(hasTestTag("settings.security"))
+        ui.onNodeWithTag("settings.lock").performScrollTo().performClick()
         ui.onNodeWithTag("privacy.appLock").assertIsOff().performClick()
         ui.onNodeWithTag("privacy.appLock").assertIsOff()
         ui.onNodeWithTag("privacy.albumLock").performClick()

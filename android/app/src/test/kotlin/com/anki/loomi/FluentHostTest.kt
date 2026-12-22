@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
@@ -28,6 +29,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import androidx.compose.ui.platform.LocalInspectionMode
 import com.anki.loomi.anniversary.AnniversaryScreen
+import com.anki.loomi.anniversary.DateCard
+import com.anki.loomi.anniversary.Intent as DateIntent
 import com.anki.loomi.anniversary.LifeHomeScreen
 import com.anki.loomi.anniversary.LifeHomeState
 import com.anki.loomi.anniversary.LineIntent
@@ -143,7 +146,7 @@ class FluentHostTest {
             { sent.add(it) }, {}, {}, {}) }
         node("life.quick.Todo").performClick()
         node("todo.open.a").performClick()
-        node("todo.edit").performClick()
+        menu("todo.detail.menu", "todo.edit").performClick()
         node("todo.title").performTextReplacement("我的输入")
         ui.runOnIdle { tasks = TodoState(ready = true) }
         node("todo.title").assertDoesNotExist()
@@ -217,6 +220,22 @@ class FluentHostTest {
         node("dismiss").assertIsDisplayed().performClick()
         ui.runOnIdle { assertFalse(confirm) }
         node("unbind.board").assertDoesNotExist()
+    }
+
+    /** 设置页使用下拉组件的无障碍刷新动作，进行中禁止重复提交。 */
+    @Test fun settingsRefreshDispatchesReloadAndHidesActionWhileBusy() {
+        var refreshing by mutableStateOf(false)
+        val events = mutableListOf<SettingsIntent>()
+        paired { SettingsScreen(Settings(refreshing = refreshing), {}, events::add) }
+        val refresh = node("settings.refresh")
+        val action = refresh.fetchSemanticsNode().config[SemanticsActions.CustomActions].single()
+        ui.runOnIdle {
+            assertTrue(action.action())
+            assertEquals(listOf(SettingsIntent.Reload), events)
+            refreshing = true
+        }
+        assertFalse(refresh.fetchSemanticsNode().config.contains(SemanticsActions.CustomActions))
+        node("devices.reload").assertDoesNotExist()
     }
 
     /** 主动关闭、降级、手动重试均须确认清除，取消不触发授权或请求。 */
@@ -303,6 +322,14 @@ class FluentHostTest {
     @get:Rule val ui = createComposeRule()
     private val member = Membership("mine", Couple(status = "active", loveStartDate = "2025-07-05", memoirAvailable = true))
     private fun node(tag: String) = ui.onNodeWithTag(tag)
+
+    /** 菜单项沿用原业务索引，先打开对应的操作菜单。 */
+    private fun menu(tag: String, entry: String): SemanticsNodeInteraction {
+        val opener = node(tag)
+        if (!opener.isDisplayed()) opener.performScrollTo()
+        opener.performClick()
+        return node(entry)
+    }
     private fun paired(content: @Composable () -> Unit) {
         ui.setContent {
             FluentGlassTheme {
@@ -423,7 +450,7 @@ class FluentHostTest {
             calendar = CalendarState(ready = true))
         paired { LifeHomeScreen(state, { sent.add(it) }, {}, {}, {}) }
         node("life.quick.Calendar").performClick()
-        node("cal.device").performScrollTo().performClick()
+        menu("cal.menu", "cal.device").performClick()
         node("device.preview").assertExists()
         node("device.back").performClick()
         node("cal.add").assertExists()
@@ -468,7 +495,8 @@ class FluentHostTest {
                 })
         }
         node("life.quick.Shopping").performClick()
-        node("shop.sync.a").assertIsNotEnabled()
+        menu("shop.item.menu.a", "shop.sync.a").assertIsNotEnabled()
+        ui.onNode(isPopup()).performKeyInput { pressKey(Key.Back) }
         node("shop.pick.a").performScrollTo().performClick()
         node("shop.checkout").performScrollTo().performClick()
         node("review.cart").assertIsEnabled()
@@ -580,7 +608,7 @@ class FluentHostTest {
         paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(listOf("Todo")), todos = tasks), {}, {}, {}, {}) }
         node("life.quick.Todo").performClick()
         node("todo.open.a").performClick()
-        node("todo.edit").performClick()
+        menu("todo.detail.menu", "todo.edit").performClick()
         node("todo.title").performTextReplacement("我的输入")
         ui.runOnIdle { tasks = TodoState(ready = true) }
         node("todo.title").assertDoesNotExist()
@@ -605,7 +633,7 @@ class FluentHostTest {
             todos = TodoState(ready = true, preview = preview), calendar = CalendarState(ready = true))
         paired { LifeHomeScreen(state, {}, {}, {}, {}) }
         node("life.quick.Todo").performClick()
-        node("todo.exchange").performClick()
+        menu("todo.menu", "todo.exchange").performClick()
         node("exchange.task.0.rule").assertTextContains("每月 31 日", substring = true)
         node("exchange.task.1.rule").assertTextContains("每月 28 日", substring = true)
     }
@@ -622,7 +650,7 @@ class FluentHostTest {
             calendar = CalendarState(ready = true, all = listOf(local)))
         paired { LifeHomeScreen(state, { sent.add(it) }, {}, {}, {}) }
         node("life.quick.Todo").performClick()
-        node("todo.exchange").performClick()
+        menu("todo.menu", "todo.exchange").performClick()
         node("exchange.import").performScrollTo().assertIsNotEnabled()
         node("exchange.plan.0").performScrollTo().assertIsNotEnabled()
         node("exchange.plan.1").performScrollTo().performClick()
@@ -700,11 +728,11 @@ class FluentHostTest {
                 calendar = CalendarState(ready = true, all = listOf(row))), { sent.add(it) }, {}, {}, {})
         }
         node("life.quick.Calendar").performClick()
-        node("cal.manage").performClick()
+        menu("cal.menu", "cal.manage").performClick()
         node("cal.manage.one").performScrollTo().performClick()
-        node("cal.mute").performScrollTo().performClick()
+        menu("cal.detail.menu", "cal.mute").performClick()
         ui.runOnIdle { row = row.copy(item = item.copy(status = PlanStatus.Accepted, revision = 2)) }
-        node("cal.mute").performScrollTo().performClick()
+        menu("cal.detail.menu", "cal.mute").performClick()
         ui.runOnIdle {
             assertEquals(listOf(item, row.item).map { LifeAction.Calendar(CalendarIntent.Save(it, it.plan, 0, it.id)) }, sent)
         }
@@ -724,7 +752,13 @@ class FluentHostTest {
         node("life.skip").performScrollTo().performClick()
         node("life.skip").assertDoesNotExist()
         node("life.all").performClick()
+        node("life.up.Chat").assertDoesNotExist()
+        node("life.down.Calendar").assertDoesNotExist()
+        node("life.pin.Finance").assertDoesNotExist()
+        node("life.order.edit").performClick()
         node("life.up.Chat").performClick()
+        node("life.order.edit").performClick()
+        node("life.up.Chat").assertDoesNotExist()
         ui.runOnIdle { assertEquals("Chat", s.preferences!!.order.first()) }
         node("life.open.Shopping").assertIsEnabled()
         node("life.open.Chores").assertIsEnabled()
@@ -752,7 +786,7 @@ class FluentHostTest {
         node("life.habit.issue").performScrollTo().performClick()
         node("cottage.buy.Lantern").assertIsNotEnabled()
         node("cottage.reviewed").assertDoesNotExist()
-        node("cottage.refresh").performScrollTo().performClick()
+        menu("cottage.menu", "cottage.refresh").performClick()
         ui.runOnIdle {
             assertEquals(LifeAction.CheckIn(HabitIntent.Refresh), seen)
             state = state.copy(failure = "", book = old.copy(cottage = null))
@@ -834,6 +868,7 @@ class FluentHostTest {
         }
         node("life.all").performScrollTo().performClick()
         node("life.open.Quiz").performScrollTo().performClick()
+        menu("quiz.menu", "quiz.invite").assertIsEnabled()
         editQuizAndClick("最终题目", "quiz.prompt", "quiz.invite")
         ui.runOnIdle {
             val intent = (actions.single() as LifeAction.Quiz).intent as QuizIntent.Send
@@ -904,7 +939,7 @@ class FluentHostTest {
             live = book.copy(revision = 3, rounds = listOf(row.copy(phase = QuizPhase.Skipped)))
         }
         node("quiz.result").assertDoesNotExist()
-        node("quiz.invite").performScrollTo().performClick()
+        menu("quiz.menu", "quiz.invite").performClick()
         ui.runOnIdle {
             val invite = (actions.last() as LifeAction.Quiz).intent as QuizIntent.Send
             assertEquals(QuizAction.Invite, invite.request.action)
@@ -944,11 +979,12 @@ class FluentHostTest {
         }
     }
 
-    /** 在生活列表里可以直接固定年度视频。 */
+    /** 在生活列表的排序编辑态可以固定年度视频。 */
     @Test fun annualMovieCanBePinned(): Unit {
         val actions = mutableListOf<LifeAction>()
         paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences()), actions::add, {}, {}, {}) }
         node("life.all").performScrollTo().performClick()
+        node("life.order.edit").performClick()
         node("life.pin.Movie").performScrollTo().performClick()
         assertEquals("Movie", (actions.last() as LifeAction.Pin).item.name)
     }
@@ -978,13 +1014,14 @@ class FluentHostTest {
             state = LineState()
             state = LineState(owner = who.key)
         }
-        node("lines.save").assertIsEnabled()
+        menu("lines.record.menu", "lines.save").assertIsEnabled()
+        ui.onNode(isPopup()).performKeyInput { pressKey(Key.Back) }
         press("lines.records")
         press("lines.record.0")
         press("lines.end")
         node("lines.step").assertTextContains("2 / 2", substring = true)
         press("lines.return")
-        press("lines.save")
+        menu("lines.record.menu", "lines.save").performClick()
         ui.runOnIdle {
             assertEquals(1, actions.count { it == LifeAction.Lines(LineIntent.Load) })
             assertEquals(LifeAction.Lines(LineIntent.Save(LineRecord(LineKind.Three, listOf(0), LinePhase.Playing))), actions.last())
@@ -1040,13 +1077,13 @@ class FluentHostTest {
         node("lines.board").performScrollTo().performTouchInput { click(center.copy(x = width * .7f)) }
         node("lines.place").assertIsEnabled()
         press("lines.place")
-        press("lines.save")
+        menu("lines.record.menu", "lines.save").performClick()
         val record = LineRecord(LineKind.Five, listOf(112, 115), LinePhase.Playing)
         ui.runOnIdle {
             assertEquals(LifeAction.Lines(LineIntent.Save(record)), actions.last())
             records = listOf(record)
         }
-        press("lines.replay")
+        menu("lines.record.menu", "lines.replay").performClick()
         press("lines.next")
         press("lines.return")
         node("lines.turn").assertTextContains("第 3 手", substring = true)
@@ -1056,7 +1093,7 @@ class FluentHostTest {
         press("lines.end")
         node("lines.step").assertTextContains("2 / 2", substring = true)
         press("lines.return")
-        press("lines.remove.0")
+        menu("lines.record.menu.0", "lines.remove.0").performClick()
         press("lines.delete")
         ui.runOnIdle { assertEquals(LifeAction.Lines(LineIntent.Delete(record)), actions.last()) }
     }
@@ -1071,7 +1108,8 @@ class FluentHostTest {
         fun click(tag: String) { node(tag).performScrollTo().performClick() }
         click("life.all")
         click("life.open.Lines")
-        node("lines.invite").assertDoesNotExist()
+        menu("lines.menu", "lines.invite").assertDoesNotExist()
+        ui.onNode(isPopup()).performKeyInput { pressKey(Key.Back) }
         click("lines.Three")
         click("lines.local")
         click("lines.cell.7")
@@ -1081,7 +1119,7 @@ class FluentHostTest {
         }
         node("lines.result").assertTextContains("先手胜", substring = true)
         node("lines.place").assertDoesNotExist()
-        click("lines.replay")
+        menu("lines.record.menu", "lines.replay").performClick()
         click("lines.next")
         node("lines.step").assertTextContains("1 / 5", substring = true)
         click("lines.previous")
@@ -1100,7 +1138,8 @@ class FluentHostTest {
         }
         node("life.all").performScrollTo().performClick()
         node("life.open.Quiz").performScrollTo().performClick()
-        node("quiz.invite").assertDoesNotExist()
+        menu("quiz.menu", "quiz.invite").assertDoesNotExist()
+        ui.onNode(isPopup()).performKeyInput { pressKey(Key.Back) }
         node("quiz.custom").performScrollTo().performClick()
         node("quiz.prompt").performScrollTo().performTextReplacement("自建题")
         node("quiz.local").performScrollTo().performClick()
@@ -1182,7 +1221,7 @@ class FluentHostTest {
         ui.runOnIdle { state = state.copy(book = HabitBook("pair", 1, emptyList(), 10, 0, 10, 0)) }
         node("coupon.title").assertTextContains("周末早餐")
         node("coupon.propose").assertDoesNotExist()
-        node("coupon.refresh").assertExists()
+        menu("coupon.menu", "coupon.refresh").assertExists()
     }
 
     /** 丢回执后离线修改，重连收到旧提议不能覆盖本次编辑或重用编号。 */
@@ -1228,7 +1267,7 @@ class FluentHostTest {
         node("life.open.Coupon").performScrollTo().performClick()
         node("coupon.buy.r").assertIsNotEnabled()
         node("coupon.stale").assertExists()
-        node("coupon.refresh").performScrollTo().performClick()
+        menu("coupon.menu", "coupon.refresh").performClick()
         ui.runOnIdle {
             assertEquals(LifeAction.CheckIn(HabitIntent.Refresh), seen)
             state = state.copy(book = old.copy(revision = 2), failure = "")
@@ -1249,7 +1288,7 @@ class FluentHostTest {
         fun sent(): HabitIntent.Exchange = (actions.last() as LifeAction.CheckIn).intent as HabitIntent.Exchange
         node("life.pending").performScrollTo().performClick()
         node("life.coupon.pending").performScrollTo().performClick()
-        node("coupon.approve.r").performScrollTo().performClick()
+        menu("coupon.rule.menu.r", "coupon.approve.r").performClick()
         val active = wallet.copy(rules = listOf(rule.copy(approved = true)))
         ui.runOnIdle {
             assertEquals(CouponAction.Approve, sent().order.kind)
@@ -1352,13 +1391,13 @@ class FluentHostTest {
         node("life.quick.Collection").performClick()
         ui.runOnIdle { actions.clear() }
         node("favorite.view.one").performScrollTo().performClick()
-        node("favorite.trip").performScrollTo().performClick()
+        menu("favorite.menu", "favorite.trip").performClick()
         node("travel.title").assertTextContains("鲜花 · 花市")
         node("favorite.cancel").performScrollTo().performClick()
-        node("favorite.shop").performScrollTo().performClick()
+        menu("favorite.menu", "favorite.shop").performClick()
         node("shop.title").assertTextContains("鲜花")
         node("shop.cancel").performScrollTo().performClick()
-        node("favorite.decision").performScrollTo().performClick()
+        menu("favorite.menu", "favorite.decision").performClick()
         node("favorite.option").performScrollTo().performTextReplacement("花束")
         assertNull(option)
         assertTrue(actions.isEmpty())
@@ -1378,7 +1417,7 @@ class FluentHostTest {
         }
         node("life.quick.Travel").performClick()
         node("favorite.source.one").performScrollTo().performClick()
-        node("favorite.detach.trip").performScrollTo().performClick()
+        menu("favorite.menu", "favorite.detach.trip").performClick()
         val intent = (seen.last() as LifeAction.Favorites).intent
         assertEquals(FavoriteIntent.Apply(FavoriteChange.Detach(row, true)), intent)
     }
@@ -1396,7 +1435,7 @@ class FluentHostTest {
         }
         node("life.quick.Collection").performClick()
         node("favorite.view.one").performScrollTo().performClick()
-        node("favorite.edit").performScrollTo().performClick()
+        menu("favorite.menu", "favorite.edit").performClick()
         node("favorite.clear").performScrollTo().performClick()
         ui.runOnIdle { state = state.copy(photo = null) }
         node("favorite.picture").assertDoesNotExist()
@@ -1424,7 +1463,7 @@ class FluentHostTest {
         }
         node("life.quick.Collection").performClick()
         node("favorite.view.one").performScrollTo().performClick()
-        node("favorite.shop").performScrollTo().performClick()
+        menu("favorite.menu", "favorite.shop").performClick()
         node("favorite.link.shared").assertDoesNotExist()
         node("shop.save").assertIsEnabled().performScrollTo().performClick()
         assertEquals(FavoriteIntent.Apply(FavoriteChange.Shop(row, task)), (seen.last() as LifeAction.Favorites).intent)
@@ -1457,13 +1496,13 @@ class FluentHostTest {
             state = state.copy(busy = false, problem = "读取失败", failedPhotoFor = row.id)
         }
         ui.runOnIdle { assertEquals(1, seen.count { it is FavoriteIntent.Read }) }
-        node("favorite.retry").performScrollTo().performClick()
+        menu("favorite.menu", "favorite.retry").performClick()
         ui.runOnIdle {
             assertEquals(2, seen.count { it is FavoriteIntent.Read })
             state = state.copy(busy = false, problem = "", failedPhotoFor = null, photo = FavoritePhoto("A", "AA==", byteArrayOf(0)))
         }
         node("favorite.picture").assertExists()
-        node("favorite.detach.trip").performScrollTo().performClick()
+        menu("favorite.menu", "favorite.detach.trip").performClick()
         ui.runOnIdle { state = FavoriteState(listOf(row.copy(trip = null)), ready = true, saved = 1, selected = row.id) }
         ui.runOnIdle { assertEquals(FavoriteIntent.Read(row.copy(trip = null)), seen.last()) }
     }
@@ -1485,12 +1524,13 @@ class FluentHostTest {
         }
         node("life.quick.Collection").performClick()
         node("favorite.view.a").performScrollTo().performClick()
-        node("favorite.retry").assertExists()
+        menu("favorite.menu", "favorite.retry").assertExists()
+        ui.onNode(isPopup()).performKeyInput { pressKey(Key.Back) }
         ui.runOnIdle { assertEquals(listOf(first), reads) }
         node("favorite.back").performScrollTo().performClick()
-        node("favorite.retry").assertDoesNotExist()
+        node("favorite.menu").assertDoesNotExist()
         node("favorite.view.b").performScrollTo().performClick()
-        node("favorite.retry").assertDoesNotExist()
+        menu("favorite.menu", "favorite.retry").assertDoesNotExist()
         ui.runOnIdle { assertEquals(listOf(first, second), reads) }
     }
 
@@ -1504,7 +1544,7 @@ class FluentHostTest {
         }
         node("life.quick.Collection").performClick()
         node("favorite.view.one").performScrollTo().performClick()
-        node("favorite.edit").performScrollTo().performClick()
+        menu("favorite.menu", "favorite.edit").performClick()
         node("favorite.title").performScrollTo().performTextReplacement("新名称")
         ui.runOnIdle { state = state.copy(busy = true, writing = true) }
         node("favorite.cancel").assertIsNotEnabled()
@@ -1513,12 +1553,12 @@ class FluentHostTest {
         ui.runOnIdle { state = state.copy(busy = false, writing = false) }
         node("favorite.title").assertTextContains("新名称")
         node("favorite.cancel").performScrollTo().performClick()
-        node("favorite.trip").performScrollTo().performClick()
+        menu("favorite.menu", "favorite.trip").performClick()
         ui.runOnIdle { state = state.copy(busy = true, writing = true) }
         node("favorite.cancel").assertIsNotEnabled()
         ui.runOnIdle { state = state.copy(busy = false, writing = false) }
         node("favorite.cancel").performScrollTo().performClick()
-        node("favorite.delete").performScrollTo().performClick()
+        menu("favorite.menu", "favorite.delete").performClick()
         ui.runOnIdle { state = state.copy(busy = true, writing = true) }
         node("favorite.cancel").assertIsNotEnabled()
     }
@@ -1532,7 +1572,7 @@ class FluentHostTest {
             { actions.add(it) }, {}, {}, {}) }
         node("life.quick.Travel").performClick()
         node("travel.conflict.b").assertExists()
-        node("travel.ride.b").performScrollTo().performClick()
+        menu("travel.stop.menu.b", "travel.ride.b").performClick()
         if (DriveService.configured == DriveService.Offline) {
             node("travel.disclose").assertDoesNotExist()
             node("travel.allow").assertDoesNotExist()
@@ -1555,7 +1595,7 @@ class FluentHostTest {
         paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), habits = state), { actions.add(it) }, {}, {}, {}) }
         node("life.all").performScrollTo().performClick()
         node("life.open.Habit").performScrollTo().performClick()
-        node("habit.invite.mine").performScrollTo().performClick()
+        menu("habit.item.menu.mine", "habit.invite.mine").performClick()
         node("habit.points.mine").performScrollTo().performTextReplacement("6")
         node("habit.send.mine").performScrollTo().performClick()
         fun sent(): List<HabitIntent.Invite> = actions.filterIsInstance<LifeAction.CheckIn>()
@@ -1568,7 +1608,7 @@ class FluentHostTest {
         node("habit.send.mine").performScrollTo().performClick()
         ui.runOnIdle { assertEquals(sent().first(), sent().last()) }
         node("habit.dismiss.mine").performScrollTo().performClick()
-        node("habit.invite.mine").performScrollTo().performClick()
+        menu("habit.item.menu.mine", "habit.invite.mine").performClick()
         ui.runOnIdle { assertEquals(2, sent().size) }
         node("habit.send.mine").performScrollTo().performClick()
         ui.runOnIdle { assertNotEquals(sent().first().id, sent().last().id) }
@@ -1597,7 +1637,7 @@ class FluentHostTest {
         node("life.pending").performScrollTo().performClick()
         node("life.habit.issue").assertTextContains("待核对", substring = true).performScrollTo().performClick()
         node("habit.reviewed").assertDoesNotExist()
-        node("habit.retry").assertExists()
+        menu("habit.menu", "habit.retry").assertExists()
         ui.runOnIdle { state = state.copy(book = HabitBook("pair", 3, emptyList(), 0, 0, 0, 0), failure = "") }
         node("habit.reviewed").performScrollTo().performClick()
         ui.runOnIdle { assertEquals(LifeAction.CheckIn(HabitIntent.Reviewed), seen) }
@@ -1688,9 +1728,9 @@ class FluentHostTest {
         paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), chores = state), { seen = it }, {}, {}, {}) }
         node("life.all").performScrollTo().performClick()
         node("life.open.Chores").performScrollTo().performClick()
-        node("chore.invite.local").performScrollTo().performClick()
+        menu("chore.item.menu.local", "chore.invite.local").performClick()
         node("chore.rate.local").performScrollTo().performTextReplacement("7")
-        node("chore.invite.shared").performScrollTo().performClick()
+        menu("chore.item.menu.shared", "chore.invite.shared").performClick()
         node("chore.rate.shared").performScrollTo().performTextReplacement("8")
         node("chore.confirm.shared").performScrollTo().performClick()
         ui.runOnIdle { state = state.copy(online = false, rows = listOf(local), problem = "请刷新") }
@@ -1713,10 +1753,11 @@ class FluentHostTest {
         paired { LifeHomeScreen(LifeHomeState(preferences = LifePreferences(), chores = state), {}, {}, {}, {}) }
         node("life.all").performScrollTo().performClick()
         node("life.open.Chores").performScrollTo().performClick()
-        node("chore.archive").performScrollTo().performClick()
+        menu("chore.menu", "chore.archive").performClick()
         node("chore.week.ended").assertExists()
         ui.runOnIdle { state = state.copy(online = false, rows = listOf(local)) }
-        node("chore.archive").assertDoesNotExist()
+        menu("chore.menu", "chore.archive").assertDoesNotExist()
+        ui.onNode(isPopup()).performKeyInput { pressKey(Key.Back) }
         node("chore.week.local").performScrollTo().assertIsDisplayed()
     }
 
@@ -1735,7 +1776,43 @@ class FluentHostTest {
         node("life.invite").performClick()
         ui.runOnIdle { assertEquals(1, opened) }
         node("life.all").performScrollTo().performClick()
+        node("life.order.edit").performClick()
         node("life.up.Chat").assertIsDisplayed().assertIsEnabled()
+    }
+
+    /** 菜单保留聊天引用及助手入口，页面刷新仍派发原 Intent。 */
+    @Test fun anniversaryMenuAndPullToRefresh(): Unit {
+        val intents = mutableListOf<DateIntent>()
+        val references = mutableListOf<Pair<String, String>>()
+        val assistant = mutableListOf<Pair<String, List<String>>>()
+        val entry = Entry(id = "visit", title = "见面纪念", dateStr = "2026-12-25")
+        val later = Entry(id = "later", title = "旅行纪念", dateStr = "2027-01-25")
+        paired {
+            CompositionLocalProvider(
+                LocalChatLinks provides ChatLinkLauncher({}, { source, id -> references.add(source to id) }, { _, _ -> }, { _, _, _ -> }),
+                LocalLifeAI provides LifeAILauncher { feature, _, ids -> assistant.add(feature to ids) },
+            ) {
+                AnniversaryScreen(Dates(cards = listOf(DateCard(entry, 2), DateCard(later, 33)))) { intents.add(it) }
+            }
+        }
+        node("dates.refresh").assertHasNoClickAction()
+        node("reference.anniversary.visit").assertDoesNotExist()
+        menu("date.menu.visit", "reference.anniversary.visit").performClick()
+        menu("date.menu.visit", "life.surprise.visit").performClick()
+        menu("date.menu.visit", "life.anniversary.visit").performClick()
+        menu("date.menu.later", "life.surprise.later").assertExists()
+        node("life.anniversary.later").assertDoesNotExist()
+        ui.onNode(isPopup()).performKeyInput { pressKey(Key.Back) }
+        node("date.visit").performClick()
+        node("date.form").assertExists()
+        node("sheet.close").performClick()
+        node("dates.list").performTouchInput { swipeDown(startY = height * .15f, endY = height * .8f, durationMillis = 350) }
+        ui.runOnIdle {
+            assertEquals(listOf("anniversary" to "visit"), references)
+            assertEquals(listOf("surprise" to listOf("visit"), "memoir" to listOf("visit")), assistant)
+            assertTrue(intents.any { it is DateIntent.Edit })
+            assertEquals(1, intents.count { it == DateIntent.Refresh })
+        }
     }
 
     @Test fun settingsReturnsToSelectedTabAndFormsStartClosed() {
@@ -1757,12 +1834,14 @@ class FluentHostTest {
         node("nav.Settings").assertDoesNotExist()
         node("nav.Finance").performClick().assertIsSelected()
         node("account.name").assertDoesNotExist()
+        node("finance.tools").performClick()
         node("create.open").performClick()
         node("account.name").assertIsDisplayed()
         node("sheet.close").performClick()
         node("avatar").assertDoesNotExist()
         node("nav.Me").performClick()
         node("me.settings").performClick()
+        node("settings.list").performScrollToNode(hasTestTag("privacy"))
         node("privacy").assertIsDisplayed()
         node("settings.back").performClick()
         node("nav.Me").assertIsSelected()
@@ -1852,6 +1931,8 @@ class FluentHostTest {
         node("quote.1").assertIsDisplayed()
         node("recall.1").performClick()
         ui.runOnIdle { assertEquals(ChatIntent.Recall("1"), last) }
+        node("dial").assertDoesNotExist()
+        node("chat.more").performClick()
         node("dial").performClick()
         node("dial.true").assertIsNotEnabled()
         node("dial.urgent").performClick()
@@ -1860,7 +1941,7 @@ class FluentHostTest {
         ui.runOnIdle { assertEquals(ChatIntent.Pierce, last) }
     }
 
-    @Test fun plazaOffersMemoirOnlyInPublishMenu() {
+    @Test fun plazaOffersMemoirInMoreAndOpensPublishingDirectly() {
         var opened = ""
         val launcher = LifeAILauncher { feature, _, _ -> opened = feature }
         paired {
@@ -1869,13 +1950,11 @@ class FluentHostTest {
             }
         }
         node("life.memoir").assertDoesNotExist()
-        node("post.open").performClick()
-        node("post.write").assertIsDisplayed()
+        node("plaza.more").performClick()
         node("life.memoir").performClick()
         ui.runOnIdle { assertEquals("memoir", opened) }
         node("post.draft").assertDoesNotExist()
         node("post.open").performClick()
-        node("post.write").performClick()
         node("post.draft").assertIsDisplayed()
     }
 
@@ -1950,6 +2029,7 @@ class FluentHostTest {
         }
         node("post.draft").assertDoesNotExist()
         ui.onNodeWithText("日落").assertIsDisplayed()
+        node("emoji.a.❤️").assertDoesNotExist()
         node("emoji.a.👏").assertIsDisplayed().performClick()
         ui.runOnIdle { assertEquals(PlazaIntent.React("a", "", "👏"), last) }
         node("post.open").performClick()
@@ -1968,7 +2048,8 @@ class FluentHostTest {
             }
         }
         val list = node("home.list")
-        list.performScrollToNode(hasTestTag("places.map"))
+        list.performScrollToNode(hasTestTag("places.menu"))
+        node("places.menu").performClick()
         node("places.map").performClick()
         node("home.sheet").assertIsDisplayed().performTouchInput { swipeDown() }
         ui.waitForIdle()
@@ -1983,6 +2064,20 @@ class FluentHostTest {
         node("home.sheet").assertDoesNotExist()
     }
 
+    /** 首页下拉刷新与位置刷新各自发送对应意图。 */
+    @Test fun homePullToRefreshDispatchesPageRefresh() {
+        val effects = mutableListOf<HomeIntent>()
+        paired {
+            HomeScreen(Home(), onOpenChat = {}) { effects.add(it) }
+        }
+        node("home.list").performTouchInput { swipeDown() }
+        ui.runOnIdle {
+            assertEquals(listOf(HomeIntent.Refresh), effects.filter {
+                it == HomeIntent.Refresh || it == HomeIntent.RefreshLocation
+            })
+        }
+    }
+
     @Test fun homeAndReadOnlyState() {
         ui.setContent {
             FluentGlassTheme(ThemeConfig(mode = Mode.Dark)) {
@@ -1992,6 +2087,7 @@ class FluentHostTest {
             }
         }
         node("partner").assertIsDisplayed()
+        node("home.partner.menu").assertDoesNotExist()
         node("nudge").assertDoesNotExist()
         node("home.chat").assertIsDisplayed()
         node("daily.open").assertDoesNotExist()
@@ -2007,7 +2103,8 @@ class FluentHostTest {
             HomeScreen(Home(questions = listOf(question)), onOpenChat = {}, onQuoteToChat = { quoted = it }) {}
         }
         ui.onNode(hasTestTag("home.list") or hasTestTag("home.master"))
-            .performScrollToNode(hasTestTag("daily.quote.q1"))
+            .performScrollToNode(hasTestTag("daily.menu.q1"))
+        node("daily.menu.q1").performClick()
         node("daily.quote.q1").performClick()
         ui.runOnIdle {
             assertEquals("q1", quoted?.id)
@@ -2026,6 +2123,7 @@ class FluentHostTest {
             }
         }
         node("home.location").assertIsDisplayed()
+        node("home.location.menu").performClick()
         node("home.location.expand").performClick()
         node("location.fullscreen").assertIsDisplayed()
         node("location.full.refresh").performClick()
@@ -2047,8 +2145,42 @@ class FluentHostTest {
         ui.onNodeWithText("我 · 上海 晴 12°").assertExists()
         ui.onNodeWithText("TA · 杭州 小雨 15°").assertExists()
         ui.onNodeWithText("相距约 0 米").assertExists()
+        node("nudge.chat").assertDoesNotExist()
+        node("chat.tools.open").performClick()
         node("nudge.chat").performClick()
         ui.runOnIdle { assertEquals(ChatIntent.Nudge, last) }
+    }
+
+    /** 工具、表情和全屏格式入口可达，发送后收起工具面板。 */
+    @Test fun chatToolsSwitchTabsFormatDraftAndCloseOnSend() {
+        var draft by mutableStateOf("草稿")
+        val events = mutableListOf<ChatIntent>()
+        paired {
+            ChatScreen(Chat(), draft = draft) {
+                if (it is ChatIntent.Type) draft = it.text
+                events.add(it)
+            }
+        }
+        node("emoji.open").assertDoesNotExist()
+        node("md.bold").assertDoesNotExist()
+        node("chat.tools.open").performClick()
+        node("cam.video").assertIsDisplayed()
+        node("emoji.open").performClick().assertIsSelected()
+        node("attach").assertDoesNotExist()
+        ui.onNodeWithText("🥰").performClick()
+        node("chat.input").assertTextContains("草稿🥰")
+        node("messages").performTouchInput { click() }
+        node("chat.tools.panel").assertDoesNotExist()
+        node("chat.tools.open").performClick()
+        node("chat.tools.tab").assertIsSelected()
+        node("chat.expand").performClick()
+        node("md.bold").performClick()
+        node("fullscreen.input").assertTextContains("草稿🥰**粗体**")
+        node("chat.collapse").performClick()
+        node("chat.tools.open").performClick()
+        node("chat.send").performClick()
+        node("chat.tools.panel").assertDoesNotExist()
+        ui.runOnIdle { assertEquals(1, events.filterIsInstance<ChatIntent.Send>().size) }
     }
 
     @Test fun questionQuoteCardJumpsBackAndComposerCanCancel() {
@@ -2175,7 +2307,15 @@ class FluentHostTest {
         }
         ui.onNode(hasTestTag("finance.list") or hasTestTag("finance.master"))
             .performScrollToNode(hasTestTag("tx.t1"))
-        ui.onNodeWithText("查看凭证").performClick()
+        node("tx.receipt.t1").assertDoesNotExist()
+        node("tx.menu.t1").performClick()
+        node("tx.receipt.t1").performClick()
+        ui.runOnIdle {
+            assertEquals(FinanceIntent.OpenReceipt("rcpt"), last)
+            last = null
+        }
+        node("tx.t1").performClick()
+        node("tx.detail.receipt").performClick()
         ui.runOnIdle { assertEquals(FinanceIntent.OpenReceipt("rcpt"), last) }
     }
 

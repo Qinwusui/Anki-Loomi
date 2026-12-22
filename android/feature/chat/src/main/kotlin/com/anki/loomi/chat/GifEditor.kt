@@ -4,7 +4,6 @@ import android.content.ActivityNotFoundException
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -19,7 +18,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import com.anki.loomi.designsystem.*
 import java.io.IOException
 import kotlin.math.roundToInt
@@ -39,12 +37,10 @@ internal fun GifGroups(view: StarView, shared: Boolean, group: String?, select: 
     }
     LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         item {
-            FluentButton("全部 GIF", if (group == null) ButtonStyle.Primary else ButtonStyle.Ghost,
-                Modifier.testTag("gif.all")) { select(null) }
+            FluentChip("全部 GIF", group == null, onClick = { select(null) }, tag = "gif.all")
         }
         itemsIndexed(groups) { index, name ->
-            FluentButton(name.ifBlank { "未分组" }, if (group == name) ButtonStyle.Primary else ButtonStyle.Ghost,
-                Modifier.testTag("gif.group.$index")) { select(name) }
+            FluentChip(name.ifBlank { "未分组" }, group == name, onClick = { select(name) }, tag = "gif.group.$index")
         }
     }
 }
@@ -80,8 +76,8 @@ internal fun GifPanel(ticket: GifTicket, view: StarView, visible: Boolean, urgen
         }
     }
     StarSheet(view, send) {
-        FluentButton("选照片或短视频制作 GIF", ButtonStyle.Primary,
-            Modifier.fillMaxWidth().testTag("gif.pick"), enabled = !view.busy && pending == null) { pick() }
+        FluentListRow("选照片或短视频制作 GIF", tag = "gif.pick", showChevron = true,
+            enabled = !view.busy && pending == null) { pick() }
         Muted("单张制作静图，2–9 张轮播，视频可截取最多 4 秒。仅本机制作，每个文件最多 64 MiB。")
         if (notice.isNotEmpty()) Text(notice)
     }
@@ -126,11 +122,16 @@ private fun GifEditor(
             failure = "系统无法解码此素材，请换用其他照片或视频"
         }
     }
-    Dialog({ if (!busy) cancel() }) {
+    FluentSheet("预览 GIF", { if (!busy) cancel() }, Modifier.testTag("gif.editor"), sheetGesturesEnabled = !busy,
+        headerActions = {
+            FluentMoreMenu(tag = "gif.editor.menu", items = listOf(
+                FluentMenuItem("重新选择素材", "gif.reselect", enabled = !busy, onClick = reselect),
+            ))
+        },
+    ) {
         val palette = LocalFluentPalette.current
-        Column(Modifier.widthIn(max = 520.dp).background(palette.micaStart).padding(16.dp)
-            .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Heading("预览 GIF")
+        Column(Modifier.fillMaxWidth().then(if (busy) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val ready = preview
             if (ready != null) {
                 LoomiImage(ready.bytes, "GIF 裁剪预览", Modifier.fillMaxWidth().height(180.dp).testTag("gif.preview"))
@@ -140,7 +141,7 @@ private fun GifEditor(
                 Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) { Muted("正在本机制作…") }
             } else {
                 Text(failure, color = palette.textPrimary)
-                FluentButton("重试", ButtonStyle.Tonal, Modifier.testTag("gif.retry")) { attempt++ }
+                FluentListRow("重试", tag = "gif.retry") { attempt++ }
             }
             if (!busy) GifControls(edit, duration, uris.size) { edit = it }
             Muted("只发送上方 GIF 给对方，不含原片、声音或输入框草稿。" + if (urgent) "同时发送加急提醒。" else "")
@@ -149,12 +150,7 @@ private fun GifEditor(
                 Modifier.fillMaxWidth().testTag("gif.send"), enabled = ready != null && !busy) {
                 if (ready != null && ready === preview) confirm(ready.bytes)
             }
-            Row {
-                FluentButton("取消", ButtonStyle.Ghost, Modifier.weight(1f).testTag("gif.cancel"),
-                    enabled = !busy, onClick = cancel)
-                FluentButton("重选", ButtonStyle.Ghost, Modifier.weight(1f).testTag("gif.reselect"),
-                    enabled = !busy, onClick = reselect)
-            }
+
         }
     }
 }
@@ -162,10 +158,9 @@ private fun GifEditor(
 /** 视频按毫秒选起点和片长，照片按帧间隔轮播。尺寸改变后自动刷新实际字节数。 */
 @Composable
 private fun GifControls(edit: GifEdit, duration: Int, photos: Int, change: (GifEdit) -> Unit): Unit {
-    Row {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for (edge in listOf(160, 240, 320)) {
-            FluentButton("${edge}px", if (edge == edit.edge) ButtonStyle.Tonal else ButtonStyle.Ghost,
-                Modifier.weight(1f).testTag("gif.edge.$edge")) { change(edit.copy(edge = edge)) }
+            FluentChip("${edge}px", edge == edit.edge, onClick = { change(edit.copy(edge = edge)) }, tag = "gif.edge.$edge")
         }
     }
     if (duration > 0) {
@@ -189,8 +184,7 @@ private fun GifControls(edit: GifEdit, duration: Int, photos: Int, change: (GifE
         }
     }
     var expanded by remember { mutableStateOf(false) }
-    FluentButton(if (expanded) "收起裁剪" else "调整方形裁剪", ButtonStyle.Tonal,
-        Modifier.testTag("gif.crop")) { expanded = !expanded }
+    FluentListRow(if (expanded) "收起裁剪" else "调整方形裁剪", tag = "gif.crop", showChevron = !expanded) { expanded = !expanded }
     if (expanded) {
         GifSlider("缩放", "zoom", edit.zoom, 1f..3f) { change(edit.copy(zoom = it)) }
         GifSlider("水平位置", "x", edit.x, 0f..1f) { change(edit.copy(x = it)) }

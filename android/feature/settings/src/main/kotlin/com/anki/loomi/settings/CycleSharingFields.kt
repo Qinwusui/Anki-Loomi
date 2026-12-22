@@ -23,12 +23,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import com.anki.loomi.designsystem.ButtonStyle
-import com.anki.loomi.designsystem.FluentButton
+import com.anki.loomi.designsystem.FluentChip
 import com.anki.loomi.designsystem.FluentGlassTheme
 import com.anki.loomi.designsystem.Heading
 import com.anki.loomi.designsystem.LocalFluentPalette
@@ -99,9 +97,8 @@ private fun HistoryPicker(
             val label = if (active && history == CycleHistory.Since && draft.start != today.toString()) {
                 "自 ${draft.start} 起"
             } else history.label
-            FluentButton(if (active) "✓ $label" else label,
-                if (active) ButtonStyle.Primary else ButtonStyle.Ghost,
-                Modifier.testTag("cycle.history.${history.wire}").semantics { selected = active }, enabled = enabled) {
+            FluentChip(label, selected = active,
+                tag = "cycle.history.${history.wire}", enabled = enabled, onClick = {
                 if (!active) {
                     val start = when (history) {
                         CycleHistory.Since, CycleHistory.Custom -> today.toString()
@@ -109,13 +106,12 @@ private fun HistoryPicker(
                     }
                     change(draft.copy(history = history, start = start, offsetMinutes = defaultCycleScope(today).offsetMinutes))
                 }
-            }
+            })
         }
     }
     if (draft.history == CycleHistory.Since && draft.start != today.toString()) {
-        FluentButton("改从今天起", ButtonStyle.Tonal, Modifier.testTag("cycle.history.reset"), enabled = enabled) {
-            change(defaultCycleScope(today).copy(fields = draft.fields))
-        }
+        FluentChip("改从今天起", selected = false, tag = "cycle.history.reset", enabled = enabled,
+            onClick = { change(defaultCycleScope(today).copy(fields = draft.fields)) })
     }
     if (draft.history == CycleHistory.Custom) {
         val date = remember(draft.start) { LocalDate.parse(draft.start) }

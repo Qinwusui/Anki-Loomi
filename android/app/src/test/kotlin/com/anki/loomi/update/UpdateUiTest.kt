@@ -18,14 +18,17 @@ class UpdateUiTest {
     @get:Rule val ui = createComposeRule()
     @Test fun mandatoryFailureHasRetryButNoEscape() {
         var retries = 0
+        var checks = 0
         ui.setContent {
             FluentGlassTheme {
                 UpdateDialog(UpdateState(UpdatePhase.ERROR, version = 3, versionName = "1.2", mandatory = true,
-                    visible = true, message = "网络异常"), {}, { retries++ }, {}, {}, {})
+                    visible = true, message = "网络异常"), { checks++ }, { retries++ }, {}, {}, {})
             }
         }
         ui.onNodeWithTag("update.dismiss").assertDoesNotExist()
-        ui.onNodeWithTag("update.check").assertExists()
+        ui.onNodeWithTag("update.menu").performClick()
+        ui.onNodeWithTag("update.check").performClick()
+        assertEquals(1, checks)
         ui.onNodeWithTag("update.primary").performClick()
         assertEquals(1, retries)
     }

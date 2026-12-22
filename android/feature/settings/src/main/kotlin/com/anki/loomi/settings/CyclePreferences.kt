@@ -8,8 +8,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -17,19 +15,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.anki.loomi.designsystem.Action
-import com.anki.loomi.designsystem.ButtonStyle
-import com.anki.loomi.designsystem.FluentButton
+import androidx.compose.ui.tooling.preview.Preview
+import com.anki.loomi.designsystem.FluentChip
+import com.anki.loomi.designsystem.FluentGlassTheme
+import com.anki.loomi.designsystem.FluentListRow
+import com.anki.loomi.designsystem.LocalMember
 import com.anki.loomi.designsystem.FluentSheet
 import com.anki.loomi.designsystem.GlassCard
-import com.anki.loomi.designsystem.Heading
 import com.anki.loomi.designsystem.Muted
 import com.anki.loomi.model.CycleBook
 import com.anki.loomi.model.CycleStats
@@ -40,32 +37,63 @@ import java.util.Locale
 internal fun Double?.averageDays(): String =
     if (this == null) "暂无" else String.format(Locale.CHINA, "%.1f 天", this)
 
-/** 仅本人可查看的统计和推算限制。折叠详情时保留 [cards] 提供的发送入口。 */
+/** 本人的统计与本机提醒独立管理，共享卡显示已生效的授权状态。 */
+private enum class CycleManagement { Sharing, Reminder, Stats }
+
+/** 在账号和日历的现有授权范围内打开各项管理抽屉。 */
 @Composable
-internal fun CycleInsights(
-    stats: CycleStats, paused: Boolean, enabled: Boolean, cards: CycleCardTarget?, toggle: () -> Unit,
+internal fun CyclePreferences(
+    book: CycleBook, stats: CycleStats, state: MyState, enabled: Boolean, reminderChoice: ReminderChoice,
+    cards: CycleCardTarget?, decisions: (@Composable () -> Unit)?, send: (MyIntent) -> Unit,
 ): Unit {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    var details by remember { mutableStateOf(false) }
-    GlassCard("", "cycle.stats") {
-        PreferenceHeader("统计与推算", "cycle.stats.toggle", expanded) { expanded = !expanded }
-        CycleText("平均月经周期  ${stats.averageLength.averageDays()}    平均经期  ${stats.averageDuration.averageDays()}")
-        if (paused) Muted("已暂停推算和提醒")
-        if (cards != null) StatsCardEntry(cards, stats, null)
-        if (!expanded) return@GlassCard
-        if (stats.intervals.isNotEmpty()) {
-            Muted("最近的开始日间隔（天）  ${stats.intervals.joinToString(" · ")}")
-        }
-        if (stats.reason.isNotBlank()) CycleText(stats.reason)
-        stats.fertile?.let { CycleText("预计易孕期  ${it.label()}") }
-        stats.ovulation?.let { CycleText("预计排卵期  ${it.label()}") }
-        CycleText("日期推算不能确认排卵期，也不能用于避孕或诊断。")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Action("怎么算的？", "cycle.rules") { details = true }
-            Action(if (paused) "恢复推算" else "暂停推算", "cycle.pause", enabled, toggle)
-        }
-        CycleText("如果出血或疼痛影响日常生活，建议就医。突然剧痛或大量出血伴头晕、气短时，请立即寻求急诊帮助。")
+    var section by remember { mutableStateOf<CycleManagement?>(null) }
+    val close = { section = null }
+    val member = LocalMember.current
+    val sharing = when {
+        !member.writable -> "仅自己可见 · 配对生效后可共享"
+        state.sharingUnknown || book.sharing != (book.scope != null) -> "共享状态待核实"
+        book.sharing -> "正在与 ${member.partnerName} 共享"
+        else -> "仅自己可见"
     }
+    val days = state.reminderDays
+    val averages = "平均周期 ${stats.averageLength.averageDays()} · 平均经期 ${stats.averageDuration.averageDays()}"
+    GlassCard("更多与管理", "cycle.preferences") {
+        FluentListRow("日历共享", subtitle = sharing, showChevron = true, tag = "cycle.sharing.manage") {
+            section = CycleManagement.Sharing
+        }
+        FluentListRow("本机提醒", subtitle = if (days == 0) "已关闭" else "提前 $days 天",
+            showChevron = true, tag = "cycle.reminder.toggle") { section = CycleManagement.Reminder }
+        FluentListRow("统计与推算", subtitle = averages, showChevron = true, tag = "cycle.stats.toggle") {
+            section = CycleManagement.Stats
+        }
+        decisions?.invoke()
+    }
+    when (section) {
+        CycleManagement.Sharing -> FluentSheet("日历共享", close, Modifier.testTag("cycle.sharing.management")) {
+            CycleSharing(book, state, enabled, send)
+        }
+        CycleManagement.Reminder -> FluentSheet("本机提醒", close, Modifier.testTag("cycle.reminder.sheet")) {
+            Muted("在预计最早开始日前提醒一次。尚无推算、提醒日期已过或暂停推算时不会通知。")
+            ReminderPicker(days, enabled, reminderChoice)
+            val reminder = remember(book, state.today, days) {
+                nextReminder(book.periods, state.today, book.paused, days)
+            }
+            if (reminder != null) Muted("预计提醒日  ${reminder.displayDate()}")
+        }
+        CycleManagement.Stats -> CycleInsights(stats, averages, book.paused, enabled, cards, close) {
+            send(MyIntent.Save(book.copy(paused = !book.paused)))
+        }
+        null -> Unit
+    }
+}
+
+/** 统计详情沿用原有推算限制及发送入口。 */
+@Composable
+private fun CycleInsights(
+    stats: CycleStats, averages: String, paused: Boolean, enabled: Boolean, cards: CycleCardTarget?,
+    close: () -> Unit, toggle: () -> Unit,
+): Unit {
+    var details by remember { mutableStateOf(false) }
     if (details) {
         FluentSheet("如何推算", { details = false }, Modifier.testTag("cycle.rules.sheet")) {
             CycleText("平均月经周期取最近最多 6 个开始日间隔。平均经期取最近最多 6 次已结束的记录，首尾两天都算。")
@@ -74,36 +102,22 @@ internal fun CycleInsights(
             CycleText("漏记、压力和作息变化都会影响结果。推算无法确认排卵期，也不能用于避孕。暂停后仍可继续记录，推算和提醒会暂停。")
             CycleText("怀孕、产后或使用影响排卵的药物时，建议暂停推算。记录数量和波动范围是本应用的保守规则，不是医学诊断标准。")
         }
-    }
-}
-
-/** 仅折叠详情，保留 [title] 和当前状态。通过 [toggle] 切换展开状态。 */
-@Composable
-private fun PreferenceHeader(title: String, tag: String, expanded: Boolean, toggle: () -> Unit): Unit {
-    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-        Heading(title, Modifier.weight(1f))
-        FluentButton(if (expanded) "收起" else "展开", ButtonStyle.Ghost, Modifier.testTag(tag), onClick = toggle)
-    }
-}
-
-/** [book] 提供已保存的范围。共享状态始终可见，本机提醒通过 [reminderChoice] 单独授权。 */
-@Composable
-internal fun CyclePreferences(
-    book: CycleBook, state: MyState, enabled: Boolean, reminderChoice: ReminderChoice, send: (MyIntent) -> Unit,
-): Unit {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    GlassCard("日历共享", "cycle.preferences") {
-        CycleSharing(book, state, enabled, send)
-        val days = state.reminderDays
-        val label = if (days == 0) "已关闭" else "提前 $days 天"
-        PreferenceHeader("本机提醒 · $label", "cycle.reminder.toggle", expanded) { expanded = !expanded }
-        if (!expanded) return@GlassCard
-        Muted("在预计最早开始日前提醒一次。尚无推算、提醒日期已过或暂停推算时不会通知。")
-        ReminderPicker(state.reminderDays, enabled, reminderChoice)
-        val reminder = remember(book, state.today, state.reminderDays) {
-            nextReminder(book.periods, state.today, book.paused, state.reminderDays)
+    } else {
+        FluentSheet("统计与推算", close, Modifier.testTag("cycle.stats")) {
+            CycleText(averages)
+            if (paused) Muted("已暂停推算和提醒")
+            if (stats.intervals.isNotEmpty()) {
+                Muted("最近的开始日间隔（天）  ${stats.intervals.joinToString(" · ")}")
+            }
+            if (stats.reason.isNotBlank()) CycleText(stats.reason)
+            stats.fertile?.let { CycleText("预计易孕期  ${it.label()}") }
+            stats.ovulation?.let { CycleText("预计排卵期  ${it.label()}") }
+            CycleText("日期推算不能确认排卵期，也不能用于避孕或诊断。")
+            FluentListRow("怎么算的？", showChevron = true, tag = "cycle.rules") { details = true }
+            FluentListRow(if (paused) "恢复推算" else "暂停推算", tag = "cycle.pause", enabled = enabled, onClick = toggle)
+            if (cards != null) StatsCardEntry(cards, stats, null)
+            CycleText("如果出血或疼痛影响日常生活，建议就医。突然剧痛或大量出血伴头晕、气短时，请立即寻求急诊帮助。")
         }
-        if (reminder != null) Muted("预计提醒日  ${reminder.displayDate()}")
     }
 }
 
@@ -154,12 +168,19 @@ private fun ReminderPicker(days: Int, enabled: Boolean, choice: ReminderChoice):
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (advance in 0..3) {
             val label = if (advance == 0) "关闭" else "提前 $advance 天"
-            FluentButton(if (advance == days) "✓ $label" else label,
-                if (days == advance) ButtonStyle.Primary else ButtonStyle.Ghost,
-                Modifier.testTag("cycle.reminder.$advance"), enabled = enabled && !choice.pending) {
-                choice.request(advance)
-            }
+            FluentChip(label, selected = days == advance, tag = "cycle.reminder.$advance",
+                enabled = enabled && !choice.pending, onClick = { choice.request(advance) })
         }
     }
     if (choice.denied) Muted("通知未开启，请在系统设置里允许本应用发送通知后重试。")
+}
+
+/** 预览本人日历的管理入口。 */
+@Preview
+@Composable
+private fun CycleManagementPreview(): Unit {
+    FluentGlassTheme {
+        CyclePreferences(CycleBook(), CycleStats(null, null, emptyList(), null, null, null, ""),
+            MyState(), true, ReminderChoice(false, false) {}, null, null) {}
+    }
 }

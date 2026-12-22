@@ -7,18 +7,14 @@ import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import kotlinx.coroutines.launch
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -29,7 +25,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
@@ -165,19 +160,12 @@ fun HomeScreen(
         FluentTopBar("此刻 · 异地空间站", s.partner?.updatedAt?.takeIf { it > 0 }?.let {
             "同步于 " + display(it)
         } ?: "等待对方分享近况") {
-            IconPill(Icons.Rounded.Refresh, "刷新", "home.refresh") { send(Intent.Refresh) }
-        }
-    }, listState = listState, master = {
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Partner(s, write, onOpenChat, send)
-                if (assistant != null) Actions {
-                    FluentButton("生活助手", ButtonStyle.Primary, Modifier.testTag("life.home")) { assistant.open("") }
-                    Action("月报与年报", "life.review") { assistant.open("review") }
-                    Action("计划约会", "life.date") { assistant.open("date") }
-                }
+            if (assistant != null) FluentIconButton(Icons.Rounded.AutoAwesome, "生活助手", "life.home") {
+                assistant.open("")
             }
         }
+    }, listState = listState, refreshing = s.refreshingHome, onRefresh = { send(Intent.Refresh) }, master = {
+        item { Partner(s, write, onOpenChat, send) }
         item(key = "location") {
             LocationCard(s, write, mapInView && !expandedMap && panel == null,
                 onRefresh = { send(Intent.RefreshLocation) }, onExpand = { expandedMap = true },
@@ -224,11 +212,10 @@ fun HomeScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Heading("每日一问", Modifier.weight(1f))
                     if (pendingCount > 0) PillBadge("$pendingCount 条待答", Tone.Warning)
-                    if (write) FluentButton("提问", ButtonStyle.Tonal, Modifier.testTag("daily.open"), Icons.Rounded.Add) {
+                    if (write) FluentIconButton(Icons.Rounded.Add, "提问", "daily.open") {
                         panel = Panel.Ask
                     }
                 }
-                if (assistant != null) Action("生成 30 天话题", "life.daily") { assistant.open("daily") }
                 if (orderedQuestions.isEmpty()) Muted("写下今天想问对方的事，两人回答后解锁。")
                 val palette = LocalFluentPalette.current
                 visibleQuestions.forEach { q ->
@@ -237,36 +224,42 @@ fun HomeScreen(
                         if (q.id == highlightedQuestionId) palette.primary.copy(alpha = .12f) else Color.Transparent,
                         label = "dailyTarget",
                     )
-                    Column(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                            .background(targetHighlight)
-                            .then(if (q.id == highlightedQuestionId) Modifier.bringIntoViewRequester(bringIntoView) else Modifier)
-                            .testTag("daily.question." + q.id).padding(vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PillBadge(if (!locked) "双方已解锁" else if (q.mine) "等待对方" else "待回答",
-                                if (locked) Tone.Warning else Tone.Success, icon = if (locked) Icons.Rounded.Lock else Icons.Rounded.LockOpen)
-                            if (!locked && write) {
-                                IconPill(Icons.AutoMirrored.Rounded.Reply, "引用到聊天", "daily.quote." + q.id) {
-                                    onQuoteToChat(QuotedQuestion(
-                                        id = q.id,
-                                        title = q.title,
-                                        answers = q.answers.map { QuotedAnswer(it.authorId.orEmpty(), it.content.orEmpty()) },
-                                    ))
-                                }
+                    val answerable = write && !q.mine
+                    val answerRow = if (answerable) Modifier.testTag("answer.open." + q.id).clickable(role = Role.Button) {
+                        if (questionId != q.id) send(Intent.Edit(s.draft.copy(answer = "")))
+                        questionId = q.id
+                        panel = Panel.Answer
+                    } else Modifier
+                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .background(targetHighlight)
+                        .then(if (q.id == highlightedQuestionId) Modifier.bringIntoViewRequester(bringIntoView) else Modifier)
+                        .testTag("daily.question." + q.id)) {
+                        Column(Modifier.fillMaxWidth().then(answerRow).padding(vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                PillBadge(if (!locked) "双方已解锁" else if (q.mine) "等待对方" else "待回答",
+                                    if (locked) Tone.Warning else Tone.Success,
+                                    icon = if (locked) Icons.Rounded.Lock else Icons.Rounded.LockOpen)
+                                Spacer(Modifier.weight(1f))
+                                if (!locked && write) FluentMoreMenu(
+                                    tag = "daily.menu." + q.id,
+                                    items = buildList {
+                                        add(FluentMenuItem("引用到聊天", "daily.quote." + q.id, Icons.AutoMirrored.Rounded.Reply) {
+                                            onQuoteToChat(QuotedQuestion(q.id, q.title, q.answers.map {
+                                                QuotedAnswer(it.authorId.orEmpty(), it.content.orEmpty())
+                                            }))
+                                        })
+                                        if (assistant != null) add(FluentMenuItem("一起看答案解读", "life.reflect." + q.id) {
+                                            assistant.open("reflect", ids = listOf(q.id))
+                                        })
+                                    },
+                                )
                             }
-                        }
-                        Text("“${q.title}”")
-                        q.answers.forEach { Muted((if (it.authorId == member.uid) "我：" else "${member.partnerName}：") + it.content.orEmpty()) }
-                        if (!locked && assistant != null) Action("一起看答案解读", "life.reflect." + q.id) {
-                            assistant.open("reflect", ids = listOf(q.id))
-                        }
-                        if (locked && !q.mine) Muted("🔒 你回答后即可查看 ${member.partnerName} 的答案")
-                        if (write && !q.mine) Action("回答", "answer.open." + q.id) {
-                            if (questionId != q.id) send(Intent.Edit(s.draft.copy(answer = "")))
-                            questionId = q.id
-                            panel = Panel.Answer
+                            Text("“${q.title}”")
+                            q.answers.forEach {
+                                Muted((if (it.authorId == member.uid) "我：" else "${member.partnerName}：") + it.content.orEmpty())
+                            }
+                            if (locked && !q.mine) Muted("🔒 你回答后即可查看 ${member.partnerName} 的答案")
                         }
                     }
                 }
@@ -285,7 +278,10 @@ fun HomeScreen(
             GlassCard("", "places") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Heading("共同足迹地图", Modifier.weight(1f))
-                    Action("交互地图", "places.map") { panel = Panel.Map }
+                    if (write) FluentIconButton(Icons.Rounded.Add, "标记足迹", "pin.open") { panel = Panel.Pin }
+                    FluentMoreMenu(tag = "places.menu", items = listOf(
+                        FluentMenuItem("交互地图", "places.map", Icons.Rounded.Map) { panel = Panel.Map },
+                    ))
                 }
                 ArcFootprintPreview(
                     member.partnerName,
@@ -295,16 +291,17 @@ fun HomeScreen(
                 ) { panel = Panel.Map }
                 Muted("已点亮 ${s.places.size} 处足迹")
                 s.places.forEach { place ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Muted(place.title + " · " + display(place.createdAt), Modifier.weight(1f))
-                        if (write) LinkToChat("place", place.id)
-                        if (write) IconPill(Icons.Rounded.DeleteOutline, "删除足迹", "pin.del." + place.id) {
-                            send(Intent.RemovePin(place.id))
-                        }
-                    }
-                }
-                if (write) FluentButton("标记足迹", ButtonStyle.Tonal, Modifier.testTag("pin.open"), Icons.Rounded.AddLocation) {
-                    panel = Panel.Pin
+                    FluentListRow(place.title, subtitle = display(place.createdAt),
+                        tag = "pin.row." + place.id, trailing = if (write) {
+                            {
+                                val quote = rememberChatLinkMenuItem("place", place.id)
+                                FluentMoreMenu(tag = "pin.menu." + place.id, items = listOfNotNull(
+                                    quote,
+                                    FluentMenuItem("删除足迹", "pin.del." + place.id, Icons.Rounded.DeleteOutline,
+                                        destructive = true, showDividerAbove = quote != null) { send(Intent.RemovePin(place.id)) },
+                                ))
+                            }
+                        } else null)
                 }
             }
         }
@@ -333,23 +330,28 @@ fun HomeScreen(
             GlassCard("", "wishes") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Heading("见面愿望清单", Modifier.weight(1f))
-                    if (write) FluentButton("添加", ButtonStyle.Tonal, Modifier.testTag("wish.open"), Icons.Rounded.Add) {
+                    if (write) FluentIconButton(Icons.Rounded.Add, "添加愿望", "wish.open") {
                         panel = Panel.Wish
                     }
                 }
-                if (assistant != null) Action("拆解心愿与储蓄目标", "life.wish") { assistant.open("wish") }
                 if (s.wishes.isEmpty()) Muted("还没有愿望")
                 s.wishes.forEach { wish ->
                     val done = wish.done == 1
-                    Row(Modifier.fillMaxWidth().testTag("done." + wish.id)
-                        .toggleable(done, enabled = write, role = Role.Checkbox) { send(Intent.ToggleWish(wish.id, !done)) }
-                        .padding(vertical = 4.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                        Checkbox(done, null)
-                        Text(wish.title, Modifier.weight(1f), textDecoration = if (done) TextDecoration.LineThrough else null,
-                            color = if (done) LocalFluentPalette.current.textSecondary else LocalFluentPalette.current.textPrimary)
-                        if (write) LinkToChat("wish", wish.id)
-                        if (write) IconPill(Icons.Rounded.Close, "删除愿望", "wish.del." + wish.id) {
-                            send(Intent.RemoveWish(wish.id))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f).heightIn(min = 48.dp).testTag("done." + wish.id)
+                            .toggleable(done, enabled = write, role = Role.Checkbox) { send(Intent.ToggleWish(wish.id, !done)) },
+                            Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                            Checkbox(done, null)
+                            Text(wish.title, Modifier.weight(1f), textDecoration = if (done) TextDecoration.LineThrough else null,
+                                color = if (done) LocalFluentPalette.current.textSecondary else LocalFluentPalette.current.textPrimary)
+                        }
+                        if (write) {
+                            val quote = rememberChatLinkMenuItem("wish", wish.id)
+                            FluentMoreMenu(tag = "wish.menu." + wish.id, items = listOfNotNull(
+                                quote,
+                                FluentMenuItem("删除愿望", "wish.del." + wish.id, Icons.Rounded.DeleteOutline,
+                                    destructive = true, showDividerAbove = quote != null) { send(Intent.RemoveWish(wish.id)) },
+                            ))
                         }
                     }
                 }
@@ -529,68 +531,39 @@ private fun Partner(s: State, write: Boolean, onOpenChat: () -> Unit, send: (Int
     val p = s.partner
     val member = LocalMember.current
     val openSettings = LocalOpenSettings.current
-    val pulse = remember { Animatable(1f) }
-    val scope = rememberCoroutineScope()
     val moment = LocalMoment.current.takeIf { write }
+    val openDesk = LocalOpenDesk.current.takeIf { write }
     HeroGlassCard("partner") {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.size(48.dp).clip(CircleShape).patAvatar(moment, "home.pat")) {
                 if (s.partnerAvatar != null) LoomiImage(s.partnerAvatar, member.partnerName, Modifier.fillMaxSize())
                 else GradientAvatar(member.partnerName, 48.dp)
             }
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f).align(Alignment.CenterVertically)) {
                 Heading("${member.partnerName} · ${cityLabel(p)}")
                 Muted(weatherLabel(p))
-                val openDesk = LocalOpenDesk.current
-                if (write && openDesk != null) {
-                    FluentButton("传情", ButtonStyle.Ghost, Modifier.testTag("home.desk"), onClick = openDesk)
-                }
             }
-            // 以较宽的按钮为准，系统字号变化时两枚胶囊保持对齐。
-            Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (write) {
-                    FluentButton(
-                        "想你", ButtonStyle.Tonal, Modifier.fillMaxWidth().testTag("nudge")
-                            .graphicsLayer { scaleX = pulse.value; scaleY = pulse.value },
-                        icon = Icons.Rounded.Favorite,
-                    ) {
-                        send(Intent.Nudge)
-                        scope.launch {
-                            pulse.snapTo(1.08f)
-                            pulse.animateTo(1f, spring(dampingRatio = .34f))
-                        }
-                    }
-                }
-                Box {
-                    FluentButton(
-                        "聊天", ButtonStyle.Tonal, Modifier.fillMaxWidth().testTag("home.chat"),
-                        icon = Icons.Rounded.ChatBubble, onClick = onOpenChat,
-                    )
-                    val unread = LocalChatUnread.current
-                    if (unread > 0) Badge(Modifier.align(Alignment.TopEnd).offset(5.dp, (-5).dp)
-                        .testTag("home.chat.unread"), containerColor = LocalFluentPalette.current.danger) {
-                        Text(if (unread > 99) "99+" else unread.toString(), maxLines = 1)
-                    }
-                }
-            }
+            if (write) FluentMoreMenu(tag = "home.partner.menu", items = buildList {
+                add(FluentMenuItem("想你", "nudge", Icons.Rounded.Favorite) { send(Intent.Nudge) })
+                add(FluentMenuItem("晚安", "night", Icons.Rounded.Bedtime) { send(Intent.Night) })
+                if (openDesk != null) add(FluentMenuItem("传情", "home.desk", Icons.Rounded.Inbox, onClick = openDesk))
+                if (moment != null) add(FluentMenuItem("编辑心情", "home.moment", Icons.Rounded.Edit, onClick = moment.edit))
+            })
         }
-        if (moment != null) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Muted(moment.summary.ifBlank { "点头像，给对方摸摸头" }, Modifier.weight(1f).testTag("home.moment.summary"))
-                FluentButton("心情", ButtonStyle.Ghost, Modifier.testTag("home.moment"), onClick = moment.edit)
-            }
-        }
+        if (moment != null) FluentListRow(
+            "心情", subtitle = moment.summary.ifBlank { "点头像，给对方摸摸头" },
+            tag = "home.moment.summary", showChevron = true, onClick = moment.edit,
+        )
         val myCity = if (s.locationShared) cityLabel(s.myPresence) else "未共享"
         val myWeather = if (s.weatherShared) weatherLabel(s.myPresence) else "天气未共享"
         Muted("我 · $myCity · $myWeather", Modifier.testTag("home.me"))
-        if (write && !s.locationShared) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Muted("可仅共享城市，双方共享精确位置后显示距离", Modifier.weight(1f))
-                Action("去设置", "home.location.settings") { openSettings() }
-            }
-        }
+        if (write && !s.locationShared) FluentListRow(
+            "位置未共享", subtitle = "可仅共享城市，双方共享精确位置后显示距离",
+            tag = "home.location.settings", showChevron = true, onClick = openSettings,
+        )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 PillBadge(s.distance.ifBlank { "距离未共享" },
                     if (s.myStale || s.partnerStale) Tone.Warning else Tone.Primary, icon = Icons.Rounded.Place)
                 if (p != null) {
@@ -602,8 +575,14 @@ private fun Partner(s: State, write: Boolean, onOpenChat: () -> Unit, send: (Int
                     if (p.goodnightAt > 0) PillBadge(display(p.goodnightAt) + " 晚安", Tone.Love, icon = Icons.Rounded.Bedtime)
                 }
             }
-            if (write) FluentButton("晚安", ButtonStyle.Love, Modifier.testTag("night"), Icons.Rounded.Bedtime) {
-                send(Intent.Night)
+            Box {
+                FluentButton("聊天", ButtonStyle.Primary, Modifier.testTag("home.chat"),
+                    icon = Icons.Rounded.ChatBubble, onClick = onOpenChat)
+                val unread = LocalChatUnread.current
+                if (unread > 0) Badge(Modifier.align(Alignment.TopEnd).offset(5.dp, (-5).dp)
+                    .testTag("home.chat.unread"), containerColor = LocalFluentPalette.current.danger) {
+                    Text(if (unread > 99) "99+" else unread.toString(), maxLines = 1)
+                }
             }
         }
     }

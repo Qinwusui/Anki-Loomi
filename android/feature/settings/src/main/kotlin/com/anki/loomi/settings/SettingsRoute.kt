@@ -50,8 +50,16 @@ fun SettingsRoute(back: () -> Unit): Unit {
     SettingsScreen(state, back, vm::accept)
 }
 
+/** 用只读设置快照渲染页面，交互通过 [send] 派发。 */
 @Composable
 fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
+    val member = LocalMember.current
+    key(member.key, member.writable) { SettingsContent(s, back, send) }
+}
+
+/** 配对范围切换时关闭弹层并重置尚未提交的操作。 */
+@Composable
+private fun SettingsContent(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
     val p = s.privacy
     val member = LocalMember.current
     var requested by rememberSaveable(member.key) { mutableStateOf(SharingMode.Off) }
@@ -81,8 +89,11 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
             val label = if (mode == SharingMode.Off) "关闭位置共享" else "改为仅城市"
             Muted("$label 将停止记录距离趋势，并清除双方全部历史距离。再次开启需要双方重新同意。")
             Actions {
-                Action("保留现状", "location.keep") { pending = null }
-                Action("确认更改并清除", "location.erase") { pending = null; choose(mode) }
+                FluentButton("保留现状", ButtonStyle.Ghost, Modifier.testTag("location.keep")) { pending = null }
+                FluentButton("确认更改并清除", ButtonStyle.Danger, Modifier.testTag("location.erase")) {
+                    pending = null
+                    choose(mode)
+                }
             }
         }
     }
@@ -96,17 +107,14 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
     var nickEdit by remember(s.nickname) { mutableStateOf(s.nickname) }
     var lockSettings by remember(member.key) { mutableStateOf(false) }
     var cacheOpen by remember(member.key, s.sid) { mutableStateOf(false) }
-    if (cacheOpen && member.writable) CacheSheet(member, s.sid) { cacheOpen = false }
+    if (cacheOpen && member.writable && s.sid.isNotBlank()) CacheSheet(member, s.sid) { cacheOpen = false }
     var backup by remember(member.key, member.writable) { mutableStateOf(false) }
     if (backup && member.writable) LocalBackupSheet.current.invoke { backup = false }
     if (lockSettings) FluentSheet("应用锁与通知预览", { lockSettings = false }) { DevicePrivacy() }
-    FluentPage("settings", top = {
+    FluentPage("settings", refreshing = s.refreshing, onRefresh = { send(Intent.Reload) }, top = {
         FluentTopBar("设置", "账号、配对与安全", leading = {
-            IconPill(Icons.AutoMirrored.Rounded.ArrowBack, "返回", "settings.back", onClick = back)
-        }, showAvatar = false) {
-            Action("加密备份", "settings.backup", enabled = member.writable) { backup = true }
-            Action("应用锁", "settings.lock") { lockSettings = true }
-        }
+            FluentIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", "settings.back", onClick = back)
+        }, showAvatar = false)
     }, master = {
         item {
             GlassCard("个人资料", "profile") {
@@ -120,13 +128,23 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
                         FluentInput("昵称", nickEdit, Modifier.testTag("profile.nick")) { nickEdit = it }
                         if (s.email.isNotBlank()) Muted(s.email)
                     }
-                    FluentButton("保存", ButtonStyle.Primary, Modifier.testTag("profile.save"),
-                        enabled = nickEdit.isNotBlank() && nickEdit != s.nickname) {
-                        send(Intent.Profile(nickEdit))
+                    if (nickEdit.isNotBlank() && nickEdit.trim() != s.nickname) {
+                        FluentButton("保存", ButtonStyle.Ghost, Modifier.testTag("profile.save")) {
+                            send(Intent.Profile(nickEdit))
+                        }
                     }
                 }
                 Muted("点击左侧头像可从相册更换头像")
-                if (member.writable) Action("缓存管理", "settings.cache", s.sid.isNotBlank()) { cacheOpen = true }
+            }
+        }
+        item {
+            GlassCard("安全与数据", "settings.security") {
+                FluentListRow("应用锁与通知预览", showChevron = true, tag = "settings.lock") { lockSettings = true }
+                FluentListRow("加密备份", showChevron = true, tag = "settings.backup", enabled = member.writable) {
+                    backup = true
+                }
+                FluentListRow("缓存管理", showChevron = true, tag = "settings.cache",
+                    enabled = member.writable && s.sid.isNotBlank()) { cacheOpen = true }
             }
         }
         item {
@@ -156,7 +174,7 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
                 if (denied) Muted("未获相应权限，请在系统设置中授权或选择仅城市。")
                 if (p.pendingRevoke) {
                     Muted("本机已停止，全部设备撤回待同步")
-                    Action("重试撤回", "location.retry", member.writable) { pending = SharingMode.Off }
+                    FluentListRow("重试撤回", tag = "location.retry", enabled = member.writable) { pending = SharingMode.Off }
                 } else if (s.locationNotice.isNotBlank()) {
                     Muted(s.locationNotice, Modifier.testTag("location.notice"))
                 }
@@ -170,7 +188,7 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
                     }
                     if (p.sharing == SharingMode.Precise) {
                         Muted("仅在前台获取新位置时判断安全区，定位误差过大时不会提醒到达。")
-                        Action("以当前位置设为安全区", "fence.set") { send(Intent.Fence) }
+                        FluentListRow("以当前位置设为安全区", tag = "fence.set") { send(Intent.Fence) }
                     }
                     if (p.sharing == SharingMode.Precise && p.latitude != null) {
                         Toggle("安全区状态", "fence", p.fence) { share(p.copy(fence = it)) }
@@ -190,16 +208,17 @@ fun SettingsScreen(s: State, back: () -> Unit, send: (Intent) -> Unit): Unit {
         item {
             GlassCard("多设备管理", "devices") {
                 s.devices.forEach { device ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(device.deviceName + " · " + device.deviceOs, Modifier.weight(1f))
-                        if (device.id == s.sid) PillBadge("本机", Tone.Success)
-                        else FluentButton("下线", ButtonStyle.Danger, Modifier.testTag("kick." + device.id)) { send(Intent.Kick(device.id)) }
-                    }
+                    FluentListRow(device.deviceName, subtitle = device.deviceOs,
+                        badgeText = if (device.id == s.sid) "本机" else null, badgeTone = Tone.Success,
+                        tag = "device.${device.id}", trailing = {
+                            if (device.id != s.sid) {
+                                FluentButton("下线", ButtonStyle.Danger, Modifier.testTag("kick.${device.id}")) {
+                                    send(Intent.Kick(device.id))
+                                }
+                            }
+                        })
                 }
-                Actions {
-                    Action("刷新设备", "devices.reload") { send(Intent.Reload) }
-                    Action("退出登录", "logout") { send(Intent.Logout) }
-                }
+                FluentListRow("退出登录", destructive = true, tag = "logout") { send(Intent.Logout) }
             }
         }
         item {
@@ -310,15 +329,16 @@ private fun ThemeCustomizerCard(theme: ThemeConfig, onChange: (ThemeConfig) -> U
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FluentInput("#RRGGBB", hexInput, Modifier.weight(1f).testTag("theme.hex")) { hexInput = it }
             val parsed = remember(hexInput) {
-                runCatching {
-                    val clean = hexInput.trim().removePrefix("#")
-                    if (clean.length == 6) (0xFF000000L or clean.toLong(16)) else null
-                }.getOrNull()
+                val clean = hexInput.trim().removePrefix("#")
+                clean.toLongOrNull(16)?.takeIf { clean.length == 6 && clean.first().isLetterOrDigit() }
+                    ?.let { 0xFF000000L or it }
             }
-            FluentButton("应用", ButtonStyle.Tonal, enabled = parsed != null) {
+            val changed = parsed != null && !hexInput.trim().removePrefix("#").equals(currentHex.drop(1), ignoreCase = true)
+            FluentButton("应用", if (changed) ButtonStyle.Tonal else ButtonStyle.Ghost,
+                Modifier.testTag("theme.apply"), enabled = changed) {
                 parsed?.let { onChange(theme.copy(primary = it)) }
             }
-            Action("恢复默认", "theme.reset") {
+            FluentButton("恢复默认", ButtonStyle.Ghost, Modifier.testTag("theme.reset")) {
                 onChange(ThemeConfig(preset = Preset.Sakura, mode = theme.mode, primary = null))
             }
         }
@@ -326,7 +346,7 @@ private fun ThemeCustomizerCard(theme: ThemeConfig, onChange: (ThemeConfig) -> U
 }
 
 @Preview @Composable
-private fun SettingsPreview() {
+private fun SettingsPreview(): Unit {
     FluentGlassTheme { SettingsScreen(State(), {}) {} }
 }
 

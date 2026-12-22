@@ -21,8 +21,7 @@ private fun GoogleAttribution(): Unit {
 @Composable
 internal fun TranslateButton(direction: TranslateDirection, tag: String, onClick: () -> Unit): Unit {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        FluentButton("用 Google 译成${direction.destination}", ButtonStyle.Tonal,
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(tag), onClick = onClick)
+        FluentListRow("用 Google 译成${direction.destination}", tag = tag, showChevron = true, onClick = onClick)
         GoogleAttribution()
     }
 }
@@ -37,7 +36,16 @@ internal fun TranslationSheet(view: TranslationView, send: (Intent) -> Unit): Un
     val result = view.result
     val busy = result == TranslationResult.Checking || result == TranslationResult.Downloading ||
         result == TranslationResult.Translating
-    FluentSheet("中英互译 · 仅本机", ::close, Modifier.testTag("translation.sheet")) {
+    FluentSheet("中英互译 · 仅本机", ::close, Modifier.testTag("translation.sheet"),
+        onBack = if (target.voiceId != null && !busy) ::close else null,
+        headerActions = {
+            if (!busy) FluentMoreMenu(tag = "translation.menu", items = listOf(
+                FluentMenuItem("换方向 · 用 Google 译成${direction.source}", "translation.reverse") {
+                    dispatch(TranslationAction.Reverse(target))
+                },
+            ))
+        },
+    ) {
         Muted("${direction.source} → ${direction.destination} · 仅本人可见，机器翻译仅供参考。")
         GoogleAttribution()
         when (result) {
@@ -54,11 +62,11 @@ internal fun TranslationSheet(view: TranslationView, send: (Intent) -> Unit): Un
             TranslationResult.Translating -> Muted("正在本机翻译…")
             TranslationResult.Failed -> {
                 Text("本机翻译暂不可用。")
-                Action("重试翻译", "translation.retry") { dispatch(TranslationAction.Retry(target)) }
+                FluentListRow("重试翻译", tag = "translation.retry") { dispatch(TranslationAction.Retry(target)) }
             }
             is TranslationResult.Found -> {
                 if (!view.showOriginal) Text(result.text, Modifier.testTag("translation.result"))
-                Action(if (view.showOriginal) "查看译文" else "切回原文", "translation.toggle") {
+                FluentListRow(if (view.showOriginal) "查看译文" else "切回原文", tag = "translation.toggle") {
                     dispatch(TranslationAction.Toggle(target))
                 }
             }
@@ -67,12 +75,7 @@ internal fun TranslationSheet(view: TranslationView, send: (Intent) -> Unit): Un
             Muted(if (target.voiceId == null) "原文" else "转写原文")
             Text(view.original, Modifier.testTag("translation.original"))
         }
-        if (!busy) {
-            Action("换方向 · 用 Google 译成${direction.source}", "translation.reverse") {
-                dispatch(TranslationAction.Reverse(target))
-            }
-        }
-        Action(if (busy) "取消翻译" else "关闭翻译", "translation.close", onClick = ::close)
+
     }
 }
 

@@ -1,13 +1,10 @@
 package com.anki.loomi
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
@@ -17,11 +14,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -85,21 +80,50 @@ internal fun LifeSheet(s: LifePanel, send: (LifeIntent) -> Unit, close: () -> Un
         preview -> "确认发送给 AI 的内容"
         else -> tool?.label ?: "AI 生活助手"
     }
-    FluentSheet(title, close, Modifier.testTag("life.sheet"), sheetGesturesEnabled = false) {
-        // 菜单选择、直接打开和历史草稿共用一道验证，覆盖原图、预览和两种导出。
-        val source = draft?.feature ?: tool?.key ?: s.form.feature
-        val area = protectedSource(source) ?: LockArea.Album.takeIf { draft?.photos?.isNotEmpty() == true }
-        if (needsUnlock(area)) {
-            Action("返回", "life.unlock.close", onClick = close)
-            return@FluentSheet
-        }
+    // 选择工具、打开草稿和标题栏操作使用同一道验证。
+    val source = draft?.feature ?: tool?.key ?: s.form.feature
+    val area = protectedSource(source) ?: LockArea.Album.takeIf { draft?.photos?.isNotEmpty() == true }
+    val unlocked = area == null || LocalLock.current.allowed(area)
+    var writing by remember(draft?.id, unlocked) { mutableStateOf(false) }
+    var pending by remember(draft?.id, unlocked) { mutableStateOf<LifeIntent?>(null) }
+    val available = !s.busy && !writing
+    val backTag = when {
+        !unlocked -> "life.unlock.close"
+        pending != null -> "life.cancel"
+        draft != null -> "life.result.back"
+        preview -> "life.edit"
+        else -> "life.menu"
+    }
+    val back: (() -> Unit)? = when {
+        !unlocked -> close
+        pending != null -> ({ pending = null })
+        draft != null -> ({ send(LifeIntent.View("")) })
+        preview -> ({ send(LifeIntent.Edit) })
+        tool != null -> ({ send(LifeIntent.Select("")) })
+        else -> null
+    }
+    FluentSheet(title, close, Modifier.testTag("life.sheet"), sheetGesturesEnabled = false,
+        onBack = back, backTag = backTag, backEnabled = !unlocked || pending != null || available,
+        headerActions = {
+            if (unlocked && draft != null && pending == null) FluentMoreMenu(tag = "life.result.menu", items = buildList {
+                if (draft.owner) {
+                    add(FluentMenuItem(if (draft.favorite) "取消收藏" else "收藏", "life.favorite", enabled = available) {
+                        send(LifeIntent.Favorite)
+                    })
+                    if (s.canShare) add(FluentMenuItem("共享历史草稿", "life.share", enabled = available) { pending = LifeIntent.Share })
+                    add(FluentMenuItem("删除草稿", "life.delete", destructive = true, enabled = available) { pending = LifeIntent.Delete })
+                }
+                add(FluentMenuItem("刷新", "life.result.refresh", enabled = available) { send(LifeIntent.Refresh) })
+            })
+        }) {
+        if (needsUnlock(area)) return@FluentSheet
         PickerScope(area)
         key(tool, draft?.id, preview) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
                 // Local memory management also works without a configured AI service.
                 val launcher = LocalLifeAI.current
                 if (tool == null && !preview && draft == null && launcher != null) {
-                    Action("助手记忆", "life.memories") { launcher.open("memories") }
+                    FluentListRow("助手记忆", showChevron = true, tag = "life.memories") { launcher.open("memories") }
                 }
                 if (s.busy) PillBadge("正在处理，请稍候…", Tone.Primary, Modifier.testTag("life.busy"))
                 s.remote.tasks.forEach { task ->
@@ -107,31 +131,43 @@ internal fun LifeSheet(s: LifePanel, send: (LifeIntent) -> Unit, close: () -> Un
                     val target = task.parts.firstOrNull { part -> s.remote.drafts.any { it.id == part.resultId } }?.resultId
                     if (task.succeeded && target != null) {
                         if (!preview && s.selected != target) {
-                            Action("$label · 查看结果", "life.result.${task.requestId}", !s.busy) {
+                            FluentListRow(label, subtitle = "查看结果", showChevron = true, tag = "life.result.${task.requestId}", enabled = !s.busy) {
                                 send(LifeIntent.View(target))
                             }
                         }
                     } else {
-                        Muted("$label · ${task.summary}", Modifier.testTag("life.task.${task.requestId}"))
-                        if (task.pending) {
-                            Action("取消处理", "life.stop.${task.requestId}", !s.busy || s.confirming == task.requestId) {
-                                send(LifeIntent.CancelTask(task.requestId))
-                            }
-                        } else if (!preview) {
-                            Action("知道了", "life.ack.${task.requestId}", !s.busy) {
-                                send(LifeIntent.Acknowledge(task.requestId))
-                            }
-                        }
+                        FluentListRow(label, subtitle = task.summary, tag = "life.task.${task.requestId}", trailing = {
+                            if (task.pending || !preview) FluentMoreMenu(tag = "life.task.${task.requestId}.menu", items = listOf(
+                                if (task.pending) FluentMenuItem("取消处理", "life.stop.${task.requestId}",
+                                    enabled = !s.busy || s.confirming == task.requestId) { send(LifeIntent.CancelTask(task.requestId)) }
+                                else FluentMenuItem("知道了", "life.ack.${task.requestId}", enabled = !s.busy) {
+                                    send(LifeIntent.Acknowledge(task.requestId))
+                                },
+                            ))
+                        })
                     }
                 }
                 if (s.error.isNotEmpty() || s.remote.message.isNotEmpty()) {
                     Muted(s.error.ifEmpty { s.remote.message })
-                    Action("刷新", "life.refresh", !s.busy) { send(LifeIntent.Refresh) }
+                    FluentListRow("刷新", tag = "life.refresh", enabled = !s.busy) { send(LifeIntent.Refresh) }
                 }
                 if (!s.busy && s.remote.features.isEmpty() && s.error.isEmpty()) Muted("生活助手暂未开放")
                 when {
                     s.unsupported -> Unit
-                    draft != null -> LifeResult(draft, s, send, close)
+                    draft != null -> {
+                        LifeResult(draft, s, send, close) { writing = it }
+                        pending?.let { command ->
+                            val delete = command == LifeIntent.Delete
+                            Muted(if (delete) "删除后无法恢复，已发到聊天的结果仍会保留。"
+                                else "分享后，伴侣也能在历史草稿中查看这份内容。")
+                            FluentButton(if (delete) "确认删除" else "确认分享",
+                                if (delete) ButtonStyle.Danger else ButtonStyle.Primary,
+                                Modifier.testTag("life.action.confirm"), enabled = available) {
+                                pending = null
+                                send(command)
+                            }
+                        }
+                    }
                     preview -> LifePreview(s, send)
                     tool != null -> LifeInput(tool, s, send)
                     else -> LifeMenu(s, send)
@@ -151,28 +187,11 @@ private fun LifeMenu(s: LifePanel, send: (LifeIntent) -> Unit): Unit {
     }
     if (s.remote.enabled && !s.remote.autoChat) Muted("服务端升级后可生成并自动发送到聊天。")
     if (!s.remote.enabled && !s.busy) Muted("服务暂未开放，仍可查看已有草稿。")
-    val palette = LocalFluentPalette.current
-    val rows = remember { LifeTool.entries.chunked(2) }
-    rows.forEach { tools ->
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
-            tools.forEach { tool ->
-                val rule = s.remote.features.find { it.feature == tool.key }
-                val shade = if (tool.ordinal % 3 == 0) palette.loveAccent else palette.primary
-                GlassSurface(Modifier.weight(1f).testTag("life.tool.${tool.key}")
-                    .clip(RoundedCornerShape(16.dp)).clickable(enabled = !s.busy, role = Role.Button) {
-                        send(LifeIntent.Select(tool.key))
-                    }) {
-                    Row(Modifier.fillMaxWidth().padding(10.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                        Icon(tool.icon, null, Modifier.background(shade.copy(.13f), CircleShape).padding(7.dp)
-                            .size(19.dp), tint = shade)
-                        Column {
-                            Heading(tool.label)
-                            if (!s.remote.enabled || rule?.enabled != true) Muted("暂未开放")
-                        }
-                    }
-                }
-            }
-            if (tools.size == 1) Spacer(Modifier.weight(1f))
+    for (tool in LifeTool.entries) {
+        val rule = s.remote.features.find { it.feature == tool.key }
+        FluentListRow(tool.label, subtitle = "暂未开放".takeIf { !s.remote.enabled || rule?.enabled != true },
+            leadingIcon = tool.icon, showChevron = true, tag = "life.tool.${tool.key}", enabled = !s.busy) {
+            send(LifeIntent.Select(tool.key))
         }
     }
     LifeHistory(s.remote.drafts, send)
@@ -196,7 +215,6 @@ private val LifeTool.icon: ImageVector get() = when (this) {
 private fun LifeInput(tool: LifeTool, s: LifePanel, send: (LifeIntent) -> Unit): Unit {
     val input = s.form
     Actions {
-        Action("全部工具", "life.menu", !s.busy) { send(LifeIntent.Select("")) }
         if (!s.remote.enabled || s.option?.enabled != true) PillBadge("暂未开放", Tone.Warning)
         else if (s.remote.testing) PillBadge("隔离测试", Tone.Warning)
         else if (!s.remote.autoChat) Muted("当前服务端版本较低，升级后可生成。")
@@ -205,9 +223,11 @@ private fun LifeInput(tool: LifeTool, s: LifePanel, send: (LifeIntent) -> Unit):
     HeroGlassCard("life.editor") {
         when (tool) {
             LifeTool.Review -> {
-                val periods = remember { listOf("month", "year") }
-                FluentSegmentedControl(listOf("上月", "去年"), periods.indexOf(input.period).coerceAtLeast(0),
-                    tags = periods.map { "life.period.$it" }) { send(LifeIntent.Period(periods[it])) }
+                val periods = remember { listOf("month" to "上月", "year" to "去年") }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for ((period, label) in periods) FluentChip(label, period == input.period,
+                        { send(LifeIntent.Period(period)) }, tag = "life.period.$period")
+                }
                 Muted("小记会在每周日早上 10 点自动发送周报。这里可以回顾上月或去年。")
             }
             LifeTool.Date -> Muted("生成三套方案，将参考已共享的天气和见面日。")
@@ -219,16 +239,12 @@ private fun LifeInput(tool: LifeTool, s: LifePanel, send: (LifeIntent) -> Unit):
             LifeTool.Memoir -> Muted("选取照片或文字，整理成分章节的回忆录。")
             LifeTool.Wish -> Muted("把共同心愿拆成储蓄目标和行动清单。")
         }
-        if (tool == LifeTool.Chat) {
-            Actions {
+        if (tool.styles.isNotEmpty()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 tool.styles.forEachIndexed { index, style ->
-                    FluentButton(style, if (style == input.style) ButtonStyle.Primary else ButtonStyle.Tonal,
-                        Modifier.testTag("life.style.$index")) { send(LifeIntent.Style(style)) }
+                    FluentChip(style, style == input.style, { send(LifeIntent.Style(style)) }, tag = "life.style.$index")
                 }
             }
-        } else if (tool.styles.isNotEmpty()) {
-            FluentSegmentedControl(tool.styles, tool.styles.indexOf(input.style).coerceAtLeast(0),
-                tags = tool.styles.indices.map { "life.style.$it" }) { send(LifeIntent.Style(tool.styles[it])) }
         }
         FluentInput(tool.hint, input.text, Modifier.testTag("life.text"), lines = 5) { send(LifeIntent.Text(it)) }
         if (input.text.length > 1800) Muted("${input.text.codePointCount(0, input.text.length)} / 2000 字")
@@ -254,7 +270,7 @@ private fun LifeSources(tool: LifeTool, s: LifePanel, send: (LifeIntent) -> Unit
     }
     s.form.ids.filterNot(s::allowed).forEach { id ->
         Muted("素材已不可用。聊天选择器展示最近 100 条有效文字消息，请刷新或移除此项。")
-        Action("移除不可用项", "life.invalid.$id") { send(LifeIntent.Source(id)) }
+        FluentListRow("移除不可用项", tag = "life.invalid.$id") { send(LifeIntent.Source(id)) }
     }
     if (tool == LifeTool.Reflect && groups.isEmpty()) Muted("还没有双方都已回答的问题")
     if (groups.isEmpty()) return
@@ -264,8 +280,7 @@ private fun LifeSources(tool: LifeTool, s: LifePanel, send: (LifeIntent) -> Unit
     GlassCard("选择素材 · 已选 ${s.form.ids.size}", "life.sources") {
         Actions {
             groups.keys.forEach { key ->
-                FluentButton(names[key].orEmpty(), if (kind == key) ButtonStyle.Primary else ButtonStyle.Tonal,
-                    Modifier.testTag("life.kind.$key")) { kind = key }
+                FluentChip(names[key].orEmpty(), kind == key, { kind = key }, tag = "life.kind.$key")
             }
         }
         key(kind) {
@@ -306,7 +321,6 @@ private fun LifePreview(s: LifePanel, send: (LifeIntent) -> Unit): Unit {
     })
     FluentButton("确认并生成", ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("life.confirm"),
         enabled = s.canConfirm) { send(LifeIntent.Confirm) }
-    Action("返回修改", "life.edit", !s.busy) { send(LifeIntent.Edit) }
 }
 
 /** 个人和伴侣已分享的记录在同一时间线上区分归属。 */
@@ -324,18 +338,12 @@ private fun LifeHistory(drafts: List<LifeDraft>, send: (LifeIntent) -> Unit): Un
             val date = remember(draft.createdAt) {
                 Instant.ofEpochSecond(draft.createdAt).atZone(ZoneId.systemDefault()).toLocalDate().toString()
             }
-            Row(Modifier.fillMaxWidth().testTag("life.history.${draft.id}")
-                .clickable(role = Role.Button) { send(LifeIntent.View(draft.id)) }.padding(vertical = 6.dp),
-                Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(draft.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Muted("${LifeTool.entries.find { it.key == draft.feature }?.label.orEmpty()} · $date")
-                }
-                if (draft.owner && draft.favorite) Icon(Icons.Rounded.Star, "已收藏", Modifier.size(18.dp),
-                    tint = LocalFluentPalette.current.warning)
-                PillBadge(draft.visibility(), if (draft.shared) Tone.Love else Tone.Primary)
-            }
+            FluentListRow(draft.title, subtitle = "${LifeTool.entries.find { it.key == draft.feature }?.label.orEmpty()} · $date",
+                badgeText = draft.visibility(), badgeTone = if (draft.shared) Tone.Love else Tone.Primary,
+                showChevron = true, tag = "life.history.${draft.id}", trailing = {
+                    if (draft.owner && draft.favorite) Icon(Icons.Rounded.Star, "已收藏", Modifier.size(18.dp),
+                        tint = LocalFluentPalette.current.warning)
+                }) { send(LifeIntent.View(draft.id)) }
         }
     }
 }
@@ -349,17 +357,10 @@ private fun LifeDraft.visibility(): String = when {
 
 /** 分享和删除需要逐次确认，功能专属的后续动作仍按原有业务授权处理。 */
 @Composable
-private fun LifeResult(draft: LifeDraft, s: LifePanel, send: (LifeIntent) -> Unit, close: () -> Unit): Unit {
-    var writing by remember(draft.id) { mutableStateOf(false) }
-    val available = !s.busy && !writing
-    Actions {
-        Action("返回", "life.result.back", available) { send(LifeIntent.View("")) }
-        PillBadge(draft.visibility(), Tone.Primary)
-        if (draft.owner) Action(if (draft.favorite) "取消收藏" else "收藏", "life.favorite", available) {
-            send(LifeIntent.Favorite)
-        }
-        Action("刷新", "life.result.refresh", available) { send(LifeIntent.Refresh) }
-    }
+private fun LifeResult(draft: LifeDraft, s: LifePanel, send: (LifeIntent) -> Unit, close: () -> Unit,
+    writing: (Boolean) -> Unit,
+): Unit {
+    PillBadge(draft.visibility(), Tone.Primary)
     HeroGlassCard("life.result") {
         Heading(draft.title)
         if (draft.body.isNotBlank()) Text(draft.body, fontSize = 14.sp, lineHeight = 23.sp)
@@ -369,31 +370,9 @@ private fun LifeResult(draft: LifeDraft, s: LifePanel, send: (LifeIntent) -> Uni
         GlassCard(item.title, "life.chapter.$index") { Text(item.body, fontSize = 14.sp, lineHeight = 23.sp) }
     }
     if (s.remote.testing) Muted("隔离测试中，确认入账、发布等操作仍会生效。")
-    LifeDraftActions(draft, s.session, close, s.busy, { writing = it }, s.reviewScans[draft.id].orEmpty()) { send(LifeIntent.Refresh) }
+    LifeDraftActions(draft, s.session, close, s.busy, writing, s.reviewScans[draft.id].orEmpty()) { send(LifeIntent.Refresh) }
     if (draft.feature == "review" || draft.feature == "memoir") LifeExports(draft)
-    if (!draft.owner) return
-    var pending by remember(draft.id) { mutableStateOf<LifeIntent?>(null) }
-    val command = pending
-    if (command == null) {
-        Actions {
-            if (s.canShare) Action("共享历史草稿", "life.share", available) { pending = LifeIntent.Share }
-            FluentButton("删除草稿", ButtonStyle.Danger, Modifier.testTag("life.delete"), enabled = available) {
-                pending = LifeIntent.Delete
-            }
-        }
-    } else {
-        val delete = command == LifeIntent.Delete
-        Muted(if (delete) "删除后无法恢复，已发到聊天的结果仍会保留。"
-            else "分享后，伴侣也能在历史草稿中查看这份内容。")
-        Actions {
-            Action("取消", "life.cancel") { pending = null }
-            FluentButton(if (delete) "确认删除" else "确认分享", if (delete) ButtonStyle.Danger else ButtonStyle.Primary,
-                Modifier.testTag("life.action.confirm"), enabled = available) {
-                pending = null
-                send(command)
-            }
-        }
-    }
+
 }
 
 /** 无网络预览覆盖整个工具目录。 */

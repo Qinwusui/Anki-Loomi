@@ -46,6 +46,7 @@ class CycleCardUiTest {
         val state = MyState(book = CycleBook(days = listOf(day)), loading = false, today = today, cardOnline = true)
         val actions = mutableListOf<MyIntent>()
         page { MyScreen(owner, state, {}, null) { actions.add(it) } }
+        node("cycle.today.menu").performClick()
         node("cycle.card.today").assertIsDisplayed().performClick()
         node("cycle.card.field.note").assertDoesNotExist()
         ui.onNodeWithText(day.note).assertDoesNotExist()
@@ -65,10 +66,12 @@ class CycleCardUiTest {
             MyScreen(owner, MyState(book = CycleBook(days = listOf(day)), loading = false,
                 today = today, cardOnline = online), {}, null) { fail("No send") }
         }
+        node("cycle.today.menu").performClick()
         node("cycle.card.today").performClick()
         node("cycle.card.field.pain").assertExists()
         ui.runOnIdle { online = false }
         node("cycle.card.sheet").assertDoesNotExist()
+        node("cycle.today.menu").performClick()
         node("cycle.card.today").assertIsNotEnabled()
         node("cycle.log.today").assertIsEnabled()
     }
@@ -96,7 +99,8 @@ class CycleCardUiTest {
             MyScreen(owner.copy(gender = "male"), MyState(partner = partner, loading = false, today = today, cardOnline = true),
                 {}, null) { fail("No action expected") }
         }
-        node("cycle.card.partner.day").performScrollTo().performClick()
+        node("cycle.partner.day.menu").performScrollTo().performClick()
+        node("cycle.card.partner.day").performClick()
         node("cycle.card.field.pain").assertExists()
         node("cycle.card.field.note").assertDoesNotExist()
         node("cycle.card.field.average_cycle").assertDoesNotExist()
@@ -113,8 +117,10 @@ class CycleCardUiTest {
                     loading = false, today = today, cardOnline = true), {}, null) { fail("No action expected") }
             }
         }
+        node("cycle.today.menu").performClick()
         node("cycle.card.today").assertIsNotEnabled()
         ui.runOnIdle { paired = false }
+        node("cycle.today.menu").performClick()
         node("cycle.card.today").assertDoesNotExist()
     }
 

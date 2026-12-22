@@ -9,8 +9,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anki.loomi.designsystem.FluentGlassTheme
+import com.anki.loomi.designsystem.FluentMoreMenu
 import com.anki.loomi.designsystem.Heading
 import com.anki.loomi.designsystem.LocalFluentPalette
 import com.anki.loomi.designsystem.Muted
@@ -53,8 +56,9 @@ internal fun PartnerCalendar(
             CycleText("推算不能确认排卵，也不能用于避孕。")
             if (target != null) StatsCardEntry(target, ranges, view)
         }
-        CycleCalendar(book, ranges, today, selected, true, { selected = it }, view, target) {
+        CycleCalendar(book, ranges, today, selected, true, { selected = it }, view, target) { card ->
             if (day != null) SharedDay(day, fields)
+            if (card != null) FluentMoreMenu(listOf(card), tag = "cycle.partner.day.menu")
         }
     }
 }
@@ -83,4 +87,14 @@ private fun SharedDay(day: CycleDay, fields: List<CycleField>) {
             }
         }
     }
+}
+
+/** 使用虚构授权预览伴侣日历的只读状态。 */
+@Preview(widthDp = 360)
+@Composable
+private fun PartnerCalendarPreview(): Unit {
+    val today = LocalDate.of(2026, 5, 10)
+    val view = PartnerCycle(authorized = true, fields = listOf(CycleField.Period),
+        periods = listOf(CyclePeriod("2026-05-08")))
+    FluentGlassTheme { CycleGlossary { PartnerCalendar(view, today, preview = true) } }
 }

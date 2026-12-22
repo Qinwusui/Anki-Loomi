@@ -9,6 +9,9 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.NavigateBefore
+import androidx.compose.material.icons.automirrored.rounded.NavigateNext
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,7 +33,8 @@ private data class Editor(val row: PersonalPlan?, val anchor: LocalDate?, val da
 /** 月视图显示点选日，周与列表按时间顺序列出所选范围内的安排。 */
 @Composable
 internal fun CalendarPanel(s: CalendarState, today: LocalDate, exchange: () -> Unit,
-    initialId: String? = null, send: (CalendarIntent) -> Unit): Unit {
+    close: () -> Unit, initialId: String? = null, send: (CalendarIntent) -> Unit): Unit {
+    val tag = if (initialId == null) "life.calendar" else "life.link"
     val member = LocalMember.current
     val date = s.selected ?: today
     val enabled = member.writable && s.ready && !s.busy
@@ -40,19 +44,22 @@ internal fun CalendarPanel(s: CalendarState, today: LocalDate, exchange: () -> U
     var all by remember { mutableStateOf(false) }
     var device by remember(member.key) { mutableStateOf(false) }
     if (device) {
-        DeviceCalendarPanel(s, date, send) { device = false }
+        DeviceCalendarPanel(s, date, close, send) { device = false }
         return
     }
     val edit = editor
     val selected = detail
     if (edit != null) {
-        CalendarEditor(edit, s, { editor = null }, send)
+        FluentSheet(if (edit.row == null) "新建安排" else "编辑日程", close, Modifier.testTag(tag),
+            sheetGesturesEnabled = false, onBack = { editor = null }, backTag = "cal.back", backEnabled = !s.busy) {
+            CalendarEditor(edit, s, send)
+        }
         return
     }
     if (selected != null) {
         val row = s.all.find { it.item.id == selected.first }
         if (row != null) {
-            CalendarDetails(row, selected.second, s, { if (initialId != null) exchange() else detail = null }, {
+            CalendarDetails(row, selected.second, s, close, tag, { if (initialId != null) close() else detail = null }, {
                 editor = Editor(row, it, date)
             }, send)
             return
@@ -72,57 +79,61 @@ internal fun CalendarPanel(s: CalendarState, today: LocalDate, exchange: () -> U
             }
         }
     }
-    LazyColumn(Modifier.fillMaxWidth().testTag("cal.body"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
-            FluentSegmentedControl(remember { CalendarMode.entries.map { it.title } }, s.mode.ordinal,
-                Modifier.fillMaxWidth(), remember { CalendarMode.entries.map { "cal.$it" } }) {
-                send(CalendarIntent.Browse(date, CalendarMode.entries[it]))
-            }
-        }
-        item {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FluentButton("新建安排", ButtonStyle.Love, Modifier.heightIn(min = 48.dp).testTag("cal.add"),
-                    enabled = enabled) { editor = Editor(null, null, date) }
-                LifeButton("今天", "cal.today") { send(CalendarIntent.Browse(today, s.mode)) }
-                LifeButton(if (all) "返回日期" else "管理全部", "cal.manage") { all = !all }
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                LifeButton("系统日历同步", "cal.device", enabled = enabled) { device = true }
-                LifeButton("加密交换", "cal.exchange", enabled = enabled, click = exchange)
-            }
-            Muted(if (s.online) "新增仅本机 · 同步或邀请前请核对内容" else "新增仅本机 · 已同步的个人日程可离线修改")
-            if (s.failed || !s.online) LifeButton("刷新日历", "cal.retry") { send(CalendarIntent.Refresh) }
-        }
-        if (all) {
-            items(s.all, key = { it.item.id }) { row ->
-                val item = row.item
-                LifeButton("${item.plan.title} · ${item.plan.date} · ${item.syncLabel(s)}", "cal.manage.${item.id}") {
-                    detail = item.id to null
-                }
-            }
-        } else {
+    FluentSheet(if (all) "管理全部日程" else "日历", close, Modifier.testTag(tag), sheetGesturesEnabled = false,
+        onBack = if (all) ({ all = false }) else null, headerActions = {
+            FluentMoreMenu(buildList {
+                add(FluentMenuItem("今天", "cal.today") { send(CalendarIntent.Browse(today, s.mode)) })
+                add(FluentMenuItem(if (all) "返回日期" else "管理全部", "cal.manage") { all = !all })
+                add(FluentMenuItem("系统日历同步", "cal.device", enabled = enabled) { device = true })
+                add(FluentMenuItem("加密交换", "cal.exchange", enabled = enabled, onClick = exchange))
+                if (s.failed || !s.online) add(FluentMenuItem("刷新日历", "cal.retry") { send(CalendarIntent.Refresh) })
+            }, tag = "cal.menu")
+        }) {
+        LazyColumn(Modifier.fillMaxWidth().testTag("cal.body"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
-                val weekly = s.mode == CalendarMode.Week
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    LifeButton(if (weekly) "上周" else "上月", "cal.prev", enabled = date.year > 1900) {
-                        send(CalendarIntent.Browse(if (weekly) date.minusWeeks(1) else date.minusMonths(1), s.mode))
-                    }
-                    LifeButton(if (weekly) "下周" else "下月", "cal.next", enabled = date.year < 9999) {
-                        send(CalendarIntent.Browse(if (weekly) date.plusWeeks(1) else date.plusMonths(1), s.mode))
+                    CalendarMode.entries.forEach { mode ->
+                        FluentChip(mode.title, selected = mode == s.mode, tag = "cal.$mode", onClick = {
+                            send(CalendarIntent.Browse(date, mode))
+                        })
                     }
                 }
-                Heading("$date · ${ZoneId.systemDefault().id}")
-                if (s.mode != CalendarMode.List) {
-                    val marked = remember(marks) { marks.mapTo(hashSetOf()) { it.date } }
-                    DayGrid(date, weekly, marked) { send(CalendarIntent.Browse(it, s.mode)) }
+                FluentButton("新建安排", ButtonStyle.Primary, Modifier.testTag("cal.add"), enabled = enabled) {
+                    editor = Editor(null, null, date)
                 }
+                Muted(if (s.online) "新增仅本机 · 同步或邀请前请核对内容" else "新增仅本机 · 已同步的个人日程可离线修改")
             }
-            if (lines.isEmpty()) item { Muted("暂无安排") }
-            items(lines) { line ->
-                val row = line.row
-                val text = "${line.date}  ${line.title}"
-                if (row == null) Text(text)
-                else LifeButton(text, "cal.line.${row.item.id}.${line.anchor}.${line.date}") { detail = row.item.id to line.anchor }
+            if (all) {
+                items(s.all, key = { it.item.id }) { row ->
+                    val item = row.item
+                    FluentListRow(item.plan.title, subtitle = "${item.plan.date} · ${item.syncLabel(s)}", showChevron = true, tag = "cal.manage.${item.id}") {
+                        detail = item.id to null
+                    }
+                }
+            } else {
+                item {
+                    val weekly = s.mode == CalendarMode.Week
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FluentIconButton(Icons.AutoMirrored.Rounded.NavigateBefore, if (weekly) "上周" else "上月", "cal.prev", enabled = date.year > 1900) {
+                            send(CalendarIntent.Browse(if (weekly) date.minusWeeks(1) else date.minusMonths(1), s.mode))
+                        }
+                        FluentIconButton(Icons.AutoMirrored.Rounded.NavigateNext, if (weekly) "下周" else "下月", "cal.next", enabled = date.year < 9999) {
+                            send(CalendarIntent.Browse(if (weekly) date.plusWeeks(1) else date.plusMonths(1), s.mode))
+                        }
+                    }
+                    Heading("$date · ${ZoneId.systemDefault().id}")
+                    if (s.mode != CalendarMode.List) {
+                        val marked = remember(marks) { marks.mapTo(hashSetOf()) { it.date } }
+                        DayGrid(date, weekly, marked) { send(CalendarIntent.Browse(it, s.mode)) }
+                    }
+                }
+                if (lines.isEmpty()) item { Muted("暂无安排") }
+                items(lines) { line ->
+                    val row = line.row
+                    if (row == null) FluentListRow(line.title, subtitle = line.date.toString())
+                    else FluentListRow(line.title, subtitle = line.date.toString(), showChevron = true,
+                        tag = "cal.line.${row.item.id}.${line.anchor}.${line.date}") { detail = row.item.id to line.anchor }
+                }
             }
         }
     }
@@ -183,16 +194,16 @@ internal fun PlanPreview(plan: Plan): Unit {
 /** 待处理只显示邀请预览，不会自动开启提醒或写入系统日历。 */
 @Composable
 internal fun CalendarInbox(s: CalendarState, send: (CalendarIntent) -> Unit): Unit {
-    if (s.failed) LifeButton("日历未能更新 · 重试", "cal.retry") { send(CalendarIntent.Refresh) }
+    if (s.failed) FluentListRow("日历未能更新 · 重试", tag = "cal.retry") { send(CalendarIntent.Refresh) }
     if (s.problem.isNotEmpty()) Muted(s.problem)
     s.inbox.forEach { item ->
         PlanPreview(item.plan)
         Muted("接受后加入恋屿日历，不开启提醒")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            LifeButton("接受并加入", "cal.accept.${item.id}", enabled = s.online && !s.busy) {
+            FluentButton("接受并加入", ButtonStyle.Primary, Modifier.testTag("cal.accept.${item.id}"), enabled = s.online && !s.busy) {
                 send(CalendarIntent.Remote(item, PlanAction.Accept))
             }
-            LifeButton("拒绝", "cal.decline.${item.id}", enabled = s.online && !s.busy) {
+            FluentButton("拒绝", ButtonStyle.Ghost, Modifier.testTag("cal.decline.${item.id}"), enabled = s.online && !s.busy) {
                 send(CalendarIntent.Remote(item, PlanAction.Decline))
             }
         }
@@ -200,7 +211,7 @@ internal fun CalendarInbox(s: CalendarState, send: (CalendarIntent) -> Unit): Un
 }
 
 @Composable
-private fun CalendarDetails(row: PersonalPlan, anchor: LocalDate?, s: CalendarState, back: () -> Unit,
+private fun CalendarDetails(row: PersonalPlan, anchor: LocalDate?, s: CalendarState, close: () -> Unit, tag: String, back: () -> Unit,
     edit: (LocalDate?) -> Unit, send: (CalendarIntent) -> Unit): Unit {
     val item = row.item
     val mine = item.owner == LocalMember.current.uid
@@ -208,47 +219,56 @@ private fun CalendarDetails(row: PersonalPlan, anchor: LocalDate?, s: CalendarSt
     val shared = item.status == PlanStatus.Accepted || item.status == PlanStatus.Pending
     var deleting by remember { mutableStateOf(false) }
     val enabled = !s.busy && s.ready && item.id !in s.pendingEdits
-    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        LifeButton("返回日历", "cal.back", enabled = !s.busy, click = back)
+    FluentSheet("日程详情", close, Modifier.testTag(tag), onBack = back, backTag = "cal.back", backEnabled = !s.busy,
+        headerActions = {
+            val menu = buildList {
+                if (mine && shared && (row.atStart || row.minutes > 0)) {
+                    add(FluentMenuItem("关闭本机提醒", "cal.mute", enabled = enabled) {
+                        send(CalendarIntent.Save(item, item.plan, 0, item.id))
+                    })
+                }
+                if (mine && !shared) {
+                    if (anchor != null && item.plan.rhythm != Rhythm.Once) {
+                        add(FluentMenuItem("只改 $anchor 这次", "cal.single", enabled = enabled) { edit(anchor) })
+                    }
+                    add(FluentMenuItem("编辑日程", "cal.edit", enabled = enabled) { edit(null) })
+                    if (local) add(FluentMenuItem("确认同步以上内容 · 仅自己", "cal.sync", enabled = enabled && s.online) {
+                        send(CalendarIntent.Remote(item, PlanAction.Save))
+                    })
+                    if (!deleting) add(FluentMenuItem("删除日程", "cal.delete", destructive = true,
+                        enabled = enabled && (local || s.online)) { deleting = true })
+                }
+            }
+            if (menu.isNotEmpty()) FluentMoreMenu(menu, tag = "cal.detail.menu")
+        }) {
         PlanPreview(item.plan)
         Text(item.syncLabel(s))
-        if (row.atStart || row.minutes > 0) {
-            Muted(if (row.atStart) "本机开始时提醒" else "本机提前 ${row.minutes} 分钟提醒")
-            if (mine && shared) LifeButton("关闭本机提醒", "cal.mute", enabled = enabled) {
-                send(CalendarIntent.Save(item, item.plan, 0, item.id))
-            }
-        }
+        if (row.atStart || row.minutes > 0) Muted(if (row.atStart) "本机开始时提醒" else "本机提前 ${row.minutes} 分钟提醒")
         if (s.problem.isNotEmpty()) Muted(s.problem)
-        if (mine && !shared) {
-            if (anchor != null && item.plan.rhythm != Rhythm.Once) {
-                LifeButton("只改 $anchor 这次", "cal.single", enabled = enabled) { edit(anchor) }
+        if (deleting && mine && !shared) {
+            FluentButton("确认删除全部期次", ButtonStyle.Danger, Modifier.testTag("cal.delete"),
+                enabled = enabled && (local || s.online)) {
+                if (local) send(CalendarIntent.Remove(item))
+                else send(CalendarIntent.Remote(item, PlanAction.Delete))
             }
-            LifeButton("编辑日程", "cal.edit", enabled = enabled) { edit(null) }
-            if (local) LifeButton("确认同步以上内容 · 仅自己", "cal.sync", enabled = enabled && s.online) {
-                send(CalendarIntent.Remote(item, PlanAction.Save))
-            }
+        } else if (mine && !shared) {
             Muted("邀请将向伴侣展示以上安排及所有例外。对方接受后才加入，不同步提前提醒。")
-            LifeButton("确认邀请伴侣", "cal.invite", enabled = enabled && s.online) {
+            FluentButton("确认邀请伴侣", ButtonStyle.Primary, Modifier.testTag("cal.invite"), enabled = enabled && s.online) {
                 send(CalendarIntent.Remote(item, PlanAction.Invite))
             }
         } else {
             Muted(if (mine) "修改内容前请先撤回，更新后需重新邀请。" else "这是伴侣的日程。退出后会从你的安排中移除。")
-            LifeButton(if (mine) "撤回邀请并移除对方安排" else "退出日程", "cal.withdraw", enabled = enabled && s.online) {
+            FluentButton(if (mine) "撤回邀请并移除对方安排" else "退出日程", ButtonStyle.Danger,
+                Modifier.testTag("cal.withdraw"), enabled = enabled && s.online) {
                 send(CalendarIntent.Remote(item, if (mine) PlanAction.Withdraw else PlanAction.Decline))
             }
-        }
-        if (mine && !shared) LifeButton(if (deleting) "确认删除全部期次" else "删除日程", "cal.delete",
-            enabled = enabled && (local || s.online)) {
-            if (!deleting) deleting = true
-            else if (local) send(CalendarIntent.Remove(item))
-            else send(CalendarIntent.Remote(item, PlanAction.Delete))
         }
     }
 }
 
 /** 单次编辑只替换原期次的时间或取消，其他重复规则和提醒保持不变。 */
 @Composable
-private fun CalendarEditor(edit: Editor, s: CalendarState, back: () -> Unit, send: (CalendarIntent) -> Unit): Unit {
+private fun CalendarEditor(edit: Editor, s: CalendarState, send: (CalendarIntent) -> Unit): Unit {
     val before = edit.row?.item
     val anchor = edit.anchor
     val original = remember(edit) { edit.seed?.plan ?: before?.plan ?: Plan("", edit.day.toString(), "09:00", "10:00", ZoneId.systemDefault().id) }
@@ -273,12 +293,14 @@ private fun CalendarEditor(edit: Editor, s: CalendarState, back: () -> Unit, sen
     val valid = remember(updated, minutes) { updated.valid() && minutes.toIntOrNull() in 0..10080 }
     Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        LifeButton("返回", "cal.back", enabled = !s.busy, click = back)
         if (anchor == null) {
             FluentInput("标题", plan.title, Modifier.testTag("cal.title")) { plan = plan.copy(title = it) }
-            FluentSegmentedControl(remember { PlanKind.entries.map { it.label } }, plan.kind.ordinal,
-                Modifier.fillMaxWidth(), remember { PlanKind.entries.map { "cal.$it" } }) {
-                plan = plan.copy(kind = PlanKind.entries[it])
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                PlanKind.entries.forEach { kind ->
+                    FluentChip(kind.label, selected = kind == plan.kind, tag = "cal.$kind", onClick = {
+                        plan = plan.copy(kind = kind)
+                    })
+                }
             }
         } else Heading("只修改 $anchor 这一次")
         FluentInput("日期 · 年-月-日", plan.date, Modifier.testTag("cal.date")) { plan = plan.copy(date = it) }
@@ -288,33 +310,33 @@ private fun CalendarEditor(edit: Editor, s: CalendarState, back: () -> Unit, sen
         }
         if (plan.end <= plan.start) Muted("结束在次日")
         if (anchor == null) {
-            LifeButton("重复、时区和提前提醒", "cal.more") { advanced = !advanced }
+            FluentChip("重复、时区和提前提醒", selected = advanced, tag = "cal.more", onClick = { advanced = !advanced })
             if (advanced) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Rhythm.entries.forEach { rule ->
-                        LifeButton(rule.label, "cal.$rule", enabled = plan.rhythm != rule) {
-                            plan = plan.copy(rhythm = rule, rotation = if (rule == Rhythm.Rotation) "1100" else "")
-                        }
+                        FluentChip(rule.label, selected = plan.rhythm == rule, tag = "cal.$rule", onClick = {
+                            if (plan.rhythm != rule) plan = plan.copy(rhythm = rule, rotation = if (rule == Rhythm.Rotation) "1100" else "")
+                        })
                     }
                 }
                 if (plan.rhythm == Rhythm.Rotation) {
                     RotationPicker(plan.rotation) { plan = plan.copy(rotation = it) }
                 }
                 FluentInput("时区 · 如 Asia/Shanghai", plan.zone, Modifier.testTag("cal.zone")) { plan = plan.copy(zone = it) }
-                LifeButton(if (atStart) "关闭准点提醒" else "改为开始时提醒", "cal.atStart") {
+                FluentChip(if (atStart) "关闭准点提醒" else "改为开始时提醒", selected = atStart, tag = "cal.atStart", onClick = {
                     atStart = !atStart
                     minutes = "0"
-                }
+                })
                 if (!atStart) FluentInput("提前分钟 · 0 关闭，最多 7 天", minutes, Modifier.testTag("cal.minutes")) { minutes = it }
                 if ((atStart || (minutes.toIntOrNull() ?: 0) > 0) && !allowed) {
                     Muted("未获得通知权限，可关闭提醒后保存并在生活页查看。")
-                    if (Build.VERSION.SDK_INT >= 33) LifeButton("允许通知", "cal.permission") {
+                    if (Build.VERSION.SDK_INT >= 33) FluentButton("允许通知", ButtonStyle.Ghost, Modifier.testTag("cal.permission")) {
                         launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
-                    LifeButton("关闭提醒", "cal.noReminder") { atStart = false; minutes = "0" }
+                    FluentButton("关闭提醒", ButtonStyle.Ghost, Modifier.testTag("cal.noReminder")) { atStart = false; minutes = "0" }
                 }
                 plan.changes.forEach { change ->
-                    LifeButton("恢复 ${change.anchor} 原安排", "cal.restore.${change.anchor}") {
+                    FluentListRow("恢复 ${change.anchor} 原安排", tag = "cal.restore.${change.anchor}") {
                         plan = plan.copy(changes = plan.changes - change)
                     }
                 }
@@ -330,11 +352,11 @@ private fun CalendarEditor(edit: Editor, s: CalendarState, back: () -> Unit, sen
             enabled = enabled) {
             send(CalendarIntent.Save(before, updated, minutes.toInt(), id, atStart))
         }
-        if (anchor != null) LifeButton("取消这一次", "cal.cancel", enabled = !s.busy) {
+        if (anchor != null) FluentButton("取消这一次", ButtonStyle.Danger, Modifier.testTag("cal.cancel"), enabled = !s.busy) {
             send(CalendarIntent.Save(before, original.replaceChange(DayChange(anchor.toString())), edit.row?.minutes ?: 0, id, edit.row?.atStart == true))
         }
         if (remote && (!s.online || s.problem.isNotEmpty())) {
-            LifeButton("另存本机副本", "cal.copy", enabled = enabled) {
+            FluentButton("另存本机副本", ButtonStyle.Ghost, Modifier.testTag("cal.copy"), enabled = enabled) {
                 send(CalendarIntent.Save(null, updated, minutes.toInt(), messageKey(), atStart))
             }
         }
@@ -345,25 +367,24 @@ private fun CalendarEditor(edit: Editor, s: CalendarState, back: () -> Unit, sen
 @Composable
 private fun RotationPicker(days: String, change: (String) -> Unit): Unit {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        LifeButton("上一休一", "cal.rotation.1on1off") { change("10") }
-        LifeButton("上二休二", "cal.rotation.2on2off") { change("1100") }
-        LifeButton("上三休一", "cal.rotation.3on1off") { change("1110") }
-        LifeButton("上五休二", "cal.rotation.5on2off") { change("1111100") }
+        FluentChip("上一休一", selected = days == "10", tag = "cal.rotation.1on1off", onClick = { change("10") })
+        FluentChip("上二休二", selected = days == "1100", tag = "cal.rotation.2on2off", onClick = { change("1100") })
+        FluentChip("上三休一", selected = days == "1110", tag = "cal.rotation.3on1off", onClick = { change("1110") })
+        FluentChip("上五休二", selected = days == "1111100", tag = "cal.rotation.5on2off", onClick = { change("1111100") })
     }
     Muted("从首日起每 ${days.length} 天循环，点选各天切换上班与休息")
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         days.forEachIndexed { index, value ->
             val work = value == '1'
             val label = "第 ${index + 1} 天 · " + if (work) "上班" else "休息"
-            FluentButton(label, if (work) ButtonStyle.Love else ButtonStyle.Tonal,
-                Modifier.heightIn(min = 48.dp).testTag("cal.rotation.day.${index + 1}")) {
+            FluentChip(label, selected = work, tag = "cal.rotation.day.${index + 1}", onClick = {
                 change(days.replaceRange(index, index + 1, if (work) "0" else "1"))
-            }
+            })
         }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        LifeButton("增加一天", "cal.rotation.longer", enabled = days.length < 90) { change(days + "1") }
-        LifeButton("减少一天", "cal.rotation.shorter", enabled = days.length > 1) { change(days.dropLast(1)) }
+        FluentButton("增加一天", ButtonStyle.Ghost, Modifier.testTag("cal.rotation.longer"), enabled = days.length < 90) { change(days + "1") }
+        FluentButton("减少一天", ButtonStyle.Ghost, Modifier.testTag("cal.rotation.shorter"), enabled = days.length > 1) { change(days.dropLast(1)) }
     }
     if ('1' !in days) Muted("请至少选择一个上班日")
 }
@@ -374,13 +395,13 @@ private fun Plan.replaceChange(change: DayChange): Plan =
 @Preview
 @Composable
 private fun CalendarPreview(): Unit {
-    FluentGlassTheme { CalendarPanel(CalendarState(ready = true), LocalDate.of(2026, 12, 18), {}) {} }
+    FluentGlassTheme { CalendarPanel(CalendarState(ready = true), LocalDate.of(2026, 12, 18), {}, {}) {} }
 }
 
 /** 指令创建新日程，沿用日历的权限申请、日期校验、提前提醒和本机保存。 */
 @Composable
-internal fun CommandCalendar(form: CommandForm.Calendar, state: CalendarState, close: () -> Unit,
+internal fun CommandCalendar(form: CommandForm.Calendar, state: CalendarState,
     send: (CalendarIntent) -> Unit): Unit {
     val edit = remember(form) { Editor(null, null, LocalDate.parse(form.plan.date), form) }
-    CalendarEditor(edit, state, close, send)
+    CalendarEditor(edit, state, send)
 }

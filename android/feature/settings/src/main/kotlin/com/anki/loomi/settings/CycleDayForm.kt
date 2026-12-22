@@ -18,8 +18,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.anki.loomi.designsystem.Action
-import com.anki.loomi.designsystem.ButtonStyle
-import com.anki.loomi.designsystem.FluentButton
+import com.anki.loomi.designsystem.FluentChip
 import com.anki.loomi.designsystem.FluentGlassTheme
 import com.anki.loomi.designsystem.FluentInput
 import com.anki.loomi.designsystem.Muted
@@ -171,9 +170,8 @@ private fun Options(content: @Composable () -> Unit): Unit {
     }
 }
 
-/** 选中项带勾，避免单靠颜色传达状态。 */
+/** 预设项通过选中语义说明状态。 */
 @Composable
 private fun Choice(label: String, tag: String, checked: Boolean, toggle: () -> Unit): Unit {
-    FluentButton(if (checked) "✓ $label" else label, if (checked) ButtonStyle.Primary else ButtonStyle.Ghost,
-        Modifier.testTag("cycle.$tag"), onClick = toggle)
+    FluentChip(label, selected = checked, onClick = toggle, tag = "cycle.$tag")
 }

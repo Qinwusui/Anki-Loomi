@@ -9,6 +9,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -48,6 +50,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -58,6 +61,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -244,12 +248,13 @@ fun ChatRoute(
 }
 
 private enum class Sheet { Dial, Focus }
+private enum class ComposerPanel { Tools, Emoji }
 internal enum class Ambience { Rain, Fire }
 
 private val EMOJIS = listOf("❤️", "🥰", "😘", "🫂", "💞", "✨", "🌙", "☕", "🍓", "🎉", "😭", "👍")
 private val STICKERS = listOf("抱抱 🫂", "想你了 💞", "贴贴 🥰", "晚安 🌙", "辛苦啦 ☕", "买奶茶 🧋")
 
-/** 极简沉浸聊天页：隐藏底栏、左侧返回、仅显示对方信息与通话/更多，支持失焦长按输入框底部录音。 */
+/** 沉浸聊天页保留伴侣状态、更多菜单及输入框失焦时的长按录音。 */
 @Composable
 fun ChatScreen(
     s: State,
@@ -304,7 +309,8 @@ fun ChatScreen(
     }
     var confirm by rememberSaveable { mutableStateOf(false) }
     var moreOpen by rememberSaveable { mutableStateOf(false) }
-    var emojiOpen by rememberSaveable { mutableStateOf(false) }
+    var composerToolsOpen by remember(member.key) { mutableStateOf(false) }
+    var composerPanel by remember(member.key) { mutableStateOf(ComposerPanel.Tools) }
     var fullEditorOpen by rememberSaveable { mutableStateOf(false) }
     var focusTitle by remember(member.key) { mutableStateOf("专心学习") }
     var focusMins by rememberSaveable { mutableStateOf(25) }
@@ -349,8 +355,12 @@ fun ChatScreen(
         }
     }
     val canAct = member.writable && cycle == null
+    LaunchedEffect(canAct) {
+        if (!canAct) composerToolsOpen = false
+    }
     // 把本次预览的令牌绑定到点击事件，撤权、切换或取消后不能将这次点击降级成普通消息。
     val submit: () -> Unit = {
+        composerToolsOpen = false
         if (pending != null) send(Intent.SendCycle(pending.token))
         else send(Intent.Send(fullEditor = fullEditorOpen))
     }
@@ -498,7 +508,7 @@ fun ChatScreen(
                     .padding(top = 12.dp, bottom = LocalNavInset.current + 8.dp),
                 Arrangement.spacedBy(10.dp),
             ) {
-                // 极简标题栏：返回 + 对方头像/用户名/在线状态/对方状态 + 通话 & 更多
+                // 通话与定时发送统一从更多菜单进入。
                 val p = LocalFluentPalette.current
                 val statusSummary = when {
                     s.partnerTyping -> "对方正在输入…"
@@ -508,7 +518,7 @@ fun ChatScreen(
                 }
                 Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                     if (!tablet) {
-                        IconPill(Icons.AutoMirrored.Rounded.ArrowBack, "返回", "chat.back", onClick = onBack)
+                        FluentIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", "chat.back", onClick = onBack)
                     }
                     Box(Modifier.size(48.dp).clip(CircleShape)
                         .patAvatar(LocalMoment.current.takeIf { member.writable }, "chat.pat")) {
@@ -544,23 +554,28 @@ fun ChatScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (canAct) IconPill(Icons.Rounded.Schedule, "定时发送", "chat.scheduled") {
-                        scheduleOpen = true
-                        send(Intent.Schedule(ScheduleAction.Refresh))
-                    }
-                    if (canAct) IconPill(Icons.Rounded.Call, "通话", "dial") { sheet = Sheet.Dial }
                     Box {
-                        IconPill(Icons.Rounded.MoreVert, "更多", "chat.more", moreOpen) { moreOpen = true }
+                        FluentIconButton(Icons.Rounded.MoreHoriz, "更多", "chat.more", active = moreOpen) {
+                            composerToolsOpen = false
+                            moreOpen = true
+                        }
                         if (moreOpen) {
                             ChatMoreGlassPopover(
                                 draft = draft,
                                 searching = s.searching,
                                 mineFocus = s.mine,
-                                partnerFocus = s.partnerFocus != null,
-                                urgent = s.urgent,
                                 toolsOpen = s.tools,
                                 writable = canAct,
                                 onDismiss = { moreOpen = false },
+                                onDial = {
+                                    moreOpen = false
+                                    sheet = Sheet.Dial
+                                },
+                                onSchedule = {
+                                    moreOpen = false
+                                    scheduleOpen = true
+                                    send(Intent.Schedule(ScheduleAction.Refresh))
+                                },
                                 onCommands = {
                                     moreOpen = false
                                     send(Intent.Bot(BotEvent.Open(BotPage.Help)))
@@ -585,12 +600,6 @@ fun ChatScreen(
                                     moreOpen = false
                                     if (s.mine) send(Intent.Duo(FocusAction.Act(DuoAction.Stop, s.duo.view.state?.mine.orEmpty())))
                                     else sheet = Sheet.Focus
-                                },
-                                onStartCompanion = { mode ->
-                                    moreOpen = false
-                                    val blocked = s.partnerFocus != null && !s.urgent
-                                    if (blocked) confirm = true
-                                    else startCompanion(mode, s.partnerFocus != null, s.urgent)
                                 },
                                 onToggleTools = {
                                     send(Intent.Tools)
@@ -650,7 +659,7 @@ fun ChatScreen(
                                     onDismissIme = {
                                         focusManager.clearFocus()
                                         keyboard?.hide()
-                                        emojiOpen = false
+                                        composerToolsOpen = false
                                     },
                                     onOpenDailyQuestion = onOpenDailyQuestion,
                                     onOpenPlazaPost = onOpenPlazaPost,
@@ -695,17 +704,25 @@ fun ChatScreen(
                             preparingImages = s.preparingImages,
                             media = s.media,
                             urgent = s.urgent,
-                            emojiOpen = emojiOpen,
+                            panel = composerPanel,
+                            panelOpen = composerToolsOpen,
                             focusTick = s.focusComposerTick,
                             voiceCtrl = voiceCtrl,
                             onRequestRecordPerm = { recordPerm.launch(Manifest.permission.RECORD_AUDIO) },
-                            onToggleEmoji = { emojiOpen = !emojiOpen },
-                            onCloseEmoji = { emojiOpen = false },
-                            onExpandEditor = { emojiOpen = false; fullEditorOpen = true },
+                            onPanelChange = { composerPanel = it },
+                            onOpenPanel = {
+                                composerPanel = ComposerPanel.Tools
+                                composerToolsOpen = true
+                            },
+                            onClosePanel = { composerToolsOpen = false },
+                            onExpandEditor = { composerToolsOpen = false; fullEditorOpen = true },
                             onType = { send(Intent.Type(it)) },
                             onSend = submit,
                             onNudge = { send(Intent.Nudge) },
-                            onSticker = { send(Intent.Send(it)) },
+                            onSticker = {
+                                composerToolsOpen = false
+                                send(Intent.Send(it))
+                            },
                             onCancelQuote = { send(Intent.Quote(null)) },
                             onCancelQuestionQuote = { send(Intent.QuoteQuestion(null)) },
                             onCancelPostQuote = { send(Intent.QuotePost(null)) },
@@ -837,80 +854,38 @@ fun ChatScreen(
                     FluentButton("紧急穿透", ButtonStyle.Danger, Modifier.testTag("dial.urgent")) { confirm = true }
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                listOf(false to ("语音通话" to "高清降噪 · 支持小窗"), true to ("视频通话" to "1080p 面对面")).forEach { (camera, texts) ->
-                    Column(
-                        Modifier.weight(1f).testTag("dial.$camera")
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(p.cardSurface.copy(if (blocked) .45f else .82f))
-                            .border(1.dp, p.borderHighlight.copy(.35f), RoundedCornerShape(18.dp))
-                            .clickable(enabled = !blocked) {
-                                video = camera
-                                sheet = null
-                                permissions.launch(if (camera) arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
-                                    else arrayOf(Manifest.permission.RECORD_AUDIO))
-                            }
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
-                            Modifier.size(38.dp).clip(RoundedCornerShape(12.dp))
-                                .background(Brush.linearGradient(listOf(p.primary, p.loveAccent))),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(if (camera) Icons.Rounded.Videocam else Icons.Rounded.Call, null, tint = Color.White, modifier = Modifier.size(20.dp))
-                        }
-                        Heading(texts.first)
-                        Muted(texts.second)
+            listOf(false to ("语音通话" to "高清降噪 · 支持小窗"), true to ("视频通话" to "1080p 面对面"))
+                .forEach { (camera, labels) ->
+                    FluentListRow(labels.first, subtitle = labels.second, tag = "dial.$camera",
+                        leadingIcon = if (camera) Icons.Rounded.Videocam else Icons.Rounded.Call, enabled = !blocked) {
+                        video = camera
+                        sheet = null
+                        permissions.launch(if (camera) arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+                            else arrayOf(Manifest.permission.RECORD_AUDIO))
                     }
                 }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                listOf(
-                    Triple(SessionMode.Listen, "🎧 一起听", "共享系统音频 · 可选开麦"),
-                    Triple(SessionMode.Watch, "📺 一起看", "共享手机投屏 · 边看边聊"),
-                ).forEach { (mode, title, desc) ->
-                    Column(
-                        Modifier.weight(1f).testTag("dial.${mode.wire}")
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(p.cardSurface.copy(if (blocked) .45f else .82f))
-                            .border(1.dp, p.borderHighlight.copy(.35f), RoundedCornerShape(18.dp))
-                            .clickable(enabled = !blocked) {
-                                sheet = null
-                                startCompanion(mode, s.partnerFocus != null, s.urgent)
-                            }
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
-                            Modifier.size(38.dp).clip(RoundedCornerShape(12.dp))
-                                .background(Brush.linearGradient(listOf(p.secondary, p.primary))),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                if (mode == SessionMode.Listen) Icons.Rounded.Headphones else Icons.Rounded.Cast,
-                                null, tint = Color.White, modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        Heading(title)
-                        Muted(desc)
-                    }
+            listOf(
+                Triple(SessionMode.Listen, "一起听", "共享系统音频 · 可选开麦"),
+                Triple(SessionMode.Watch, "一起看", "共享手机投屏 · 边看边聊"),
+            ).forEach { (mode, title, desc) ->
+                FluentListRow(title, subtitle = desc, tag = "dial.${mode.wire}",
+                    leadingIcon = if (mode == SessionMode.Listen) Icons.Rounded.Headphones else Icons.Rounded.Cast,
+                    enabled = !blocked) {
+                    sheet = null
+                    startCompanion(mode, s.partnerFocus != null, s.urgent)
                 }
             }
-            FluentButton("睡眠陪伴 · 后台语音与起床留言", ButtonStyle.Tonal,
-                Modifier.fillMaxWidth().testTag("dial.sleep"), enabled = s.partnerFocus == null) {
+            FluentListRow("睡眠陪伴", subtitle = "后台语音与起床留言", leadingIcon = Icons.Rounded.Bedtime,
+                tag = "dial.sleep", enabled = s.partnerFocus == null) {
                 sheet = null
                 startCompanion(SessionMode.Sleep, false, false)
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                FluentButton("🔊 默认免提", if (s.defaultSpeaker) ButtonStyle.Primary else ButtonStyle.Ghost) {
-                    send(Intent.ToggleDefaultSpeaker)
-                }
-                FluentButton("🎧 仅音频接听", if (s.audioOnlyAnswer) ButtonStyle.Primary else ButtonStyle.Ghost) {
-                    send(Intent.ToggleAudioOnlyAnswer)
-                }
+                FluentChip("默认免提", s.defaultSpeaker, onClick = { send(Intent.ToggleDefaultSpeaker) },
+                    icon = Icons.AutoMirrored.Rounded.VolumeUp, tag = "dial.speaker")
+                FluentChip("仅音频接听", s.audioOnlyAnswer, onClick = { send(Intent.ToggleAudioOnlyAnswer) },
+                    icon = Icons.Rounded.Headphones, tag = "dial.audioOnly")
             }
-            FluentButton("取消", ButtonStyle.Ghost, Modifier.fillMaxWidth()) { sheet = null }
         }
         Sheet.Focus -> FluentSheet("开启专注模式", { sheet = null }) {
             val panel = s.duo
@@ -928,18 +903,14 @@ fun ChatScreen(
             Muted("开启后对方发送消息会看到你的专注状态，不被打扰")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("专心学习", "深度工作", "开会中", "准备答辩", "小憩片刻").forEach { preset ->
-                    FluentButton(preset, if (focusTitle == preset) ButtonStyle.Primary else ButtonStyle.Ghost) {
-                        focusTitle = preset
-                    }
+                    FluentChip(preset, focusTitle == preset, onClick = { focusTitle = preset })
                 }
             }
             FluentInput("专注事由", focusTitle, Modifier.testTag("focus.title")) { focusTitle = it }
             Muted("专注时长")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(15, 25, 45, 60).forEach { mins ->
-                    FluentButton("${mins}分钟", if (focusMins == mins) ButtonStyle.Primary else ButtonStyle.Ghost) {
-                        focusMins = mins
-                    }
+                    FluentChip("${mins}分钟", focusMins == mins, onClick = { focusMins = mins })
                 }
             }
             if (!panel.view.online) FluentButton("联网刷新专注状态", ButtonStyle.Ghost,
@@ -1014,6 +985,7 @@ private fun MessageTimeline(
 ) {
     // 只把用户手势触发的滚动视为收起输入法的信号；自动回底/锚定不得抢焦点或隐藏键盘。
     val programmaticScrolls = remember { intArrayOf(0) }
+    val dismissIme by rememberUpdatedState(onDismissIme)
     suspend fun autoScroll(block: suspend () -> Unit) {
         programmaticScrolls[0]++
         try {
@@ -1118,7 +1090,7 @@ private fun MessageTimeline(
 
     // 6. 滚动时收起输入法并显示悬浮日期胶囊
     LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress && programmaticScrolls[0] == 0) onDismissIme()
+        if (listState.isScrollInProgress && programmaticScrolls[0] == 0) dismissIme()
     }
     var showDatePill by remember { mutableStateOf(false) }
     LaunchedEffect(listState.isScrollInProgress) {
@@ -1142,7 +1114,7 @@ private fun MessageTimeline(
     }
 
     Box(Modifier.fillMaxSize().pointerInput(Unit) {
-        detectTapGestures { onDismissIme() }
+        detectTapGestures { dismissIme() }
     }) {
         LazyColumn(
             state = listState,
@@ -1279,6 +1251,7 @@ private fun ScrollToBottomFab(
     }
 }
 
+/** 输入行保持独立，工具面板在下方展开且不改变录音触区。 */
 @Composable
 private fun ChatComposer(
     draft: String,
@@ -1292,12 +1265,14 @@ private fun ChatComposer(
     preparingImages: Boolean,
     media: Map<String, File>,
     urgent: Boolean,
-    emojiOpen: Boolean,
+    panel: ComposerPanel,
+    panelOpen: Boolean,
     focusTick: Int,
     voiceCtrl: BottomVoiceController,
     onRequestRecordPerm: () -> Unit,
-    onToggleEmoji: () -> Unit,
-    onCloseEmoji: () -> Unit,
+    onPanelChange: (ComposerPanel) -> Unit,
+    onOpenPanel: () -> Unit,
+    onClosePanel: () -> Unit,
     onExpandEditor: () -> Unit,
     onType: (String) -> Unit,
     onSend: () -> Unit,
@@ -1315,7 +1290,7 @@ private fun ChatComposer(
     onPickMdImage: () -> Unit,
     onPreviewPhoto: (File) -> Unit,
     onSendVoice: (Uri) -> Unit,
-) {
+): Unit {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val p = LocalFluentPalette.current
@@ -1332,11 +1307,24 @@ private fun ChatComposer(
     LaunchedEffect(focusTick) {
         // 先展示完整预览，附言可选；首次插入卡片不让软键盘遮住内容。
         if (focusTick > 0 && cycle == null) {
-            onCloseEmoji()
+            onClosePanel()
             focusRequester.requestFocus()
             keyboard?.show()
         }
     }
+
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val closePanel by rememberUpdatedState(onClosePanel)
+    // 跟踪实际键盘可见性，覆盖输入法自行收起但输入框仍有焦点的情况。
+    LaunchedEffect(ime, density) {
+        var wasVisible = ime.getBottom(density) > 0
+        snapshotFlow { ime.getBottom(density) > 0 }.collect { visible ->
+            if (wasVisible && !visible) closePanel()
+            wasVisible = visible
+        }
+    }
+    BackHandler(enabled = panelOpen && cycle == null && ime.getBottom(density) == 0) { closePanel() }
 
     GlassSurface(Modifier.fillMaxWidth().testTag("composer")) {
         Column(Modifier.padding(10.dp), Arrangement.spacedBy(8.dp)) {
@@ -1457,10 +1445,8 @@ private fun ChatComposer(
                         modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
                             .onFocusChanged {
                                 inputFocused = it.isFocused
-                                if (it.isFocused) onCloseEmoji()
                             }
                             .testTag("chat.input"),
-                        lines = 3,
                         onChange = { next ->
                             editing = next
                             if (draft != next.text) onType(next.text)
@@ -1495,7 +1481,10 @@ private fun ChatComposer(
                 }
                 val preparing = preparingImages || draftImages.any { it.uploading }
                 if (cycle != null && !cycle.sending) {
-                    IconPill(Icons.Rounded.OpenInFull, "全屏编辑卡片附言", "chat.expand", onClick = onExpandEditor)
+                    FluentIconButton(Icons.Rounded.OpenInFull, "全屏编辑卡片附言", "chat.expand", onClick = onExpandEditor)
+                } else if (cycle == null) {
+                    FluentIconButton(Icons.Rounded.Add, "聊天工具", "chat.tools.open", active = panelOpen,
+                        onClick = if (panelOpen) onClosePanel else onOpenPanel)
                 }
                 // 卡片失效时销毁原点击节点，避免按下到抬手之间改为发送普通文字。
                 if (cycle != null) CycleSendButton(cycle, "chat.send", onSend)
@@ -1511,37 +1500,100 @@ private fun ChatComposer(
                     onClick = onSend,
                 )
             }
-            if (cycle == null) Actions {
-                LocalChatLinks.current?.let { links ->
-                    IconPill(Icons.Rounded.Add, "引用应用内容", "chat.references", onClick = links.browse)
-                }
-                IconPill(Icons.Rounded.Favorite, "想你", "nudge.chat", onClick = onNudge)
-                LocalDecisions.current?.launch?.invoke()
-                IconPill(Icons.Rounded.SentimentSatisfiedAlt, "表情与贴纸", "emoji.open", emojiOpen, onToggleEmoji)
-                IconPill(Icons.Rounded.PhotoCamera, "拍照", "cam.photo", onClick = onCameraPhoto)
-                if (!sleeping) IconPill(Icons.Rounded.Videocam, "拍视频", "cam.video", onClick = onCameraVideo)
-                IconPill(Icons.Rounded.AttachFile, "相册或文件", "attach", onClick = onPickMedia)
-                IconPill(Icons.Rounded.Image, "Markdown 插图", "md.image", onClick = onPickMdImage)
-                IconPill(Icons.Rounded.FormatBold, "加粗", "md.bold") { onType(draft + "**粗体**") }
-                IconPill(Icons.Rounded.FormatItalic, "斜体", "md.italic") { onType(draft + "*斜体*") }
-                IconPill(Icons.Rounded.FormatQuote, "引用段落", "md.quote") { onType(draft + "\n> ") }
-                IconPill(Icons.Rounded.OpenInFull, "全屏 Markdown 编辑", "chat.expand", draft.isNotBlank() || draftImages.isNotEmpty(), onExpandEditor)
-            }
             if (cycle == null) AnimatedVisibility(
-                visible = emojiOpen,
+                visible = panelOpen,
                 enter = expandVertically(tween(180)) + fadeIn(tween(140)),
                 exit = shrinkVertically(tween(150)) + fadeOut(tween(120)),
             ) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    EMOJIS.forEach { em ->
-                        Text(em, Modifier.clip(CircleShape).clickable { onType(draft + em) }.padding(6.dp, 4.dp), fontSize = 20.sp)
+                val links = LocalChatLinks.current
+                val decision = LocalDecisions.current
+                val tools: List<(@Composable () -> Unit)?> = listOf(
+                    { ComposerTool(Icons.Rounded.AttachFile, "相册或文件", "attach", closePanel, onPickMedia) },
+                    { ComposerTool(Icons.Rounded.PhotoCamera, "拍照", "cam.photo", closePanel, onCameraPhoto) },
+                    if (sleeping) null else {
+                        { ComposerTool(Icons.Rounded.Videocam, "拍视频", "cam.video", closePanel, onCameraVideo) }
+                    },
+                    { ComposerTool(Icons.Rounded.Image, "Markdown 插图", "md.image", closePanel, onPickMdImage) },
+                    links?.let { launcher ->
+                        { ComposerTool(Icons.AutoMirrored.Rounded.Reply, "引用应用内容", "chat.references", closePanel, launcher.browse) }
+                    },
+                    { ComposerTool(Icons.Rounded.Favorite, "想你", "nudge.chat", closePanel, onNudge) },
+                    decision?.launch,
+                    { ComposerTool(Icons.Rounded.OpenInFull, "全屏编辑", "chat.expand", onClick = onExpandEditor) },
+                )
+                ComposerToolsPanel(
+                    panel = panel, onPanelChange = onPanelChange,
+                    tools = tools.filterNotNull(), onEmoji = { onType(draft + it) }, onSticker = onSticker,
+                )
+            }
+        }
+    }
+}
+
+/** 工具和表情在同一块毛玻璃中切换，图标按四列对齐。 */
+@Composable
+private fun ComposerToolsPanel(
+    panel: ComposerPanel,
+    onPanelChange: (ComposerPanel) -> Unit,
+    tools: List<@Composable () -> Unit>,
+    onEmoji: (String) -> Unit,
+    onSticker: (String) -> Unit,
+): Unit {
+    GlassSurface(Modifier.fillMaxWidth().testTag("chat.tools.panel")) {
+        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FluentSegmentedControl(listOf("功能工具", "表情与贴纸"), panel.ordinal,
+                tags = listOf("chat.tools.tab", "emoji.open")) { onPanelChange(ComposerPanel.entries[it]) }
+            Column(Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState())) {
+                when (panel) {
+                    ComposerPanel.Tools -> tools.chunked(4).forEach { row ->
+                        Row(Modifier.fillMaxWidth()) {
+                            row.forEach { tool ->
+                                Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) { tool() }
+                            }
+                            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
                     }
-                    STICKERS.forEach { st ->
-                        PillBadge(st, Tone.Love, Modifier.clip(CircleShape).clickable { onSticker(st) })
+                    ComposerPanel.Emoji -> FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        EMOJIS.forEach { em ->
+                            Text(em, Modifier.clip(CircleShape).clickable { onEmoji(em) }.padding(6.dp, 4.dp), fontSize = 20.sp)
+                        }
+                        STICKERS.forEach { st ->
+                            PillBadge(st, Tone.Love, Modifier.clip(CircleShape).clickable { onSticker(st) })
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+/** 保持工具图标轻量，并保留可视名称和独立测试索引。 */
+@Composable
+private fun ComposerTool(
+    icon: ImageVector, label: String, tag: String, onDismiss: (() -> Unit)? = null, onClick: () -> Unit,
+): Unit {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        FluentIconButton(icon, label, tag) {
+            onDismiss?.invoke()
+            onClick()
+        }
+        Muted(label, Modifier.padding(horizontal = 2.dp))
+    }
+}
+
+@Preview(widthDp = 360)
+@Composable
+private fun ComposerToolsPreview(): Unit {
+    FluentGlassTheme {
+        ComposerToolsPanel(ComposerPanel.Tools, {}, listOf(
+            { ComposerTool(Icons.Rounded.AttachFile, "相册或文件", "attach") {} },
+            { ComposerTool(Icons.Rounded.PhotoCamera, "拍照", "cam.photo") {} },
+            { ComposerTool(Icons.Rounded.Videocam, "拍视频", "cam.video") {} },
+            { ComposerTool(Icons.Rounded.Image, "Markdown 插图", "md.image") {} },
+        ), {}, {})
     }
 }
 
@@ -2104,25 +2156,13 @@ private fun FullScreenComposerDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        listOf(
-                            "H1" to "# ",
-                            "H2" to "## ",
-                            "B" to "**粗体**",
-                            "I" to "*斜体*",
-                            ">" to "\n> ",
-                            "•" to "\n- ",
-                            "</>" to "\n```\n\n```\n",
-                        ).forEach { (label, snippet) ->
-                            Text(
-                                label,
-                                Modifier.clip(RoundedCornerShape(10.dp))
-                                    .background(p.cardSurface.copy(.8f))
-                                    .border(1.dp, p.borderHighlight.copy(.4f), RoundedCornerShape(10.dp))
-                                    .clickable { onType(draft + snippet) }
-                                    .padding(horizontal = 11.dp, vertical = 6.dp),
-                                fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = p.textPrimary,
-                            )
-                        }
+                        FluentIconButton(Icons.Rounded.FormatBold, "加粗", "md.bold") { onType(draft + "**粗体**") }
+                        FluentIconButton(Icons.Rounded.FormatItalic, "斜体", "md.italic") { onType(draft + "*斜体*") }
+                        FluentIconButton(Icons.Rounded.FormatQuote, "引用段落", "md.quote") { onType(draft + "\n> ") }
+                        listOf("H1" to "# ", "H2" to "## ", "•" to "\n- ", "</>" to "\n```\n\n```\n")
+                            .forEach { (label, snippet) ->
+                                FluentButton(label, ButtonStyle.Ghost) { onType(draft + snippet) }
+                            }
                         if (cycle == null) IconPill(Icons.Rounded.Image, "插图", "fullscreen.img", onClick = onPickMdImage)
                         IconPill(Icons.Rounded.SentimentSatisfiedAlt, "表情", "fullscreen.emoji", showEmojis) { showEmojis = !showEmojis }
                     }
@@ -2188,241 +2228,60 @@ private fun FullScreenComposerDialog(
     }
 }
 
+/** 顶栏唯一的操作菜单，通话类型统一在通话抽屉中选择。 */
 @Composable
 private fun ChatMoreGlassPopover(
     draft: String,
     searching: Boolean,
     mineFocus: Boolean,
-    partnerFocus: Boolean,
-    urgent: Boolean,
     toolsOpen: Boolean,
     writable: Boolean,
     onDismiss: () -> Unit,
+    onDial: () -> Unit,
+    onSchedule: () -> Unit,
     onCommands: () -> Unit,
     onMarkers: () -> Unit,
     onStars: () -> Unit,
     onGif: () -> Unit,
     onToggleSearch: () -> Unit,
     onToggleFocus: () -> Unit,
-    onStartCompanion: (SessionMode) -> Unit,
     onToggleTools: () -> Unit,
-) {
-    val p = LocalFluentPalette.current
+): Unit {
     val density = LocalDensity.current
-    val xOffset = with(density) { 12.dp.roundToPx() }
-    val yOffset = with(density) { 36.dp.roundToPx() }
-    val borderBrush = Brush.verticalGradient(
-        listOf(p.borderHighlight.copy(alpha = 0.72f), p.borderHighlight.copy(alpha = 0.18f)),
-    )
+    val yOffset = with(density) { 40.dp.roundToPx() }
+    val windowHeight = with(density) { LocalWindowInfo.current.containerSize.height.toDp() }
+    val menuHeight = (windowHeight - 100.dp).coerceIn(120.dp, 500.dp)
+    val life = LocalLifeAI.current
     Popup(
         alignment = Alignment.TopEnd,
-        offset = IntOffset(xOffset, yOffset),
+        offset = IntOffset(0, yOffset),
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true),
     ) {
-        Box(Modifier.padding(start = 18.dp, top = 8.dp, end = 12.dp, bottom = 18.dp)) {
-            Surface(
-                modifier = Modifier.width(268.dp),
-                shape = RoundedCornerShape(22.dp),
-                color = p.acrylicSurface.copy(alpha = if (p.dark) 0.90f else 0.92f),
-                shadowElevation = 16.dp,
-                border = BorderStroke(1.dp, borderBrush),
-            ) {
-                Column(
-                    Modifier.verticalScroll(rememberScrollState()).padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (writable) {
-                        val blocked = partnerFocus && !urgent
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            CompanionGlassTile(
-                                icon = Icons.Rounded.Headphones,
-                                title = "一起听",
-                                subtitle = if (blocked) "对方专注中" else "共享音频",
-                                tone = p.primary,
-                                modifier = Modifier.weight(1f),
-                                onClick = { onStartCompanion(SessionMode.Listen) },
-                            )
-                            CompanionGlassTile(
-                                icon = Icons.Rounded.Cast,
-                                title = "一起看",
-                                subtitle = if (blocked) "对方专注中" else "共享投屏",
-                                tone = p.secondary,
-                                modifier = Modifier.weight(1f),
-                                onClick = { onStartCompanion(SessionMode.Watch) },
-                            )
+        GlassSurface(Modifier.width(270.dp).heightIn(max = menuHeight).testTag("chat.more.panel")) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(6.dp)) {
+                if (writable) {
+                    FluentListRow("通话与实时陪伴", subtitle = "语音、视频与陪伴通话", leadingIcon = Icons.Rounded.Call,
+                        tag = "dial", showChevron = true, onClick = onDial)
+                    FluentListRow("定时发送", leadingIcon = Icons.Rounded.Schedule, tag = "chat.scheduled", onClick = onSchedule)
+                    FluentListRow("命令菜单", leadingIcon = Icons.Rounded.AutoAwesome, tag = "chat.commands", onClick = onCommands)
+                    if (life != null && botInput(draft) == null) {
+                        FluentListRow(if (draft.isBlank()) "AI 聊天助手" else "用 AI 编辑草稿",
+                            leadingIcon = Icons.Rounded.AutoAwesome, tag = "chat.ai.draft") {
+                            onDismiss()
+                            life.open("chat", text = draft)
                         }
-                        HorizontalDivider(color = p.borderHighlight.copy(alpha = 0.28f))
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        val life = LocalLifeAI.current
-                        if (writable) GlassPopoverActionRow(
-                            icon = Icons.Rounded.AutoAwesome, label = "助手指令", tone = p.primary,
-                            modifier = Modifier.testTag("chat.commands"), onClick = onCommands,
-                        )
-                        if (writable && life != null && botInput(draft) == null) {
-                            GlassPopoverActionRow(
-                                icon = Icons.Rounded.AutoAwesome,
-                                label = if (draft.isBlank()) "AI 聊天助手" else "用 AI 编辑草稿",
-                                tone = p.primary,
-                                modifier = Modifier.testTag("chat.ai.draft"),
-                                onClick = {
-                                    onDismiss()
-                                    life.open("chat", text = draft)
-                                },
-                            )
-                        }
-                        if (writable) GlassPopoverActionRow(
-                            icon = Icons.Rounded.Notifications,
-                            label = "置顶和提醒",
-                            tone = p.primary,
-                            modifier = Modifier.testTag("chat.markers.open"),
-                            onClick = onMarkers,
-                        )
-                        if (writable) GlassPopoverActionRow(
-                            icon = Icons.Rounded.Gif,
-                            label = "GIF 制作与收藏",
-                            tone = p.primary,
-                            modifier = Modifier.testTag("chat.gif.open"),
-                            onClick = onGif,
-                        )
-                        if (writable) GlassPopoverActionRow(
-                            icon = Icons.Rounded.Star,
-                            label = "聊天收藏",
-                            tone = p.primary,
-                            modifier = Modifier.testTag("chat.stars.open"),
-                            onClick = onStars,
-                        )
-                        GlassPopoverActionRow(
-                            icon = Icons.Rounded.Search,
-                            label = if (searching) "关闭搜索" else "搜索消息",
-                            tone = p.primary,
-                            badge = if (searching) "进行中" else null,
-                            modifier = Modifier.testTag("chat.search.open"),
-                            onClick = onToggleSearch,
-                        )
-                        if (writable) {
-                            GlassPopoverActionRow(
-                                icon = Icons.Rounded.NotificationsOff,
-                                label = if (mineFocus) "结束专注" else "开启专注",
-                                tone = if (mineFocus) p.warning else p.loveAccent,
-                                badge = if (mineFocus) "专注中" else null,
-                                onClick = onToggleFocus,
-                            )
-                        }
-                        GlassPopoverActionRow(
-                            icon = Icons.Rounded.GraphicEq,
-                            label = if (toolsOpen) "收起白噪音" else "白噪音伴奏",
-                            tone = p.secondary,
-                            badge = if (toolsOpen) "已展开" else null,
-                            onClick = onToggleTools,
-                        )
-                    }
+                    FluentListRow("置顶和提醒", leadingIcon = Icons.Rounded.Notifications, tag = "chat.markers.open", onClick = onMarkers)
+                    FluentListRow("GIF 制作与收藏", leadingIcon = Icons.Rounded.Gif, tag = "chat.gif.open", onClick = onGif)
+                    FluentListRow("聊天收藏", leadingIcon = Icons.Rounded.Star, tag = "chat.stars.open", onClick = onStars)
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CompanionGlassTile(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String,
-    tone: Color,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val p = LocalFluentPalette.current
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        color = tone.copy(alpha = if (p.dark) 0.16f else 0.10f),
-        border = BorderStroke(1.dp, tone.copy(alpha = 0.28f)),
-        onClick = onClick,
-    ) {
-        Column(
-            Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box(
-                Modifier.size(32.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(tone.copy(alpha = if (p.dark) 0.28f else 0.18f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(icon, null, Modifier.size(18.dp), tint = tone)
-            }
-            Text(
-                title,
-                color = p.textPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                subtitle,
-                color = p.textSecondary,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun GlassPopoverActionRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    tone: Color,
-    badge: String? = null,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val p = LocalFluentPalette.current
-    Row(
-        modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Box(
-            Modifier.size(30.dp)
-                .clip(RoundedCornerShape(9.dp))
-                .background(tone.copy(alpha = if (p.dark) 0.20f else 0.13f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, null, Modifier.size(17.dp), tint = tone)
-        }
-        Text(
-            label,
-            Modifier.weight(1f),
-            color = p.textPrimary,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (badge != null) {
-            Surface(
-                shape = CircleShape,
-                color = tone.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, tone.copy(alpha = 0.30f)),
-            ) {
-                Text(
-                    badge,
-                    Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                    color = tone,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                FluentListRow(if (searching) "关闭搜索" else "搜索消息", leadingIcon = Icons.Rounded.Search,
+                    badgeText = if (searching) "进行中" else null, tag = "chat.search.open", onClick = onToggleSearch)
+                if (writable) FluentListRow(if (mineFocus) "结束专注" else "开启专注", leadingIcon = Icons.Rounded.NotificationsOff,
+                    badgeText = if (mineFocus) "专注中" else null, tag = "chat.focus", onClick = onToggleFocus)
+                FluentListRow(if (toolsOpen) "收起白噪音" else "白噪音伴奏", leadingIcon = Icons.Rounded.GraphicEq,
+                    badgeText = if (toolsOpen) "已展开" else null, tag = "chat.noise", onClick = onToggleTools)
             }
         }
     }

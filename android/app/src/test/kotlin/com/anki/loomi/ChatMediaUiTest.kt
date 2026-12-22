@@ -94,8 +94,9 @@ class ChatMediaUiTest {
         }
         ui.onNodeWithText("晚上好").assertExists()
         ui.onNodeWithText("Good evening").assertDoesNotExist()
+        node("translation.menu").performClick()
         node("translation.reverse").performClick()
-        node("translation.close").performClick()
+        node("sheet.close").performClick()
         ui.runOnIdle {
             assertTrue(Intent.Translate(TranslationAction.Reverse(target)) in events)
             assertTrue(Intent.Translate(TranslationAction.Close) in events)
@@ -123,7 +124,7 @@ class ChatMediaUiTest {
             assertTrue(events.none { it is Intent.Viewed })
             state = state.copy(translation = view.copy(result = TranslationResult.Translating))
         }
-        node("translation.close").performClick()
+        node("sheet.close").performClick()
         ui.runOnIdle {
             assertTrue(Intent.Translate(TranslationAction.Close) in events)
             state = state.copy(translation = null)
@@ -156,7 +157,7 @@ class ChatMediaUiTest {
             assertTrue(Intent.Voice(VoiceAction.Download(target)) in events)
             state = state.copy(voiceText = VoiceTextView(target, VoiceText.Downloading))
         }
-        node("voiceText.cancel").performClick()
+        node("sheet.close").performClick()
         ui.runOnIdle {
             assertTrue(Intent.Voice(VoiceAction.Close) in events)
             state = state.copy(voiceText = VoiceTextView(target, VoiceText.Engine))
@@ -186,7 +187,7 @@ class ChatMediaUiTest {
         state = received("voice", null).copy(pageReady = true, media = mapOf("raw" to File("/recording.mp4")),
             voiceText = VoiceTextView(target, VoiceText.Engine))
         open()
-        node("voiceText.cancel").performClick()
+        node("sheet.close").performClick()
         ui.runOnIdle {
             assertEquals(listOf(Intent.Voice(VoiceAction.Close)), events.filterIsInstance<Intent.Voice>())
             state = state.copy(voiceText = null)

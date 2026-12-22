@@ -38,7 +38,9 @@ data class State(val partner: Presence? = null, val distance: String = "", val d
     val withdrawal: WithdrawalPhase? = null,
     val meeting: MeetingState? = null, val myArrival: Arrival? = null, val peerArrival: Arrival? = null,
     val finePermission: Boolean = false, val meetingBusy: Boolean = false, val meetingError: String = "",
-    val myStale: Boolean = false, val partnerStale: Boolean = false, val locating: Boolean = false)
+    val myStale: Boolean = false, val partnerStale: Boolean = false, val locating: Boolean = false,
+    /** 下拉刷新仅跟踪首页数据请求，与位置采集状态独立。 */
+    val refreshingHome: Boolean = false)
 sealed interface Intent {
     /** 仅由首页的实际前台生命周期打开。 */
     data class MeetingVisible(val visible: Boolean) : Intent
@@ -268,11 +270,12 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
     }
 
     /** 用户操作和分钟轮询保留原有归档路径。 */
-    private fun reload() {
+    private fun reload(pulled: Boolean = false) {
         loadMeeting()
         loadPositions()
+        val showRefresh = pulled || state.value.refreshingHome
         loading?.cancel()
-        loading = perform {
+        val request = perform {
             val member = sync.member.value
             val archive = sync.archive()
             val sealed = archive.capsules(member.key).orEmpty()
@@ -298,6 +301,13 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
             if (!sync.saveHome(member.key, capsules, wishes)) return@perform
             reduce { copy(questions = questions, capsules = capsules, places = places, wishes = wishes) }
         }
+        loading = request
+        if (showRefresh) {
+            reduce { copy(refreshingHome = true) }
+            request.invokeOnCompletion {
+                if (loading === request) reduce { copy(refreshingHome = false) }
+            }
+        }
     }
     override fun accept(intent: Intent): Unit {
         val d = state.value.draft
@@ -309,7 +319,7 @@ class HomeViewModel(private val api: Api, private val sync: Sync, private val re
             is Intent.MeetingChange -> loadMeeting(intent.request)
             is Intent.Edit -> reduce { copy(draft = intent.value) }
             Intent.Refresh -> {
-                reload()
+                reload(pulled = true)
                 if (state.value.locationShared) accept(Intent.RefreshLocation)
             }
             is Intent.MapVisible -> {

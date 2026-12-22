@@ -111,9 +111,15 @@ private fun MapHeading(s: State, full: Boolean, onRefresh: () -> Unit, onToggle:
             }
         }
         if (s.locating) Muted("刷新中")
-        else IconPill(Icons.Rounded.Refresh, "刷新位置", "$tag.refresh", onClick = onRefresh)
-        if (full) IconPill(Icons.Rounded.Close, "退出全屏", "$tag.close", onClick = onToggle)
-        else IconPill(Icons.Rounded.Fullscreen, "全屏查看地图", "$tag.expand", onClick = onToggle)
+        if (full) {
+            if (!s.locating) FluentIconButton(Icons.Rounded.Refresh, "刷新位置", "$tag.refresh", onClick = onRefresh)
+            FluentIconButton(Icons.Rounded.Close, "退出全屏", "$tag.close", onClick = onToggle)
+        } else {
+            FluentMoreMenu(tag = "$tag.menu", items = listOf(
+                FluentMenuItem("刷新位置", "$tag.refresh", Icons.Rounded.Refresh, enabled = !s.locating, onClick = onRefresh),
+                FluentMenuItem("全屏查看地图", "$tag.expand", Icons.Rounded.Fullscreen, onClick = onToggle),
+            ))
+        }
     }
 }
 

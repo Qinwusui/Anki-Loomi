@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.rememberScrollState
@@ -18,10 +19,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.anki.loomi.designsystem.FluentChip
+import com.anki.loomi.designsystem.FluentMenuItem
+import com.anki.loomi.designsystem.FluentMoreMenu
 import com.anki.loomi.designsystem.Action
 import com.anki.loomi.designsystem.ButtonStyle
 import com.anki.loomi.designsystem.FluentButton
@@ -55,32 +60,21 @@ internal sealed interface CycleEdit {
 @Composable
 internal fun TodayActions(
     book: CycleBook, today: LocalDate, enabled: Boolean,
-    edit: (CycleEdit) -> Unit, save: (CycleBook) -> Unit, modifier: Modifier = Modifier,
+    save: (CycleBook) -> Unit,
 ): Unit {
     val current = remember(book, today) { book.periodAt(today, today) }
-    val now = remember(today) { today.toString() }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-            when {
-                current == null -> FluentButton("今天开始", ButtonStyle.Tonal,
-                    Modifier.weight(1f).testTag("cycle.start"), enabled = enabled) {
-                    save(book.copy(periods = book.periods + CyclePeriod(now)))
-                }
-                current.end.isBlank() -> FluentButton("今天结束", ButtonStyle.Tonal,
-                    Modifier.weight(1f).testTag("cycle.finish"), enabled = enabled) {
-                    save(book.copy(periods = book.periods.map { if (it == current) it.copy(end = now) else it }))
-                }
-                else -> FluentButton("今天已结束", ButtonStyle.Ghost,
-                    Modifier.weight(1f).testTag("cycle.finished"), enabled = false) {}
-            }
-            FluentButton("记录今天", ButtonStyle.Tonal, Modifier.weight(1f).testTag("cycle.log.today"),
-                enabled = enabled) { edit(CycleEdit.Day(book, today)) }
+    val now = today.toString()
+    val modifier = Modifier.fillMaxWidth()
+    when {
+        current == null -> FluentButton("今天开始", ButtonStyle.Primary,
+            modifier.testTag("cycle.start"), enabled = enabled) {
+            save(book.copy(periods = book.periods + CyclePeriod(now)))
         }
-        if (current != null && current.end.isBlank() && current.start < now) {
-            Action("补填结束日期 · ${current.start} 开始", "cycle.finish.edit", enabled) {
-                edit(CycleEdit.Period(book, today, current, fillEnd = true))
-            }
+        current.end.isBlank() -> FluentButton("今天结束", ButtonStyle.Primary,
+            modifier.testTag("cycle.finish"), enabled = enabled) {
+            save(book.copy(periods = book.periods.map { if (it == current) it.copy(end = now) else it }))
         }
+        else -> FluentButton("已结束", ButtonStyle.Ghost, modifier.testTag("cycle.finished"), enabled = false) {}
     }
 }
 
@@ -88,20 +82,24 @@ internal fun TodayActions(
 @Composable
 internal fun CycleActions(
     book: CycleBook, selected: LocalDate, today: LocalDate, enabled: Boolean,
-    edit: (CycleEdit) -> Unit, modifier: Modifier = Modifier,
+    edit: (CycleEdit) -> Unit, card: FluentMenuItem? = null,
 ): Unit {
-    if (selected > today) return
+    if (selected > today && card == null) return
     val current = remember(book, selected, today) { book.periodAt(selected, today) }
     val day = remember(book, selected) { book.days.firstOrNull { it.date == selected.toString() } }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (day != null) Muted("已记录当天感受，点「查看当天」可查看或修改。")
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-            FluentButton(if (current == null) "补录日期" else "修改日期", ButtonStyle.Tonal,
-                Modifier.weight(1f).testTag(if (current == null) "cycle.period.add" else "cycle.period.edit"),
-                enabled = enabled) { edit(CycleEdit.Period(book, selected, current)) }
-            FluentButton(if (day == null) "记录当天" else "查看当天", ButtonStyle.Tonal,
+    if (day != null) Muted("已记录当天感受，点「查看当天」可查看或修改。")
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        if (selected <= today) {
+            FluentButton(if (day == null) "记录当天" else "查看当天", ButtonStyle.Ghost,
                 Modifier.weight(1f).testTag("cycle.log"), enabled = enabled) { edit(CycleEdit.Day(book, selected)) }
-        }
+        } else Spacer(Modifier.weight(1f))
+        FluentMoreMenu(tag = "cycle.day.menu", items = buildList {
+            if (selected <= today) add(FluentMenuItem(
+                if (current == null) "补录日期" else "修改日期",
+                if (current == null) "cycle.period.add" else "cycle.period.edit", enabled = enabled,
+            ) { edit(CycleEdit.Period(book, selected, current)) })
+            if (card != null) add(card)
+        })
     }
 }
 
@@ -159,7 +157,7 @@ internal fun EditButtons(
     if (confirming && delete != null) {
         Muted("确定删除这条记录吗？删除后无法恢复。")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Action("取消", "cycle.delete.cancel") { confirming = false }
+            FluentButton("取消", ButtonStyle.Ghost, Modifier.testTag("cycle.delete.cancel")) { confirming = false }
             FluentButton("确认删除", ButtonStyle.Danger, Modifier.testTag("cycle.delete.confirm"),
                 enabled = enabled, onClick = delete)
         }
@@ -200,19 +198,18 @@ private fun ColumnScope.PeriodForm(
     EditorFields {
         CycleText(if (pickingStart) "请在日历上选择经期第一天。" else "请在日历上选择经期最后一天。")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            FluentButton("开始 · $start", if (pickingStart) ButtonStyle.Primary else ButtonStyle.Ghost,
-                Modifier.testTag("cycle.edit.start")) { pickingStart = true }
-            FluentButton(if (ongoing) "填写结束日期" else "结束 · $end",
-                if (!pickingStart) ButtonStyle.Primary else ButtonStyle.Ghost, Modifier.testTag("cycle.edit.end")) {
+            FluentChip("开始 · $start", selected = pickingStart, tag = "cycle.edit.start",
+                onClick = { pickingStart = true })
+            FluentChip(if (ongoing) "填写结束日期" else "结束 · $end",
+                selected = !pickingStart, tag = "cycle.edit.end", onClick = {
                 ongoing = false
                 pickingStart = false
                 end = maxOf(start, end)
-            }
-            FluentButton("仍在进行", if (ongoing) ButtonStyle.Tonal else ButtonStyle.Ghost,
-                Modifier.testTag("cycle.edit.ongoing")) {
+            })
+            FluentChip("仍在进行", selected = ongoing, tag = "cycle.edit.ongoing", onClick = {
                 ongoing = true
                 pickingStart = true
-            }
+            })
         }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             DateGrid(if (pickingStart) start else end, today) { date ->
@@ -237,7 +234,7 @@ private fun CycleActionsPreview(): Unit {
     val book = remember { CycleBook(periods = listOf(CyclePeriod("2026-12-14"))) }
     FluentGlassTheme {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            TodayActions(book, today, true, {}, {})
+            TodayActions(book, today, true) {}
             CycleActions(book, today.minusDays(8), today, true, {})
         }
     }

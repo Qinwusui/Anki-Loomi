@@ -59,14 +59,16 @@ internal fun QuizDialog(state: QuizState, close: () -> Unit, send: (QuizIntent) 
                 GlassSurface(Modifier.widthIn(max = 520.dp).fillMaxWidth().testTag("life.quiz")) {
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Heading("双人答题", Modifier.weight(1f))
-                            IconPill(Icons.Rounded.Close, "关闭", "quiz.close", onClick = close)
-                        }
                         if (member.writable && member.pair.id.isNotBlank() && member.pair.partnerId.isNotBlank() &&
                             member.uid != member.pair.partnerId) {
-                            QuizPanel(state, send)
-                        } else Muted("请先完成配对，只有双方可以一起玩。")
+                            QuizPanel(state, close, send)
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Heading("双人答题", Modifier.weight(1f))
+                                FluentIconButton(Icons.Rounded.Close, "关闭", "quiz.close", onClick = close)
+                            }
+                            Muted("请先完成配对，只有双方可以一起玩。")
+                        }
                     }
                 }
             }
@@ -76,7 +78,7 @@ internal fun QuizDialog(state: QuizState, close: () -> Unit, send: (QuizIntent) 
 
 /** 同机期间隐藏所有异步内容，收到对方的邀请也不会打断交接。 */
 @Composable
-private fun QuizPanel(state: QuizState, send: (QuizIntent) -> Unit): Unit {
+private fun QuizPanel(state: QuizState, close: () -> Unit, send: (QuizIntent) -> Unit): Unit {
     var kind by remember { mutableStateOf(QuizKind.Match) }
     var sample by remember { mutableIntStateOf(0) }
     var custom by remember { mutableStateOf(false) }
@@ -90,14 +92,41 @@ private fun QuizPanel(state: QuizState, send: (QuizIntent) -> Unit): Unit {
         return question.takeIf { it.validQuizText(160) }
     }
     val step = turn
-    if (step != null && step !is Turn.Shown && step !is Turn.Skipped) {
+    val localInProgress = step != null && step !is Turn.Shown && step !is Turn.Skipped
+    val book = state.book
+    val open = book?.open
+    val finished = book?.rounds.orEmpty().filter { it.phase != QuizPhase.Open }
+    var more by remember(book?.revision) { mutableStateOf(false) }
+    val history = if (open == null && step == null) finished.drop(1) else finished
+    val valid = question.validQuizText(160)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Heading("双人答题", Modifier.weight(1f))
+        if (!localInProgress) FluentMoreMenu(buildList {
+            if (book != null && open == null) {
+                add(FluentMenuItem("邀请对方稍后答题", "quiz.invite", enabled = valid && !state.busy) {
+                    val latest = checkedQuestion() ?: return@FluentMenuItem
+                    turn = null
+                    send(QuizIntent.Send(book, QuizRequest(book.couple, QuizAction.Invite, book.revision, kind = kind, question = latest)))
+                })
+            }
+            add(FluentMenuItem("换一题", "quiz.next") {
+                sample = (sample + 1) % kind.examples.size
+                custom = false
+                turn = null
+            })
+            add(FluentMenuItem("刷新邀请和结果", "quiz.refresh", enabled = !state.busy) { send(QuizIntent.Refresh) })
+            if (history.isNotEmpty()) {
+                add(FluentMenuItem(if (more) "收起之前的题" else "查看之前的题", "quiz.history") { more = !more })
+            }
+        }, tag = "quiz.menu")
+        FluentIconButton(Icons.Rounded.Close, "关闭", "quiz.close", onClick = close)
+    }
+    if (localInProgress) {
         LocalTurn(step, question) { turn = it }
         return
     }
     if (step is Turn.Shown) Result(step.result, local = true)
     if (step is Turn.Skipped) Muted("本题已跳过，答案已清除", Modifier.testTag("quiz.skipped"))
-    val book = state.book
-    val open = book?.open
     // 上层由会话、配对、可写状态分隔。临时失败只保留同题文本，重新核权前不挂载编辑器。
     // 进入同机步骤会从上方提前返回，此处的异步草稿随之销毁。
     var remoteAnswer by remember(LocalMember.current.key, state.draftRound) { mutableStateOf("") }
@@ -118,22 +147,18 @@ private fun QuizPanel(state: QuizState, send: (QuizIntent) -> Unit): Unit {
     if (state.failed) Muted(if (book == null) "无法读取邀请，可刷新重试或先同机玩。" else "变更未确认，请核对后重试。")
     if (book == null) Muted(if (state.busy) "正在核对邀请…" else "仅本机 · 异步邀请需要联网并由服务端支持。")
     else Muted("已同步 · 仅配对双方可见，保留最近三题。")
-    LifeButton("刷新邀请和结果", "quiz.refresh", enabled = !state.busy) { send(QuizIntent.Refresh) }
-    val finished = book?.rounds.orEmpty().filter { it.phase != QuizPhase.Open }
-    var more by remember(book?.revision) { mutableStateOf(false) }
     if (open == null && step == null) finished.firstOrNull()?.let { Previous(it) }
-    val history = if (open == null && step == null) finished.drop(1) else finished
-    if (history.isNotEmpty()) {
-        LifeButton(if (more) "收起之前的题" else "查看之前的题", "quiz.history") { more = !more }
-        if (more) history.forEach { Previous(it) }
-    }
+    if (more) history.forEach { Previous(it) }
 
     Heading(if (open == null) "选一道题" else "也可以同机轮流玩")
-    FluentSegmentedControl(remember { QuizKind.entries.map { it.label } }, kind.ordinal,
-        tags = remember { QuizKind.entries.map { "quiz.$it" } }) {
-        kind = QuizKind.entries[it]
-        sample = 0
-        turn = null
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        QuizKind.entries.forEach { option ->
+            FluentChip(option.label, selected = kind == option, tag = "quiz.$option", onClick = {
+                kind = option
+                sample = 0
+                turn = null
+            })
+        }
     }
     // 编辑器固定在原位，推荐题可以直接改，换题仍能找回本人写的题目。
     QuizInput("自建题目（最多 160 字）", if (custom) draft else question, "quiz.prompt") {
@@ -141,28 +166,13 @@ private fun QuizPanel(state: QuizState, send: (QuizIntent) -> Unit): Unit {
         custom = true
         turn = null
     }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        LifeButton("换一题", "quiz.next", Modifier.weight(1f)) {
-            sample = (sample + 1) % kind.examples.size
-            custom = false
-            turn = null
-        }
-        LifeButton(if (custom) "用推荐题" else "自建题", "quiz.custom", Modifier.weight(1f)) {
-            custom = !custom
-            turn = null
-        }
-    }
+    FluentChip(if (custom) "用推荐题" else "自建题", selected = custom, tag = "quiz.custom", onClick = {
+        custom = !custom
+        turn = null
+    })
     Muted("独立作答，两人都提交后揭晓。揭晓前任何一人都能跳过整题并清除答案。")
-    val valid = question.validQuizText(160)
-    FluentButton("本机轮流玩", ButtonStyle.Love, Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("quiz.local"),
+    FluentButton("本机轮流玩", ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("quiz.local"),
         enabled = valid, onClick = { if (checkedQuestion() != null) turn = Turn.First })
-    if (book != null && open == null) {
-        LifeButton("邀请对方稍后答题", "quiz.invite", enabled = valid && !state.busy) {
-            val latest = checkedQuestion() ?: return@LifeButton
-            turn = null
-            send(QuizIntent.Send(book, QuizRequest(book.couple, QuizAction.Invite, book.revision, kind = kind, question = latest)))
-        }
-    }
 }
 
 /** 第一位交卷后只保留内存值；交接时销毁输入法连接，下一位使用新的安全编辑器。 */
@@ -178,7 +188,7 @@ private fun LocalTurn(turn: Turn, question: String, next: (Turn) -> Unit): Unit 
         }
         is Turn.Handoff -> {
             Heading("答案已隐藏，请把手机交给对方")
-            LifeButton("我已接过手机", "quiz.handoff") { next(Turn.Second(turn.first)) }
+            FluentButton("我已接过手机", ButtonStyle.Primary, Modifier.testTag("quiz.handoff")) { next(Turn.Second(turn.first)) }
         }
         is Turn.Second -> {
             Heading("第二位作答")
@@ -228,13 +238,13 @@ private fun Answer(busy: Boolean, label: String, current: () -> String, edit: (S
 /** 两种玩法均明确跳过的影响范围。 */
 @Composable
 private fun Skip(busy: Boolean, skip: () -> Unit): Unit {
-    LifeButton("跳过整题并清除双方答案", "quiz.skip", enabled = !busy, click = skip)
+    FluentButton("跳过整题并清除双方答案", ButtonStyle.Ghost, Modifier.testTag("quiz.skip"), enabled = !busy, onClick = skip)
 }
 
 /** 只有揭晓结果才能进入历史展示。 */
 @Composable
 private fun Previous(round: QuizRound): Unit {
-    Heading("${round.kind.label} · ${round.question}")
+    FluentListRow(round.question, subtitle = round.kind.label)
     when (round.phase) {
         QuizPhase.Skipped -> Muted("整题已跳过，答案已清除")
         QuizPhase.Revealed -> round.answers?.let { Result(it, false) }
@@ -253,5 +263,5 @@ private fun Result(answers: QuizAnswers, local: Boolean): Unit {
 @Preview
 @Composable
 private fun QuizPreview(): Unit {
-    FluentGlassTheme { Column { QuizPanel(QuizState()) {} } }
+    FluentGlassTheme { Column { QuizPanel(QuizState(), {}) {} } }
 }

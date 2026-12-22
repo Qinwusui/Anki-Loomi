@@ -5,6 +5,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -55,10 +56,11 @@ internal fun CycleSheet(s: CycleState, close: () -> Unit, send: (CycleAction) ->
         s.form != null -> "新建周期账单"
         else -> "周期账单 · ${s.count} 笔待核对"
     }
-    val back: () -> Unit = {
-        if (s.form != null && s.rules.isNotEmpty()) send(CycleAction.Back) else close()
-    }
-    FluentSheet(title, back, Modifier.testTag("cycle.sheet"), sheetGesturesEnabled = false) {
+    val onBack: (() -> Unit)? = if (s.form != null && s.rules.isNotEmpty()) {
+        { send(CycleAction.Back) }
+    } else null
+    val dismiss: () -> Unit = { if (!s.busy || onBack == null) close() }
+    FluentSheet(title, dismiss, Modifier.testTag("cycle.sheet"), sheetGesturesEnabled = false, onBack = onBack) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.86f).imePadding(), Arrangement.spacedBy(10.dp)) {
             Muted("仅本机 · 到期只生成本人草稿。后台可能延迟，打开账本会补算。")
             if (s.error.isNotEmpty()) Text(s.error, Modifier.testTag("cycle.error"))
@@ -96,16 +98,15 @@ private fun ColumnScope.CycleEditor(s: CycleState, form: CycleForm, send: (Cycle
         FluentInput("金额", form.amount, Modifier.testTag("cycle.amount")) { edit(form.copy(amount = it)) }
         Actions {
             for (income in listOf(false, true)) {
-                FluentButton(if (income) "收入" else "支出",
-                    if (income == form.income) ButtonStyle.Tonal else ButtonStyle.Ghost,
-                    Modifier.testTag("cycle.income.$income")) { edit(form.copy(income = income)) }
+                FluentChip(if (income) "收入" else "支出", income == form.income,
+                    onClick = { edit(form.copy(income = income)) }, tag = "cycle.income.$income")
             }
         }
         if (s.editing == null) {
             Actions {
                 for (frequency in Frequency.entries) {
-                    FluentButton(frequency.label, if (frequency == form.frequency) ButtonStyle.Tonal else ButtonStyle.Ghost,
-                        Modifier.testTag("cycle.frequency.$frequency")) { edit(form.copy(frequency = frequency)) }
+                    FluentChip(frequency.label, frequency == form.frequency,
+                        onClick = { edit(form.copy(frequency = frequency)) }, tag = "cycle.frequency.$frequency")
                 }
             }
             FluentInput("首期日期（年-月-日）", form.anchor, Modifier.testTag("cycle.anchor")) {
@@ -115,9 +116,8 @@ private fun ColumnScope.CycleEditor(s: CycleState, form: CycleForm, send: (Cycle
         } else Muted("仅修改 ${form.anchor} 的草稿，后续各期保持不变。")
         Actions {
             for (account in s.accounts) {
-                FluentButton("${account.name} · ${account.currency}",
-                    if (form.accountId == account.id) ButtonStyle.Tonal else ButtonStyle.Ghost,
-                    Modifier.testTag("cycle.account.${account.id}")) { edit(form.copy(accountId = account.id)) }
+                FluentChip("${account.name} · ${account.currency}", form.accountId == account.id,
+                    onClick = { edit(form.copy(accountId = account.id)) }, tag = "cycle.account.${account.id}")
             }
         }
         FluentInput("分类（选填）", form.category, Modifier.testTag("cycle.category")) {
@@ -136,23 +136,37 @@ private fun RuleSummary(rule: CycleRule, s: CycleState, send: (CycleAction) -> U
     val deferred = rule.deferred.isNotEmpty() || (!rule.paused && rule.date(rule.next) <= s.today)
     val template = rule.template
     var deleting by remember(rule.id) { mutableStateOf(false) }
-    Heading("${template.name} · ${rule.frequency.label} · ${template.direction} ${template.currency} ${money(template.amount)}")
-    Muted(when {
+    val status = when {
         rule.paused && deferred -> "已暂停 · 恢复后继续补算暂停前的账单"
         rule.paused -> "已暂停 · 恢复时从当天起算"
         deferred -> "尚有到期账单，处理已有草稿后继续补算"
         else -> "下期 ${rule.date(rule.next)}"
-    })
-    Actions {
-        Action(if (rule.paused) "恢复" else "暂停", "cycle.pause.${rule.id}", !busy) {
-            send(CycleAction.Pause(rule.id, !rule.paused))
-        }
-        if (rule.pending.isEmpty() && !deferred) {
-            Action(if (deleting) "确认删除规则" else "删除规则", "cycle.remove.${rule.id}", !busy) {
-                if (deleting) send(CycleAction.Remove(rule.id)) else deleting = true
-            }
-            if (deleting) Action("取消", "cycle.keep.${rule.id}") { deleting = false }
-        }
+    }
+    val canRemove = rule.pending.isEmpty() && !deferred
+    FluentListRow(template.name,
+        subtitle = "${rule.frequency.label} · ${template.direction} ${template.currency} ${money(template.amount)}\n$status",
+        tag = "cycle.rule.${rule.id}", trailing = {
+            FluentMoreMenu(buildList {
+                add(FluentMenuItem(if (rule.paused) "恢复" else "暂停", "cycle.pause.${rule.id}") {
+                    send(CycleAction.Pause(rule.id, !rule.paused))
+                })
+                if (canRemove) add(FluentMenuItem("删除规则", "cycle.remove.${rule.id}", destructive = true) { deleting = true })
+            }, tag = "cycle.menu.${rule.id}", label = "规则操作", enabled = !busy)
+        })
+    if (deleting && canRemove) {
+        AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Heading("删除周期规则？") },
+            text = { Text(template.name) },
+            dismissButton = { FluentButton("取消", ButtonStyle.Ghost, Modifier.testTag("cycle.keep.${rule.id}")) { deleting = false } },
+            confirmButton = {
+                FluentButton("确认删除规则", ButtonStyle.Danger, Modifier.testTag("cycle.remove.confirm.${rule.id}"),
+                    enabled = !busy) {
+                    deleting = false
+                    send(CycleAction.Remove(rule.id))
+                }
+            },
+        )
     }
 }
 
@@ -168,24 +182,28 @@ private fun CyclePreview(s: CycleState, rule: CycleRule, draft: CycleDraft, send
         "shared" -> "共同账 · ${target.name}"
         else -> "原账户不可用，请只改本次"
     }
-    Text("${rule.date(draft.number)} · ${value.name} · ${value.category}\n" +
-        "$account · ${value.direction} ${value.currency} ${money(value.amount)}\n确认入账后双方可见",
-        Modifier.testTag("cycle.preview.$suffix"))
-    if (draft.stage == Stage.Uncertain) {
-        Muted("结果待核对。请先到在线账本核对流水，再选择是否恢复草稿。")
-        Actions {
-            Action("已入账，移除草稿", "cycle.skip.$suffix", !s.busy) { send(CycleAction.Skip(item)) }
-            Action("确认未入账，恢复", "cycle.reopen.$suffix", !s.busy) { send(CycleAction.Reopen(item)) }
-        }
-    } else {
-        val due = rule.date(draft.number)
+    val due = rule.date(draft.number)
+    val uncertain = draft.stage == Stage.Uncertain
+    FluentListRow("$due · ${value.name} · ${value.category}",
+        subtitle = "$account · ${value.direction} ${value.currency} ${money(value.amount)}",
+        tag = "cycle.preview.$suffix", trailing = {
+            val items = if (uncertain) listOf(
+                FluentMenuItem("已入账，移除草稿", "cycle.skip.$suffix") { send(CycleAction.Skip(item)) },
+                FluentMenuItem("确认未入账，恢复", "cycle.reopen.$suffix") { send(CycleAction.Reopen(item)) },
+            ) else listOf(
+                FluentMenuItem("确认入账", "cycle.confirm.$suffix", enabled = target != null && due <= s.today) {
+                    send(CycleAction.Confirm(item))
+                },
+                FluentMenuItem("只改本次", "cycle.edit.$suffix") { send(CycleAction.Edit(item)) },
+                FluentMenuItem("跳过", "cycle.skip.$suffix") { send(CycleAction.Skip(item)) },
+            )
+            FluentMoreMenu(items, tag = "cycle.draft.menu.$suffix", label = "草稿操作", enabled = !s.busy)
+        })
+    Muted("确认入账后双方可见", Modifier.testTag("cycle.visibility.$suffix"))
+    if (uncertain) Muted("结果待核对。请先到在线账本核对流水，再选择是否恢复草稿。")
+    else {
         if (due > s.today) Muted("当地日期尚未到期，$due 起可确认入账", Modifier.testTag("cycle.early.$suffix"))
         if (draft.stage == Stage.Failed) Muted("入账失败，核对账户和金额后可重试。")
-        Actions {
-            Action("确认入账", "cycle.confirm.$suffix", !s.busy && target != null && due <= s.today) { send(CycleAction.Confirm(item)) }
-            Action("只改本次", "cycle.edit.$suffix", !s.busy) { send(CycleAction.Edit(item)) }
-            Action("跳过", "cycle.skip.$suffix", !s.busy) { send(CycleAction.Skip(item)) }
-        }
     }
 }
 

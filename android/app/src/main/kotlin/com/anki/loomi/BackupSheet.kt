@@ -8,7 +8,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -55,10 +54,11 @@ internal fun BackupRoute(member: Membership, sid: String, register: (Set<LockAre
 internal fun BackupSheet(state: BackupState, edit: (BackupState) -> Unit, close: () -> Unit, proceed: () -> Unit): Unit {
     var expanded by remember(state.restore, state.file) { mutableStateOf(state.file != null && state.preview == null) }
     val lock = LocalLock.current
-    FluentSheet("加密备份与恢复", close, Modifier.testTag("backup.sheet")) {
-        if (!state.busy) FluentSegmentedControl(listOf("创建备份", "从文件恢复"), if (state.restore) 1 else 0,
-            Modifier.fillMaxWidth(), listOf("backup.export", "backup.restore")) {
-            if ((it == 1) != state.restore) edit(BackupState(restore = it == 1))
+    FluentSheet("加密备份与恢复", close, Modifier.testTag("backup.sheet"), onBack = close, backTag = "backup.close") {
+        if (!state.busy) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FluentChip("创建备份", !state.restore, { if (state.restore) edit(BackupState()) }, tag = "backup.export")
+            FluentChip("从文件恢复", state.restore, { if (!state.restore) edit(BackupState(restore = true)) },
+                tag = "backup.restore")
         }
         Muted("仅限原账号和原配对，需联网核实。已同步资料只比较摘要，以服务器为准。")
         if (state.restore) Muted("预览和确认时会将日程、待办、家务、便签的候选编号交给恋屿核对发布历史，不发送草稿正文。无法核实会跳过。")
@@ -76,21 +76,19 @@ internal fun BackupSheet(state: BackupState, edit: (BackupState) -> Unit, close:
                 if (!state.restore && state.repeat.isNotEmpty() && state.repeat != state.password) Muted("两次口令不一致")
             }
             if (!state.restore || state.file != null) {
-                val title = if (expanded) "收起模块" else "选择模块（已选 ${state.parts.size} 项）"
-                Action(title, "backup.modules") { expanded = !expanded }
+                FluentListRow(if (expanded) "收起模块" else "选择模块", subtitle = "已选 ${state.parts.size} 项",
+                    tag = "backup.modules", showChevron = true) { expanded = !expanded }
                 if (!expanded) Muted("默认不选媒体和助手个人记忆。可按模块调整。")
                 else {
                     for (part in Part.entries) {
                         if (state.file != null && part !in state.file.parts) continue
                         val selected = part in state.parts
                         val enabled = part != Part.Media || Part.Favorites in state.parts || Part.Chat in state.parts
-                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("backup.part.$part")
-                            .toggleable(selected, enabled = enabled, role = Role.Checkbox) { include ->
-                                edit(state.copy(parts = if (include) state.parts + part else state.parts - part))
-                            }, verticalAlignment = Alignment.CenterVertically) {
+                        FluentListRow(part.label, Modifier.toggleable(selected, enabled = enabled, role = Role.Checkbox) { include ->
+                            edit(state.copy(parts = if (include) state.parts + part else state.parts - part))
+                        }, enabled = enabled, tag = "backup.part.$part", trailing = {
                             Checkbox(checked = selected, enabled = enabled, onCheckedChange = null)
-                            Text(part.label, Modifier.padding(start = 10.dp))
-                        }
+                        })
                     }
                     Muted("媒体随收藏或聊天选择。手动分享作品不受影响。系统日历、聊天关联与未核实的来源不会带入。")
                 }
@@ -115,7 +113,6 @@ internal fun BackupSheet(state: BackupState, edit: (BackupState) -> Unit, close:
                     enabled = state.ready, onClick = proceed)
             }
         }
-        Action(if (state.busy || state.file != null) "取消" else "关闭", "backup.close", onClick = close)
     }
 }
 

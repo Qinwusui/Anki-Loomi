@@ -75,7 +75,6 @@ class BudgetPanelTest {
         ui.runOnIdle {
             model.accept(BudgetAction.Refresh(member, state))
         }
-        ui.onNodeWithTag("finance.list").performScrollToNode(hasTestTag("finance.tools"))
         click("finance.tools")
         click("budget.open")
         ui.onNodeWithTag("budget.day").assertDoesNotExist()
@@ -96,7 +95,6 @@ class BudgetPanelTest {
             }
         }
         ui.runOnIdle { model.accept(BudgetAction.Refresh(member, state)) }
-        ui.onNodeWithTag("finance.list").performScrollToNode(hasTestTag("finance.tools"))
         click("finance.tools")
         click("reconcile.open")
         click("reconcile.refunds")
@@ -141,6 +139,7 @@ class BudgetPanelTest {
         ui.runOnIdle { assertEquals("pay", codec.decodeFromString<BudgetBook>(snapshot!!.payload).refunds["receive"]) }
         ui.onNodeWithTag("budget.result").assertTextContains("29.00", substring = true)
         click("budget.refunds")
+        click("budget.income.menu.receive")
         click("budget.unlink.receive")
         ui.runOnIdle { assertTrue(codec.decodeFromString<BudgetBook>(snapshot!!.payload).refunds.isEmpty()) }
     }

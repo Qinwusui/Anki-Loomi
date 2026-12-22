@@ -114,10 +114,10 @@ internal fun LineBoard(record: LineRecord, playable: Boolean, ready: Boolean, pl
                 val y = current / n + dy
                 if (x in 0 until n && y in 0 until n) selected = y * n + x
             }
-            LifeButton("左", "lines.left", Modifier.widthIn(min = 48.dp), cursor % n > 0) { shift(-1, 0) }
-            LifeButton("上", "lines.up", Modifier.widthIn(min = 48.dp), cursor >= n) { shift(0, -1) }
-            LifeButton("下", "lines.down", Modifier.widthIn(min = 48.dp), cursor < n * (n - 1)) { shift(0, 1) }
-            LifeButton("右", "lines.right", Modifier.widthIn(min = 48.dp), cursor % n < n - 1) { shift(1, 0) }
+            FluentButton("左", ButtonStyle.Ghost, Modifier.widthIn(min = 48.dp).testTag("lines.left"), enabled = cursor % n > 0) { shift(-1, 0) }
+            FluentButton("上", ButtonStyle.Ghost, Modifier.widthIn(min = 48.dp).testTag("lines.up"), enabled = cursor >= n) { shift(0, -1) }
+            FluentButton("下", ButtonStyle.Ghost, Modifier.widthIn(min = 48.dp).testTag("lines.down"), enabled = cursor < n * (n - 1)) { shift(0, 1) }
+            FluentButton("右", ButtonStyle.Ghost, Modifier.widthIn(min = 48.dp).testTag("lines.right"), enabled = cursor % n < n - 1) { shift(1, 0) }
         }
     }
     if (aim != null || kind == LineKind.Five) {

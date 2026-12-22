@@ -22,15 +22,19 @@ class CacheSheetTest {
     @get:Rule val ui = createComposeRule()
 
     @Test fun filterCancelAndConfirmThenEnableLimit(): Unit {
+        var refreshes = 0
         val submitted = mutableListOf<CacheFilter>()
         val policies = mutableListOf<CacheRule>()
         ui.setContent {
             FluentGlassTheme {
                 CacheOptions(CacheRule(), { if (it.scope == CacheScope.Chat) 12L else 20L },
-                    submitted::add, policies::add, {})
+                    submitted::add, policies::add, {}, refresh = { refreshes++ })
             }
         }
         fun click(tag: String): Unit { ui.onNodeWithTag("cache.$tag").performScrollTo().performClick() }
+        ui.onNodeWithTag("cache.menu").performClick()
+        ui.onNodeWithTag("cache.refresh").performClick()
+        ui.runOnIdle { assertEquals(1, refreshes) }
         click("Chat")
         ui.onNodeWithTag("cache.estimate").assertTextContains("12 B", substring = true)
         val date = ui.onNodeWithTag("cache.date")
@@ -38,7 +42,7 @@ class CacheSheetTest {
         ui.onNodeWithTag("cache.clear").assertIsNotEnabled()
         date.performTextClearance()
         click("clear")
-        click("cancel")
+        ui.onNodeWithTag("cache.cancel").performClick()
         ui.runOnIdle { assertTrue(submitted.isEmpty()) }
         click("clear")
         click("confirm")

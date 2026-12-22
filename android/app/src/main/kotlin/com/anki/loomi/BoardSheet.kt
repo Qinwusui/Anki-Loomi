@@ -3,6 +3,10 @@ package com.anki.loomi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -86,7 +90,43 @@ internal fun BoardSheet(book: BoardBook, uid: String, online: Boolean, notice: S
         prompt = action
     }
     val scroll = rememberScrollState()
-    FluentSheet("双人白板", close, Modifier.testTag("board.sheet"), sheetGesturesEnabled = false) {
+    FluentSheet("双人白板", close, Modifier.testTag("board.sheet"), sheetGesturesEnabled = false,
+        onBack = when {
+            confirm != null -> ({ confirm = null })
+            prompt != null -> ({ prompt = null })
+            else -> null
+        }, backTag = if (confirm != null) "board.cancel" else "board.cancelName", headerActions = {
+            FluentMoreMenu(tag = "board.menu", items = buildList {
+                add(FluentMenuItem("新建", "board.new") { named(BoardPrompt.New) })
+                if (versions.isNotEmpty()) add(FluentMenuItem(if (history == null) "历史" else "回到当前", "board.history") {
+                    selectedVersion = if (history == null) versions.last().op.id else null
+                })
+                if (board.isNotEmpty()) add(FluentMenuItem("导图或发到聊天", "board.export") { preview(view.ink) })
+                if (history != null) add(FluentMenuItem("另存", "board.copy") { named(BoardPrompt.Copy) })
+                if (!online || notice.isNotEmpty()) add(FluentMenuItem("重试", "board.retry", onClick = retry))
+                if (board.isNotEmpty() && history == null) {
+                    if (conflicts.isNotEmpty()) {
+                        add(FluentMenuItem("预览旧稿", "board.old") { preview(book.recovery(board).ink) })
+                        add(FluentMenuItem("另存旧稿", "board.recover") { named(BoardPrompt.Recover) })
+                    }
+                    if (local && online) add(FluentMenuItem("同步此板", "board.publish") { confirm = BoardPrompt.Publish })
+                    if (pending.isEmpty()) {
+                        val proposal = view.proposal
+                        if (proposal == null) add(FluentMenuItem("申请清空", "board.ask", destructive = true, enabled = online) {
+                            confirm = BoardPrompt.Ask
+                        }) else {
+                            val mine = proposal.actor == uid
+                            if (!mine) add(FluentMenuItem("同意清空", "board.clear", destructive = true, enabled = online) {
+                                confirm = BoardPrompt.Clear
+                            })
+                            add(FluentMenuItem(if (mine) "撤回申请" else "保留画面", "board.reject", enabled = online) {
+                                confirm = BoardPrompt.Reject
+                            })
+                        }
+                    }
+                }
+            })
+        }) {
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(scroll),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val status = when {
@@ -96,15 +136,9 @@ internal fun BoardSheet(book: BoardBook, uid: String, online: Boolean, notice: S
                 !online -> "仅本机缓存 · 联网后刷新"
                 else -> "已同步 · 双方可见"
             }
-            Actions {
-                if (board.isNotEmpty()) Action(view.name, "board.choose") { picker = !picker }
-                Action("新建", "board.new") { named(BoardPrompt.New) }
-                if (versions.isNotEmpty()) Action(if (history == null) "历史" else "回到当前", "board.history") {
-                    selectedVersion = if (history == null) versions.last().op.id else null
-                }
-            }
-            if (picker) Actions {
-                for (choice in boards) Action(choice.name, "board.pick.${choice.id}") {
+            if (board.isNotEmpty()) FluentListRow(view.name, showChevron = true, tag = "board.choose") { picker = !picker }
+            if (picker) for (choice in boards) {
+                FluentListRow(choice.name, tag = "board.pick.${choice.id}") {
                     selected = choice.id
                     picker = false
                 }
@@ -114,7 +148,8 @@ internal fun BoardSheet(book: BoardBook, uid: String, online: Boolean, notice: S
                     if (it.codePointCount(0, it.length) <= 40) title = it
                 }
                 Actions {
-                    Action(if (prompt == BoardPrompt.New) "创建" else "另存为新画板", "board.create", title.trim().validBoardName()) {
+                    FluentButton(if (prompt == BoardPrompt.New) "创建" else "另存为新画板", ButtonStyle.Primary,
+                        Modifier.testTag("board.create"), enabled = title.trim().validBoardName()) {
                         val name = title.trim()
                         val action = prompt
                         if (action == BoardPrompt.Recover) {
@@ -136,48 +171,51 @@ internal fun BoardSheet(book: BoardBook, uid: String, online: Boolean, notice: S
                         selectedVersion = null
                         prompt = null
                     }
-                    Action("取消", "board.cancelName") { prompt = null }
                 }
             }
             Muted(status)
             if (notice.isNotEmpty()) Muted(notice)
             if (!online && !book.supported) Muted("离线或服务暂未支持，本机作品需在联网后确认同步")
-            if (!online || notice.isNotEmpty()) Action("重试", "board.retry", onClick = retry)
             if (book.example) {
                 Muted("示例 · 一起画今晚的月亮。橡皮可擦双方的笔画，撤销只回退自己的一笔。")
-                Action("跳过示例", "board.skip") { edit { it.copy(example = false) } }
+                FluentListRow("跳过示例", tag = "board.skip") { edit { it.copy(example = false) } }
             }
             if (board.isEmpty()) return@Column
             if (editable) {
-                Actions {
-                    Action(if (erase) "切回画笔" else "画笔 · ${BoardColor.entries[color].label}", "board.brush") {
-                        if (erase) erase = false else brush = !brush
-                    }
-                    Action(if (erase) "橡皮 ✓" else "橡皮", "board.eraser") { erase = !erase; brush = false }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FluentChip(if (erase) "切回画笔" else "画笔 · ${BoardColor.entries[color].label}",
+                        selected = brush && !erase, tag = "board.brush", onClick = {
+                            if (erase) erase = false else brush = !brush
+                        })
+                    FluentChip("橡皮", selected = erase, tag = "board.eraser", onClick = { erase = !erase; brush = false })
                     val undo = view.undo(uid)
-                    Action("撤销", "board.undo", undo != null) {
+                    FluentIconButton(Icons.AutoMirrored.Rounded.Undo, "撤销", "board.undo", enabled = undo != null) {
                         if (undo != null) command(BoardOp(BoardKind.Undo, messageKey(), board, view.epoch, target = undo.op.id))
                     }
                 }
                 if (brush) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for (tone in BoardColor.entries) Action(tone.label, "board.color.${tone.ordinal}") { color = tone.ordinal }
+                        for (tone in BoardColor.entries) FluentChip(tone.label, color == tone.ordinal,
+                            { color = tone.ordinal }, tag = "board.color.${tone.ordinal}")
                     }
-                    Actions {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         for ((size, label) in listOf(4 to "细", 8 to "中", 20 to "粗"))
-                            Action(if (width == size) "$label ✓" else label, "board.width.$size") { width = size }
+                            FluentChip(label, width == size, { width = size }, tag = "board.width.$size")
                     }
                 }
             }
             if (history != null) {
                 val localIndex = versionIndex + 1 - (versions.size - pending.size)
                 val version = if (history.seq > 0L) "版本 ${history.seq}" else "本机记录 $localIndex / ${pending.size}"
-                Muted("$version · ${if (history.actor == uid) "我" else "对方"} · ${history.op.label()}")
-                Actions {
-                    Action("上一版", "board.previous", versionIndex > 0) { selectedVersion = versions[versionIndex - 1].op.id }
-                    Action("下一版", "board.next", versionIndex < versions.lastIndex) { selectedVersion = versions[versionIndex + 1].op.id }
-                    Action("另存", "board.copy") { named(BoardPrompt.Copy) }
-                }
+                FluentListRow(version, subtitle = "${if (history.actor == uid) "我" else "对方"} · ${history.op.label()}",
+                    trailing = {
+                        FluentIconButton(Icons.Rounded.ChevronLeft, "上一版", "board.previous", enabled = versionIndex > 0) {
+                            selectedVersion = versions[versionIndex - 1].op.id
+                        }
+                        FluentIconButton(Icons.Rounded.ChevronRight, "下一版", "board.next", enabled = versionIndex < versions.lastIndex) {
+                            selectedVersion = versions[versionIndex + 1].op.id
+                        }
+                    })
             }
             if (editable) key(board) {
                 BoardPad(view.ink, width, color, erase) { points ->
@@ -188,35 +226,18 @@ internal fun BoardSheet(book: BoardBook, uid: String, online: Boolean, notice: S
                         points = points, color = color, width = width), view.version)
                 }
             } else BoardPad(view.ink)
-            Action("导图或发到聊天", "board.export") { preview(view.ink) }
             if (history != null) return@Column
-            if (conflicts.isNotEmpty()) {
-                val old = remember(book, board) { book.recovery(board) }
-                Muted("旧版未同步的笔画已隔离，可预览后另存，原板不受影响。")
-                Actions {
-                    Action("预览旧稿", "board.old") { preview(old.ink) }
-                    Action("另存旧稿", "board.recover") { named(BoardPrompt.Recover) }
-                }
-            }
-            if (local && online) Action("同步此板", "board.publish") { confirm = BoardPrompt.Publish }
-            if (pending.isEmpty()) {
-                val proposal = view.proposal
-                if (proposal == null) Action("申请清空", "board.ask", online) { confirm = BoardPrompt.Ask }
-                else {
-                    val mine = proposal.actor == uid
-                    Muted(if (mine) "等待对方同意，继续绘画会取消申请" else "对方希望清空此版本，继续绘画会取消申请")
-                    Actions {
-                        if (!mine) Action("同意清空", "board.clear", online) { confirm = BoardPrompt.Clear }
-                        Action(if (mine) "撤回申请" else "保留画面", "board.reject", online) { confirm = BoardPrompt.Reject }
-                    }
-                }
+            if (conflicts.isNotEmpty()) Muted("旧版未同步的笔画已隔离，可预览后另存，原板不受影响。")
+            if (pending.isEmpty()) view.proposal?.let { proposal ->
+                val mine = proposal.actor == uid
+                Muted(if (mine) "等待对方同意，继续绘画会取消申请" else "对方希望清空此版本，继续绘画会取消申请")
             }
             val action = confirm
             if (action != null) {
                 if (action == BoardPrompt.Publish) {
                     val localRows = pending.filter { it.local }
                     Muted("仅同步「${view.name}」的 ${localRows.size} 条本机记录。对方可逐版查看绘制、擦除和撤销历史，包含已删除的笔画。")
-                    Action("逐版预览", "board.review") {
+                    FluentListRow("逐版预览", showChevron = true, tag = "board.review") {
                         selectedVersion = localRows.last().row.op.id
                         confirm = null
                     }
@@ -227,19 +248,17 @@ internal fun BoardSheet(book: BoardBook, uid: String, online: Boolean, notice: S
                     BoardPrompt.Reject -> "取消清空申请，保留当前画面？"
                     BoardPrompt.New, BoardPrompt.Copy, BoardPrompt.Recover -> return@Column
                 })
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Action("确认", "board.confirm") {
-                        val kind = when (action) {
-                            BoardPrompt.Ask -> BoardKind.Ask
-                            BoardPrompt.Clear -> BoardKind.Clear
-                            BoardPrompt.Reject -> BoardKind.Reject
-                            BoardPrompt.Publish -> { edit { it.publish(board, pending) }; null }
-                            BoardPrompt.New, BoardPrompt.Copy, BoardPrompt.Recover -> null
-                        }
-                        if (kind != null) vote(BoardOp(kind, messageKey(), board, view.epoch, view.version))
-                        confirm = null
+                val style = if (action == BoardPrompt.Clear || action == BoardPrompt.Ask) ButtonStyle.Danger else ButtonStyle.Primary
+                FluentButton("确认", style, Modifier.testTag("board.confirm")) {
+                    val kind = when (action) {
+                        BoardPrompt.Ask -> BoardKind.Ask
+                        BoardPrompt.Clear -> BoardKind.Clear
+                        BoardPrompt.Reject -> BoardKind.Reject
+                        BoardPrompt.Publish -> { edit { it.publish(board, pending) }; null }
+                        BoardPrompt.New, BoardPrompt.Copy, BoardPrompt.Recover -> null
                     }
-                    Action("取消", "board.cancel") { confirm = null }
+                    if (kind != null) vote(BoardOp(kind, messageKey(), board, view.epoch, view.version))
+                    confirm = null
                 }
             }
         }

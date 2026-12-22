@@ -25,16 +25,23 @@ internal fun PaymentCard(state: BillState, send: (ImportAction) -> Unit): Unit {
     Text("待核对 $count 笔", Modifier.testTag("payments.count"))
     state.inbox.held?.let { held ->
         Muted("上次共享购物结果未明。核对仅查询原操作，未成交才解除占用，不会重新记账。")
-        Action("核对共享购物 · ¥${money(held.request.checkout.total)}", "payments.recover", !state.busy) {
+        FluentListRow("核对共享购物 · ¥${money(held.request.checkout.total)}", tag = "payments.recover", enabled = !state.busy, showChevron = true) {
             send(ImportAction.Recover(held))
         }
     }
     if (count >= MAX_PENDING_PAYMENTS) Muted("已满，核对或跳过后才能继续接收。")
-    Actions {
-        if (count > 0) Action("核对通知", "payments.review", !state.busy) { send(ImportAction.ReviewNotices) }
-        Action("通知设置", "payments.settings", !state.busy) { send(ImportAction.Settings) }
-        if (state.active) Action("暂停", "payments.pause", !state.busy) { send(ImportAction.Pause) }
+    if (count > 0) FluentListRow("核对通知", tag = "payments.review", enabled = !state.busy, showChevron = true) {
+        send(ImportAction.ReviewNotices)
     }
+    FluentListRow("通知设置", tag = "payments.settings", enabled = !state.busy, showChevron = true,
+        trailing = if (!state.active) null else {
+            {
+                FluentMoreMenu(listOf(FluentMenuItem("暂停", "payments.pause") { send(ImportAction.Pause) }),
+                    tag = "payments.menu", label = "通知记账操作", enabled = !state.busy)
+            }
+        },
+        onClick = { send(ImportAction.Settings) },
+    )
 }
 
 /** 系统设置返回时重新读取实际权限，不依赖 Settings 的 resultCode。 */
@@ -62,8 +69,7 @@ internal fun PaymentSettings(state: BillState, send: (ImportAction) -> Unit): Un
         Muted("不授权或通知内容不足时，仍可返回选择账单文件。")
         Muted("通知服务断开或应用进程重启后，请回来重新保存开启。")
         Actions {
-            Action("返回导入", "payments.back", !state.busy) { send(ImportAction.Back) }
-            Action(if (granted) "去系统撤权" else "授权通知访问", "payments.access", !state.busy) {
+            FluentListRow(if (granted) "去系统撤权" else "授权通知访问", tag = "payments.access", enabled = !state.busy) {
                 failed = false
                 try {
                     launcher.launch(SystemIntent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
@@ -78,21 +84,22 @@ internal fun PaymentSettings(state: BillState, send: (ImportAction) -> Unit): Un
         Muted("勾选来源后点保存才生效。银行需要单独填写规则。")
         for (source in PaymentSource.entries) {
             val checked = source in rules.enabled
-            Actions {
-                Action((if (checked) "✓ " else "") + source.label, "payments.source.${source.name}", !state.busy) {
+            FluentListRow(source.label, tag = "payments.row.${source.name}", trailing = {
+                FluentChip("启用", checked, onClick = {
                     rules = if (checked) rules.copy(enabled = rules.enabled - source, templates = rules.templates - source,
                         customPackage = if (source == PaymentSource.Custom) "" else rules.customPackage)
-                        else rules.copy(enabled = rules.enabled + source)
+                    else rules.copy(enabled = rules.enabled + source)
                     editing = if (!checked && source.bank) source else null
-                }
-                if (checked) Action(if (editing == source) "收起" else "规则与试算", "payments.edit.${source.name}") {
-                    editing = if (editing == source) null else source
-                }
-            }
+                }, tag = "payments.source.${source.name}", enabled = !state.busy)
+                if (checked) FluentMoreMenu(listOf(FluentMenuItem(
+                    if (editing == source) "收起" else "规则与试算", "payments.edit.${source.name}",
+                ) { editing = if (editing == source) null else source }),
+                    tag = "payments.source.menu.${source.name}", label = "${source.label}操作")
+            })
             if (source == editing) key(source) {
                 if (source == PaymentSource.Custom) {
                     Muted("请本人核对已安装银行应用的完整包名。恋屿无法认证银行身份，请勿选择短信或聊天应用。仅匹配「交易提醒」「交易通知」「动账提醒」「动账通知」。")
-                    Action("从系统选择银行应用", "payments.chooseBank") {
+                    FluentListRow("从系统选择银行应用", tag = "payments.chooseBank", showChevron = true) {
                         try {
                             val apps = SystemIntent(SystemIntent.ACTION_MAIN).addCategory(SystemIntent.CATEGORY_LAUNCHER)
                             picker.launch(SystemIntent(SystemIntent.ACTION_PICK_ACTIVITY).putExtra(SystemIntent.EXTRA_INTENT, apps))
@@ -136,14 +143,14 @@ private fun PaymentEditor(source: PaymentSource, rules: PaymentRules, change: (S
         if (it.length <= TEMPLATE_LIMIT) change(it)
     }
     Actions {
-        Action("填入示例规则", "payments.example") { change("{方向}{金额}元，商户：{商户}") }
-        Action("清空规则", "payments.clear") { change("") }
+        FluentChip("填入示例规则", false, onClick = { change("{方向}{金额}元，商户：{商户}") }, tag = "payments.example")
+        FluentChip("清空规则", false, onClick = { change("") }, tag = "payments.clear")
     }
     FluentInput("仅输入虚构示例，最多 512 字", sample, Modifier.testTag("payments.sample"), secret = true) {
         sample = it
         if (it.isNotEmpty()) result = ""
     }
-    Action("脱敏试算", "payments.trial", sample.isNotEmpty()) {
+    FluentButton("脱敏试算", ButtonStyle.Ghost, Modifier.testTag("payments.trial"), enabled = sample.isNotEmpty()) {
         result = rules.trial(source, sample, ZoneId.systemDefault()) ?: "未匹配，请检查格式、长度和敏感字段。"
         sample = ""
     }

@@ -31,7 +31,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.anki.loomi.designsystem.Action
+import com.anki.loomi.designsystem.FluentListRow
+import com.anki.loomi.designsystem.FluentMenuItem
 import com.anki.loomi.designsystem.ButtonStyle
 import com.anki.loomi.designsystem.FluentButton
 import com.anki.loomi.designsystem.FluentGlassTheme
@@ -96,10 +97,13 @@ private fun dayOptions(book: CycleBook, date: LocalDate, today: LocalDate, view:
 /** [quick] 绑定今天，月历入口绑定当前选中的 [date]。 */
 @Composable
 internal fun DayCardEntry(
-    target: CycleCardTarget, book: CycleBook, date: LocalDate, today: LocalDate,
-    view: PartnerCycle?, quick: Boolean = false,
+    target: CycleCardTarget?, book: CycleBook, date: LocalDate, today: LocalDate,
+    view: PartnerCycle?, quick: Boolean = false, content: @Composable (FluentMenuItem?) -> Unit,
 ): Unit {
-    if (target.partner != (view != null) || view?.authorized == false) return
+    if (target == null || target.partner != (view != null) || view?.authorized == false) {
+        content(null)
+        return
+    }
     val options = remember(book, date, today, view) { dayOptions(book, date, today, view) }
     val tag = when {
         quick -> "today"
@@ -107,7 +111,7 @@ internal fun DayCardEntry(
         else -> "day"
     }
     val reason = if (date > today) "只能选择今天或过去的记录" else "当天没有可发送的记录"
-    CardEntry(target, options, view, tag, "发到私语", reason)
+    CardEntry(target, options, view, tag, "发到私语", reason, content)
 }
 
 /** 伴侣的 [stats] 来自服务端授权范围。只允许本人选择平均值。 */
@@ -134,6 +138,7 @@ internal fun StatsCardEntry(target: CycleCardTarget, stats: CycleStats, view: Pa
 @Composable
 private fun CardEntry(
     target: CycleCardTarget, options: CardOptions, view: PartnerCycle?, tag: String, label: String, empty: String,
+    content: (@Composable (FluentMenuItem?) -> Unit)? = null,
 ): Unit {
     val reason = when {
         target.ownerId.isBlank() -> "暂时无法确认伴侣身份"
@@ -142,13 +147,19 @@ private fun CardEntry(
     }
     val enabled = target.enabled && reason.isEmpty()
     var open by remember(target.coupleId, target.ownerId, options, view, enabled) { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-        FluentButton(label, ButtonStyle.Tonal, Modifier.testTag("cycle.card.$tag"),
-            icon = Icons.AutoMirrored.Rounded.Send, enabled = enabled) { open = true }
-        if (reason.isNotEmpty()) Muted(reason, Modifier.weight(1f))
+    val item = FluentMenuItem(label, "cycle.card.$tag", icon = Icons.AutoMirrored.Rounded.Send, enabled = enabled) {
+        open = true
+    }
+    if (content != null) {
+        content(item)
+        if (reason.isNotEmpty()) Muted(reason)
+    } else {
+        FluentListRow(label, subtitle = reason.ifEmpty { null }, leadingIcon = item.icon,
+            showChevron = true, enabled = enabled, tag = item.tag, onClick = item.onClick)
     }
     if (open && enabled) {
-        FluentSheet("选择日历卡片内容", { open = false }, Modifier.testTag("cycle.card.sheet")) {
+        FluentSheet("选择日历卡片内容", { open = false }, Modifier.testTag("cycle.card.sheet"),
+            onBack = { open = false }, backTag = "cycle.card.cancel") {
             CardPicker(target, options) { open = false }
         }
     }
@@ -170,15 +181,12 @@ private fun CardPicker(target: CycleCardTarget, options: CardOptions, close: () 
         }
     }
     Muted("仅带入勾选内容和对应日期。下一步到私语预览，确认后再发送。")
-    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-        Action("取消", "cycle.card.cancel", onClick = close)
-        FluentButton("下一步 · 去私语", ButtonStyle.Primary, Modifier.weight(1f).testTag("cycle.card.next"),
-            enabled = checked.isNotEmpty()) {
-            val fields = options.items.map { it.field }.filter { it in checked }
-            close()
-            target.prepare(CycleCardSelection(target.coupleId, target.ownerId, options.date?.toString().orEmpty(),
-                fields, OffsetDateTime.now().offset.totalSeconds / 60))
-        }
+    FluentButton("下一步 · 去私语", ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("cycle.card.next"),
+        enabled = checked.isNotEmpty()) {
+        val fields = options.items.map { it.field }.filter { it in checked }
+        close()
+        target.prepare(CycleCardSelection(target.coupleId, target.ownerId, options.date?.toString().orEmpty(),
+            fields, OffsetDateTime.now().offset.totalSeconds / 60))
     }
 }
 

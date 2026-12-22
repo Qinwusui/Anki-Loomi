@@ -6,6 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.*
 import java.time.Instant
@@ -56,19 +57,17 @@ private fun MarkerEditor(view: MarkerView, row: Marker, uid: String, submit: (Ma
     val sent = book.remote.invites.any { it.message == row.message && it.sender == uid }
     val online = view.online && !view.busy
     fun expires(): Long = if (duration == 0) 0 else now() + duration * 3600L
-    if (mine == null || shared == null) Row {
+    if (mine == null || shared == null) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for (hours in listOf(0, 1, 24)) {
-            FluentButton(if (hours == 0) "长期" else "$hours 小时",
-                if (duration == hours) ButtonStyle.Tonal else ButtonStyle.Ghost,
-                Modifier.weight(1f).testTag("marker.expiry.$hours")) { duration = hours }
+            FluentChip(if (hours == 0) "长期" else "$hours 小时", duration == hours, onClick = { duration = hours },
+                tag = "marker.expiry.$hours")
         }
     }
-    FluentButton(if (mine == null) "私人置顶 · 仅本机" else "取消私人置顶", ButtonStyle.Primary,
-        Modifier.fillMaxWidth().testTag("marker.pin"), enabled = !view.busy) {
+    FluentListRow(if (mine == null) "私人置顶 · 仅本机" else "取消私人置顶", tag = "marker.pin", enabled = !view.busy) {
         submit(MarkerAction.Pin(mine ?: row.copy(at = expires()), mine != null))
     }
-    FluentButton(if (shared == null) "共同置顶 · 双方可见（${book.remote.pins.size}/3）" else "取消共同置顶",
-        ButtonStyle.Tonal, Modifier.fillMaxWidth().testTag("marker.share"),
+    FluentListRow(if (shared == null) "共同置顶 · 双方可见（${book.remote.pins.size}/3）" else "取消共同置顶",
+        tag = "marker.share",
         enabled = online && (shared != null || book.remote.pins.size < 3)) {
         submit(if (shared == null) MarkerAction.Send(MarkerOp.Pin, row.message, expires())
             else MarkerAction.Send(MarkerOp.Unpin, row.message))
@@ -77,13 +76,11 @@ private fun MarkerEditor(view: MarkerView, row: Marker, uid: String, submit: (Ma
         if (it.length <= 6 && it.all(Char::isDigit)) minutes = it
     }
     val delay = (minutes.toLongOrNull() ?: 0) * 60
-    FluentButton(if (old == null) "稍后提醒自己 · 仅本机" else "更新自己的提醒", ButtonStyle.Tonal,
-        Modifier.fillMaxWidth().testTag("marker.later"), enabled = !view.busy && delay > 0) {
+    FluentListRow(if (old == null) "稍后提醒自己 · 仅本机" else "更新自己的提醒", tag = "marker.later", enabled = !view.busy && delay > 0) {
         submit(MarkerAction.Later(row.copy(at = now() + delay)))
     }
     Text("对方接受后才提醒。每人每条消息一次，每天最多 10 次（UTC+8）。")
-    FluentButton(if (sent) "已邀请过" else "邀请对方接收提醒", ButtonStyle.Ghost,
-        Modifier.fillMaxWidth().testTag("marker.invite"), enabled = online && !sent && delay > 0) {
+    FluentListRow(if (sent) "已邀请过" else "邀请对方接收提醒", tag = "marker.invite", enabled = online && !sent && delay > 0) {
         submit(MarkerAction.Send(MarkerOp.Invite, row.message, now() + delay))
     }
 }
@@ -95,12 +92,11 @@ private fun MarkerOptions(view: MarkerView, submit: (MarkerAction) -> Unit): Uni
     var start by remember(prefs.start) { mutableStateOf(prefs.start.toString()) }
     var end by remember(prefs.end) { mutableStateOf(prefs.end.toString()) }
     Text("关闭通知、未授权或免打扰时仅留页内记录，不补发。普通聊天通知不受影响。")
-    FluentButton(if (prefs.enabled) "关闭本机提醒通知" else "开启本机提醒通知", ButtonStyle.Tonal,
-        Modifier.testTag("marker.notifications"), enabled = !view.busy) {
+    FluentListRow(if (prefs.enabled) "关闭本机提醒通知" else "开启本机提醒通知", tag = "marker.notifications", enabled = !view.busy) {
         submit(MarkerAction.Settings(prefs.copy(enabled = !prefs.enabled)))
     }
-    FluentButton(if (prefs.quiet) "关闭免打扰" else "开启免打扰（${prefs.start} 时至 ${prefs.end} 时）",
-        ButtonStyle.Ghost, Modifier.testTag("marker.quiet"), enabled = !view.busy) {
+    FluentListRow(if (prefs.quiet) "关闭免打扰" else "开启免打扰（${prefs.start} 时至 ${prefs.end} 时）",
+        tag = "marker.quiet", enabled = !view.busy) {
         submit(MarkerAction.Settings(prefs.copy(quiet = !prefs.quiet)))
     }
     if (prefs.quiet) {
@@ -117,8 +113,7 @@ private fun MarkerOptions(view: MarkerView, submit: (MarkerAction) -> Unit): Uni
         }
     }
     val muted = view.book.remote.muted
-    FluentButton(if (muted) "恢复接收新邀请" else "停止接收新邀请", ButtonStyle.Ghost,
-        Modifier.testTag("marker.mute"), enabled = view.online && !view.busy) {
+    FluentListRow(if (muted) "恢复接收新邀请" else "停止接收新邀请", tag = "marker.mute", enabled = view.online && !view.busy) {
         submit(MarkerAction.Send(if (muted) MarkerOp.Unmute else MarkerOp.Mute))
     }
 }
@@ -132,14 +127,26 @@ internal fun MarkerSheet(view: MarkerView, uid: String, state: State, send: (Int
     val target = view.target
     val book = view.book
     val online = view.online && !view.busy
-    FluentSheet("置顶和提醒", { submit(MarkerAction.Close) }, Modifier.testTag("marker.sheet")) {
+    FluentSheet(if (options) "提醒设置" else "置顶和提醒", { submit(MarkerAction.Close) }, Modifier.testTag("marker.sheet"),
+        onBack = when {
+            options -> { { options = false } }
+            target != null -> { { submit(MarkerAction.Open()) } }
+            else -> null
+        },
+        headerActions = {
+            FluentMoreMenu(tag = "marker.menu", items = buildList {
+                if (target == null && !options) add(FluentMenuItem("提醒设置", "marker.options") { options = true })
+                add(FluentMenuItem("刷新共同记录", "marker.refresh", enabled = !view.busy) { submit(MarkerAction.Refresh) })
+            })
+        },
+    ) {
         if (!view.online) Text("暂未连接服务。仅本机可用，共同记录为上次同步结果。")
         if (view.error.isNotEmpty()) Text(view.error)
         if (target != null) {
             MarkerEditor(view, target, uid, ::submit)
+        } else if (options) {
+            MarkerOptions(view, ::submit)
         } else {
-            FluentButton("提醒设置", ButtonStyle.Ghost, Modifier.testTag("marker.options")) { options = !options }
-            if (options) MarkerOptions(view, ::submit)
             if (book.pins.isEmpty() && book.remote.pins.isEmpty() && book.snoozes.isEmpty() && book.remote.invites.isEmpty())
                 Text("长按聊天消息，选择「置顶和提醒」")
             for ((kind, rows) in listOf("shared" to book.remote.pins, "mine" to book.pins, "later" to book.snoozes)) {
@@ -152,15 +159,15 @@ internal fun MarkerSheet(view: MarkerView, uid: String, state: State, send: (Int
                         row.at > view.time -> "提醒自己"
                         else -> "已到期"
                     }
-                    MarkerLink(kind, row.message, row.seq, "$label · ${markerTime(row.at)}", state, send)
-                    FluentButton(if (later) "移除提醒" else "取消置顶", ButtonStyle.Ghost,
-                        Modifier.testTag("marker.remove.$kind.${row.message}"), enabled = if (shared) online else !view.busy) {
+                    val remove = FluentMenuItem(if (later) "移除提醒" else "取消置顶", "marker.remove.$kind.${row.message}",
+                        destructive = true, enabled = if (shared) online else !view.busy) {
                         submit(when {
                             shared -> MarkerAction.Send(MarkerOp.Unpin, row.message)
                             later -> MarkerAction.Later(row, remove = true)
                             else -> MarkerAction.Pin(row, remove = true)
                         })
                     }
+                    MarkerLink(kind, row.message, row.seq, "$label · ${markerTime(row.at)}", state, send, listOf(remove))
                 }
             }
             val invites = remember(book.remote.invites, uid, view.time) {
@@ -179,27 +186,28 @@ internal fun MarkerSheet(view: MarkerView, uid: String, state: State, send: (Int
                     MarkerStatus.Claimed -> "已到期"
                 }
                 val name = if (mine) "发出的邀请" else "对方的邀请"
-                MarkerLink(if (mine) "out" else "in", row.message, row.seq, "$name · $label · ${markerTime(row.at)}", state, send)
-                if (!mine && row.state == MarkerStatus.Pending) Row {
-                    if (future) FluentButton("接受提醒", ButtonStyle.Primary, Modifier.weight(1f).testTag("marker.accept.${row.message}"),
-                        enabled = online) { submit(MarkerAction.Send(MarkerOp.Accept, row.message)) }
-                    FluentButton(if (future) "拒绝" else "移除", ButtonStyle.Ghost,
-                        Modifier.weight(1f).testTag("marker.decline.${row.message}"), enabled = online) {
+                val pending = !mine && row.state == MarkerStatus.Pending
+                val actions = buildList {
+                    if (pending) add(FluentMenuItem(if (future) "拒绝" else "移除", "marker.decline.${row.message}",
+                        destructive = true, enabled = online) {
                         submit(MarkerAction.Send(MarkerOp.Decline, row.message))
-                    }
-                } else if (row.state == MarkerStatus.Accepted || (mine && row.state == MarkerStatus.Pending) ||
-                    (!mine && row.state == MarkerStatus.Claimed)) {
-                    FluentButton(if (mine) "取消邀请" else "移除提醒", ButtonStyle.Ghost,
-                        Modifier.testTag("marker.cancel.$mine.${row.message}"), enabled = online) {
-                        submit(MarkerAction.Send(if (mine) MarkerOp.Cancel else MarkerOp.Dismiss, row.message))
+                    })
+                    else if (row.state == MarkerStatus.Accepted || (mine && row.state == MarkerStatus.Pending) ||
+                        (!mine && row.state == MarkerStatus.Claimed)) {
+                        add(FluentMenuItem(if (mine) "取消邀请" else "移除提醒", "marker.cancel.$mine.${row.message}",
+                            destructive = true, enabled = online) {
+                            submit(MarkerAction.Send(if (mine) MarkerOp.Cancel else MarkerOp.Dismiss, row.message))
+                        })
                     }
                 }
+                MarkerLink(if (mine) "out" else "in", row.message, row.seq,
+                    "$name · $label · ${markerTime(row.at)}", state, send, actions)
+                if (pending && future) FluentListRow("接受提醒", tag = "marker.accept.${row.message}", enabled = online) {
+                    submit(MarkerAction.Send(MarkerOp.Accept, row.message))
+                }
             }
-            if (maxOf(book.pins.size, book.snoozes.size, invites.size) > limit)
+            if (maxOf(book.pins.size, book.remote.pins.size, book.snoozes.size, invites.size) > limit)
                 FluentButton("查看更多", ButtonStyle.Ghost, Modifier.testTag("marker.more")) { limit += 12 }
-        }
-        FluentButton("刷新共同记录", ButtonStyle.Ghost, Modifier.testTag("marker.refresh"), enabled = !view.busy) {
-            submit(MarkerAction.Refresh)
         }
     }
 }
@@ -212,15 +220,19 @@ private fun State.markerPreview(id: String, seq: Long): String? {
 
 /** 只传递消息编号，跳转前先移除遮挡。 */
 @Composable
-private fun MarkerLink(kind: String, id: String, seq: Long, label: String, state: State, send: (Intent) -> Unit): Unit {
+private fun MarkerLink(
+    kind: String, id: String, seq: Long, label: String, state: State, send: (Intent) -> Unit, actions: List<FluentMenuItem>,
+): Unit {
     val hidden = id in LocalDecisions.current?.invitations.orEmpty()
     val summary = remember(state.items, id, seq, hidden) { if (hidden) null else state.markerPreview(id, seq) }
-    Text(label)
-    if (summary != null) Text(summary, Modifier.testTag("marker.preview.$kind.$id"))
-    FluentButton("查看第 $seq 条原消息", ButtonStyle.Tonal, Modifier.testTag("marker.locate.$kind.$id")) {
+    FluentListRow(label, subtitle = "查看第 $seq 条原消息",
+        tag = "marker.locate.$kind.$id", showChevron = actions.isEmpty(),
+        trailing = if (actions.isEmpty()) null else { { FluentMoreMenu(actions, tag = "marker.menu.$kind.$id") } },
+    ) {
         send(Intent.Markers(MarkerAction.Close))
         send(Intent.JumpToQuote(id))
     }
+    if (summary != null) Muted(summary, Modifier.testTag("marker.preview.$kind.$id"))
 }
 
 @Preview

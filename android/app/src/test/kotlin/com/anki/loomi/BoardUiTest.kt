@@ -57,15 +57,17 @@ class BoardUiTest {
         ui.setContent {
             FluentGlassTheme { BoardSheet(data, "me", true, "", {}, {}, { sent.add(it) }, {}) }
         }
-        node("clear").performScrollTo().performClick()
+        node("menu").performClick()
+        node("clear").performClick()
         node("confirm").assertExists()
         ui.runOnIdle {
             assertTrue(sent.isEmpty())
             data = data.merge(listOf(line.copy(seq = 4, op = line.op.copy(id = "next"))), "me")
         }
         node("confirm").assertDoesNotExist()
+        node("menu").performClick()
         node("clear").assertDoesNotExist()
-        node("ask").performScrollTo().performClick()
+        node("ask").performClick()
         node("confirm").performScrollTo().performClick()
         ui.runOnIdle {
             assertEquals(BoardKind.Ask, sent.single().kind)
@@ -80,11 +82,14 @@ class BoardUiTest {
         ui.setContent {
             FluentGlassTheme { BoardSheet(data, "me", true, "", {}, { data = it(data) }, {}, { image = it }) }
         }
+        node("menu").performClick()
         node("history").performClick()
         node("previous").performScrollTo().performClick()
         node("undo").assertDoesNotExist()
-        node("export").performScrollTo().performClick()
-        node("copy").performScrollTo().performClick()
+        node("menu").performClick()
+        node("export").performClick()
+        node("menu").performClick()
+        node("copy").performClick()
         node("create").performScrollTo().performClick()
         ui.runOnIdle {
             assertEquals(line, image.single())
@@ -118,16 +123,20 @@ class BoardUiTest {
         ui.setContent {
             FluentGlassTheme { BoardSheet(data, "me", true, "", {}, { data = it(data) }, {}, { image = it }) }
         }
-        node("publish").performScrollTo().performClick()
+        node("menu").performClick()
+        node("publish").performClick()
         node("review").performScrollTo().performClick()
         node("previous").performScrollTo().performClick()
-        node("export").performScrollTo().performClick()
+        node("menu").performClick()
+        node("export").performClick()
         ui.runOnIdle {
             assertEquals("line", image.single().op.id)
             assertNull(data.next())
         }
-        node("history").performScrollTo().performClick()
-        node("publish").performScrollTo().performClick()
+        node("menu").performClick()
+        node("history").performClick()
+        node("menu").performClick()
+        node("publish").performClick()
         node("confirm").performScrollTo().performClick()
         ui.runOnIdle {
             assertEquals(create.op, data.next())
@@ -142,8 +151,9 @@ class BoardUiTest {
         ui.setContent {
             FluentGlassTheme { BoardSheet(data,"me",true,"", {}, {}, {}, {}) }
         }
-        node("ask").assertIsEnabled()
+        node("menu").performClick()
         node("recover").assertExists()
+        node("ask").assertIsEnabled()
     }
 
     @Test fun copyNamePreservesCompleteEmoji() {
@@ -152,8 +162,10 @@ class BoardUiTest {
         ui.setContent {
             FluentGlassTheme { BoardSheet(data,"me",true,"", {}, { data = it(data) }, {}, {}) }
         }
-        node("history").performScrollTo().performClick()
-        node("copy").performScrollTo().performClick()
+        node("menu").performClick()
+        node("history").performClick()
+        node("menu").performClick()
+        node("copy").performClick()
         node("create").performScrollTo().performClick()
         ui.runOnIdle { assertEquals("$prefix · 副本", data.next()?.name) }
     }
@@ -185,8 +197,10 @@ class BoardUiTest {
         ui.setContent {
             FluentGlassTheme { BoardSheet(original,"me",true,"", {}, { save = it }, {}, {}) }
         }
-        node("history").performScrollTo().performClick()
-        node("copy").performScrollTo().performClick()
+        node("menu").performClick()
+        node("history").performClick()
+        node("menu").performClick()
+        node("copy").performClick()
         node("create").performScrollTo().performClick()
         ui.runOnIdle {
             val erase = BoardRow(3, "peer", BoardOp(BoardKind.Erase, "erase", "id", target = "line"))

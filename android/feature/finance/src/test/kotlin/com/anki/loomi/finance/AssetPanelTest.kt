@@ -42,6 +42,7 @@ class AssetPanelTest {
             FluentGlassTheme { AssetSheet(model.state.collectAsState().value, {}, model::accept) }
         }
         ui.runOnIdle { model.accept(AssetIntent.Open(store.member, store.ledger)) }
+        click("asset.menu.a")
         click("asset.add.a")
         ui.onNodeWithTag("asset.name").performTextInput("测试股票")
         ui.onNodeWithTag("asset.units").performTextInput("2")
@@ -54,7 +55,7 @@ class AssetPanelTest {
         click("asset.history.a")
         ui.onNodeWithText("测试股票", substring = true).assertExists()
         ui.onNodeWithTag("asset.askDiscard").assertDoesNotExist()
-        click("asset.back")
+        click("sheet.back")
         store.outage = RequestFailure(403, "")
         click("asset.refresh")
         ui.onNodeWithTag("asset.list").assertDoesNotExist()
@@ -73,10 +74,10 @@ class AssetPanelTest {
             }
         }
         ui.runOnIdle { model.accept(AssetIntent.Open(store.member, store.ledger)) }
-        ui.onNodeWithTag("finance.list").performScrollToNode(hasTestTag("finance.tools"))
         click("finance.tools")
         click("asset.open")
-        ui.onNodeWithTag("asset.add.b").assertDoesNotExist()
+        ui.onNodeWithTag("asset.menu.b").assertDoesNotExist()
+        click("asset.menu.a")
         click("asset.add.a")
         ui.onNodeWithTag("asset.name").performTextInput("测试股票")
         ui.onNodeWithTag("asset.units").performTextInput("2")

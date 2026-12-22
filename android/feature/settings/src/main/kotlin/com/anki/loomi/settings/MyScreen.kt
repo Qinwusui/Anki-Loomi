@@ -1,5 +1,8 @@
 package com.anki.loomi.settings
 
+import com.anki.loomi.designsystem.FluentIconButton
+import com.anki.loomi.designsystem.FluentMenuItem
+import com.anki.loomi.designsystem.FluentMoreMenu
 import com.anki.loomi.designsystem.LocalDecisions
 
 import androidx.compose.foundation.layout.Arrangement
@@ -25,19 +28,15 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.anki.loomi.designsystem.Action
-import com.anki.loomi.designsystem.ButtonStyle
-import com.anki.loomi.designsystem.FluentButton
 import com.anki.loomi.designsystem.FluentGlassTheme
 import com.anki.loomi.designsystem.FluentPage
 import com.anki.loomi.designsystem.FluentSegmentedControl
 import com.anki.loomi.designsystem.FluentTopBar
 import com.anki.loomi.designsystem.GlassCard
-import com.anki.loomi.designsystem.GlassPillButtons
 import com.anki.loomi.designsystem.GlassSurface
 import com.anki.loomi.designsystem.GradientAvatar
 import com.anki.loomi.designsystem.Heading
 import com.anki.loomi.designsystem.HeroGlassCard
-import com.anki.loomi.designsystem.IconPill
 import com.anki.loomi.designsystem.LocalMember
 import com.anki.loomi.designsystem.LocalMyAvatarFile
 import com.anki.loomi.designsystem.Muted
@@ -64,9 +63,7 @@ fun MyScreen(
     val member = LocalMember.current
     // 账号或关系变化时销毁内存草稿与当前授权确认，避免跨用户沿用。
     key(user.id, member.key, member.writable) {
-        GlassPillButtons {
-            CycleGlossary { MyContent(user, s, onSettings, back, send) }
-        }
+        CycleGlossary { MyContent(user, s, onSettings, back, send) }
     }
 }
 
@@ -113,10 +110,9 @@ private fun MyContent(
     }
     FluentPage("me", top = {
         FluentTopBar("我的", "", leading = {
-            if (back != null) IconPill(Icons.AutoMirrored.Rounded.ArrowBack, "返回", "me.back", onClick = back)
+            if (back != null) FluentIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", "me.back", onClick = back)
         }, showAvatar = false, trailing = {
-            FluentButton("设置", ButtonStyle.Tonal, Modifier.testTag("me.settings"),
-                icon = Icons.Rounded.Settings, onClick = onSettings)
+            FluentIconButton(Icons.Rounded.Settings, "设置", "me.settings", onClick = onSettings)
         })
     }, master = {
         item { ProfileCard(user) }
@@ -160,12 +156,11 @@ private fun MyContent(
             }
         }
         if (book != null && stats != null) item(key = "calendar") {
-            CycleCalendar(book, stats, s.today, selected, false, { selected = it }, cards = cards) {
-                CycleActions(book, selected, s.today, enabled, { editor = it })
+            CycleCalendar(book, stats, s.today, selected, false, { selected = it }, cards = cards) { card ->
+                CycleActions(book, selected, s.today, enabled, { editor = it }, card)
             }
         }
     }, detail = {
-        if (member.writable) item(key = "decision.history") { LocalDecisions.current?.profile?.invoke() }
         if (shared) {
             item {
                 GlassCard("关于共享", if (owner) "cycle.readonly" else "cycle.partner") {
@@ -173,12 +168,13 @@ private fun MyContent(
                     CycleText("日期推算只供参考，不能用于避孕。")
                 }
             }
-        } else if (reminderChoice != null && book != null && stats != null) {
-            item { CyclePreferences(book, s, enabled, reminderChoice, send) }
-            item {
-                CycleInsights(stats, book.paused, enabled, cards) {
-                    send(MyIntent.Save(book.copy(paused = !book.paused)))
-                }
+        }
+        item(key = "cycle.management") {
+            val decisions = LocalDecisions.current?.profile?.takeIf { member.writable }
+            if (reminderChoice != null && book != null && stats != null) {
+                CyclePreferences(book, stats, s, enabled, reminderChoice, cards, decisions, send)
+            } else if (decisions != null) {
+                GlassCard("更多与管理", "cycle.preferences") { decisions() }
             }
         }
     })
@@ -210,24 +206,34 @@ private fun TodayCard(
             else -> "下次月经可能开始于 ${expected.label()}"
         }
     }
+    val canStop = LocalMember.current.writable && (book.sharing || sharingUnknown || book.scope != null)
     HeroGlassCard("cycle.quick") {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Heading("今天", Modifier.weight(1f))
-            Muted("${today.monthValue} 月 ${today.dayOfMonth} 日")
-        }
-        CycleText(status)
-        TodayActions(book, today, enabled, edit, save)
-        if (cards != null) DayCardEntry(cards, book, today, today, null, quick = true)
-        if (LocalMember.current.writable && (book.sharing || sharingUnknown)) {
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        DayCardEntry(cards, book, today, today, null, quick = true) { card ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Heading("今天", Modifier.weight(1f))
+                Muted("${today.monthValue} 月 ${today.dayOfMonth} 日")
+                FluentMoreMenu(tag = "cycle.today.menu", items = buildList {
+                    add(FluentMenuItem("记录今天", "cycle.log.today", enabled = enabled) { edit(CycleEdit.Day(book, today)) })
+                    if (current != null && current.end.isBlank() && current.start < today.toString()) {
+                        add(FluentMenuItem("补填结束日期", "cycle.finish.edit", enabled = enabled) {
+                            edit(CycleEdit.Period(book, today, current, fillEnd = true))
+                        })
+                    }
+                    if (card != null) add(card)
+                    if (canStop) add(FluentMenuItem("停止共享", "cycle.quick.stop", destructive = true,
+                        enabled = enabled, onClick = stopSharing))
+                })
+            }
+            CycleText(status)
+            TodayActions(book, today, enabled, save)
+            if (canStop) {
                 val scope = book.scope
                 val label = when {
-                    sharingUnknown || scope == null -> "共享状态待核实"
+                    sharingUnknown || scope == null || !book.sharing -> "共享状态待核实"
                     CycleField.Note in scope.fields -> "已共享 ${scope.fields.size} 项，含私人备注"
                     else -> "已共享 ${scope.fields.size} 项"
                 }
-                Muted(label, Modifier.weight(1f).testTag("cycle.quick.summary"))
-                Action("停止共享", "cycle.quick.stop", enabled, stopSharing)
+                Muted(label, Modifier.testTag("cycle.quick.summary"))
             }
         }
     }

@@ -58,7 +58,8 @@ class AnalysisUiTest {
             BillQuestion("theirs", false), BillQuestion("mine", true)))
         val state = initial.receive(ready.copy(reports = listOf(report)), null).read("j")
         ui.setContent { FluentGlassTheme { AnalysisPanel(state, emptyList(), {}, {}, {}) } }
-        ui.onNodeWithTag("bill.question.delete.theirs").assertDoesNotExist()
+        ui.onNodeWithTag("bill.question.menu.theirs").assertDoesNotExist()
+        ui.onNodeWithTag("bill.question.menu.mine").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
         ui.onNodeWithTag("bill.question.delete.mine").assertExists()
         ui.onNodeWithTag("bill.question").assertExists()
     }
@@ -80,6 +81,7 @@ class AnalysisUiTest {
         val state = preview.sending(preview.confirm())
         val events = mutableListOf<AnalysisIntent>()
         ui.setContent { FluentGlassTheme { AnalysisPanel(state, null, {}, {}, { events.add(it) }) } }
+        ui.onNodeWithTag("bill.task.menu.q").performSemanticsAction(SemanticsActions.OnClick)
         ui.onNodeWithTag("bill.stop.q").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
         ui.runOnIdle { assertEquals(AnalysisIntent.CancelTask("q"), events.single()) }
     }
@@ -92,14 +94,15 @@ class AnalysisUiTest {
         ui.setContent { FluentGlassTheme { AnalysisPanel(state, null, {}, {}, { events.add(it) }) } }
         ui.onNodeWithTag("bill.question").assertDoesNotExist()
         ui.onNodeWithTag("bill.share.confirm").assertDoesNotExist()
-        ui.onNodeWithTag("bill.share").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        ui.onNodeWithTag("bill.report.menu").performSemanticsAction(SemanticsActions.OnClick)
+        ui.onNodeWithTag("bill.share").performSemanticsAction(SemanticsActions.OnClick)
         ui.runOnIdle {
             assertEquals(AnalysisIntent.Share, events.single())
             state = state.copy(sharing = state.share())
         }
         ui.onNodeWithTag("bill.share.scope").assertExists()
         ui.onNodeWithTag("bill.share.answer").assertTextEquals("本份解读")
-        ui.onNodeWithTag("bill.share.cancel").performSemanticsAction(SemanticsActions.OnClick)
+        ui.onNodeWithTag("sheet.back").performSemanticsAction(SemanticsActions.OnClick)
         ui.runOnIdle { assertEquals(AnalysisIntent.Cancel, events.last()) }
     }
 

@@ -6,6 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.*
 import com.anki.loomi.sync.*
@@ -19,62 +20,69 @@ internal fun CreationSheet(view: CreationView, batch: ((String) -> Unit)?, trans
     fun submit(change: CreationChange): Unit = send(Intent.Create(CreationAction.Apply(change)))
     val form = view.form
     val book = view.book
-    FluentSheet("创建或查看事项", ::close, Modifier.testTag("chat.creation"), sheetGesturesEnabled = !view.busy) {
+    val locked = form.kind == CreationKind.Bill && !LocalLock.current.allowed(LockArea.Ledger)
+    val linked = remember(book, form.kind, locked) { if (locked) null else book?.linked(form.kind) }
+    var show by remember(form.kind) { mutableStateOf(false) }
+    FluentSheet("创建或查看事项", ::close, Modifier.testTag("chat.creation"), sheetGesturesEnabled = !view.busy,
+        onBack = if (show && !view.busy && linked == null && !locked) { { show = false } } else null,
+        headerActions = {
+            if (linked != null && !view.busy) FluentMoreMenu(tag = "create.menu", items = listOf(
+                FluentMenuItem("解绑，保留原事项", "create.unlink", destructive = true) {
+                    submit(CreationChange.Unlink(linked))
+                },
+            ))
+        },
+    ) {
         if (view.busy) {
             Muted("正在核对…")
             return@FluentSheet
         }
         if (view.note.isNotEmpty()) Text(view.note)
-        if (view.failed) FluentButton("刷新并保留输入", ButtonStyle.Tonal, Modifier.testTag("create.refresh")) {
+        if (view.failed) FluentListRow("刷新并保留输入", tag = "create.refresh") {
             submit(CreationChange.Load)
         }
         if (book == null) return@FluentSheet
-        Row(Modifier.fillMaxWidth()) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             for (kind in CreationKind.entries) {
                 val label = kind.label + if (kind in book.links) " ✓" else ""
-                FluentButton(label, if (kind == form.kind) ButtonStyle.Primary else ButtonStyle.Ghost,
-                    Modifier.weight(1f).testTag("create.$kind")) { edit(form.copy(kind = kind)) }
+                FluentChip(label, kind == form.kind, onClick = { edit(form.copy(kind = kind)) }, tag = "create.$kind")
             }
         }
         if (form.kind == CreationKind.Bill && needsUnlock(LockArea.Ledger)) return@FluentSheet
-        val linked = remember(book, form.kind) { book.linked(form.kind) }
         if (linked != null) {
             Heading("已关联${linked.kind.label} · 仅本机引用")
             Text(linked.details(), Modifier.testTag("create.detail"))
             if (life != null && linked.kind != CreationKind.Bill) {
                 val owner = LocalMember.current.key
-                FluentButton("打开${linked.kind.label}详情", ButtonStyle.Primary, Modifier.testTag("create.life")) {
+                FluentListRow("打开${linked.kind.label}详情", tag = "create.life", showChevron = true) {
                     close()
                     life(ChatLifeTarget(owner, linked.kind, linked.id))
                 }
             }
             if (linked is CreationTarget.Bill) {
                 linked.transaction?.let { id ->
-                    FluentButton("打开流水", ButtonStyle.Primary, Modifier.testTag("create.transaction")) {
+                    FluentListRow("打开流水", tag = "create.transaction", showChevron = true) {
                         close()
                         transaction(id)
                     }
                 }
                 linked.batch?.let { id ->
-                    if (batch != null) FluentButton("打开账本导入批次", ButtonStyle.Tonal, Modifier.testTag("create.batch")) {
+                    if (batch != null) FluentListRow("打开账本导入批次", tag = "create.batch", showChevron = true) {
                         close()
                         batch(id)
                     }
                 }
-            }
-            FluentButton("解绑，保留原事项", ButtonStyle.Ghost, Modifier.testTag("create.unlink")) {
-                submit(CreationChange.Unlink(linked))
             }
         } else {
             Fields(form, book, ::edit)
             val draft = remember(form) { form.draft() }
             val duplicates = remember(book, draft) { draft?.let(book::duplicates).orEmpty() }
             val choices = remember(book, form.kind) { book.choices(form.kind) }
-            var show by remember(form.kind) { mutableStateOf(false) }
             if (duplicates.isNotEmpty()) Heading("发现相似记录，请核对后关联")
             if (choices.isNotEmpty()) {
-                FluentButton(if (show) "收起已有事项" else "查找已有${form.kind.label}", ButtonStyle.Ghost,
-                    Modifier.testTag("create.browse")) { show = !show }
+                if (!show) FluentListRow("查找已有${form.kind.label}", tag = "create.browse", showChevron = true) {
+                    show = true
+                }
                 var filter by remember(form.kind) { mutableStateOf("") }
                 if (show) FluentInput("筛选标题或备注", filter, Modifier.testTag("create.filter")) { filter = it }
                 val options = remember(choices, show, filter, duplicates) {
@@ -85,7 +93,7 @@ internal fun CreationSheet(view: CreationView, batch: ((String) -> Unit)?, trans
                     Text(row.details())
                     if (row is CreationTarget.Bill && !row.mine) {
                         Muted("伴侣已记入共同账户，只能核对，不能关联为本人流水")
-                    } else FluentButton("关联这一项", ButtonStyle.Tonal, Modifier.testTag("create.link.${row.id}")) {
+                    } else FluentListRow("关联这一项", tag = "create.link.${row.id}", showChevron = true) {
                         submit(CreationChange.Link(row))
                     }
                 }
@@ -100,7 +108,6 @@ internal fun CreationSheet(view: CreationView, batch: ((String) -> Unit)?, trans
                 }
             }
         }
-        FluentButton(if (linked == null) "取消" else "完成", ButtonStyle.Ghost, Modifier.testTag("create.close")) { close() }
     }
 }
 
@@ -128,11 +135,10 @@ private fun Fields(form: CreationForm, book: CreationBook, edit: (CreationForm) 
             Muted("仅本机待同步，余额不变。到账本导入批次核对并同步后，双方可见。")
             if (book.accounts.isEmpty()) Text("请先在账本创建或刷新可写的人民币账户")
             for (account in book.accounts) {
-                FluentButton(account.label(), if (form.account == account) ButtonStyle.Primary else ButtonStyle.Tonal,
-                    Modifier.testTag("create.account.${account.id}")) { edit(form.copy(account = account)) }
+                FluentChip(account.label(), form.account == account, onClick = { edit(form.copy(account = account)) },
+                    tag = "create.account.${account.id}")
             }
-            FluentButton(if (form.income) "收入 · 改为支出" else "支出 · 改为收入", ButtonStyle.Tonal,
-                Modifier.testTag("create.direction")) { edit(form.copy(income = !form.income)) }
+            FluentListRow(if (form.income) "收入 · 改为支出" else "支出 · 改为收入", tag = "create.direction") { edit(form.copy(income = !form.income)) }
             FluentInput("金额（元）", form.amount, Modifier.testTag("create.amount")) { edit(form.copy(amount = it)) }
             FluentInput("分类", form.category, Modifier.testTag("create.category")) { edit(form.copy(category = it)) }
             FluentInput("时间 YYYY-MM-DD HH:mm:ss", form.time, Modifier.testTag("create.time")) { edit(form.copy(time = it)) }

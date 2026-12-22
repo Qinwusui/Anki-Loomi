@@ -23,14 +23,15 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.anki.loomi.designsystem.FluentIconButton
 import com.anki.loomi.designsystem.FluentSlider
+import com.anki.loomi.designsystem.LocalFluentPalette
 import com.anki.loomi.designsystem.GradientAvatar
 import com.anki.loomi.designsystem.LocalPartnerName
 import com.anki.loomi.webrtc.*
@@ -40,8 +41,9 @@ import kotlin.random.Random
 
 /** 在窗口关闭或视频轨道移除时释放渲染器。支持通话/一起听/一起看最小化悬浮小窗与横屏观看。 */
 @Composable
-internal fun CallPanel(call: Call, calls: Calls, minimized: Boolean = false, onMinimize: (Boolean) -> Unit = {}) {
+internal fun CallPanel(call: Call, calls: Calls, minimized: Boolean = false, onMinimize: (Boolean) -> Unit = {}): Unit {
     val partnerName = LocalPartnerName.current
+    val palette = LocalFluentPalette.current
     val activity = LocalActivity.current
     var elapsedSec by remember(call.phase) { mutableStateOf(0L) }
     var landscape by remember(call.phase) { mutableStateOf(false) }
@@ -92,23 +94,20 @@ internal fun CallPanel(call: Call, calls: Calls, minimized: Boolean = false, onM
                         .size(134.dp, 224.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .background(Color(0xFF151926))
-                        .border(1.dp, Color.White.copy(.42f), RoundedCornerShape(18.dp))
                         .clickable { onMinimize(false) },
                 ) {
                     AndroidView(factory = { calls.render(it, false) }, modifier = Modifier.fillMaxSize(), onRelease = calls::detach)
                     Row(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                            .background(Color.Black.copy(.55f)).padding(horizontal = 8.dp, vertical = 6.dp),
+                            .background(Color.Black.copy(.55f)).padding(horizontal = 3.dp),
                         Arrangement.SpaceBetween, Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            if (call.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                            if (call.muted) "开麦" else "闭麦",
-                            Modifier.size(18.dp).clickable { calls.toggleMute() },
-                            if (call.muted) Color.White.copy(.75f) else Color(0xFF54B054),
-                        )
+                        FluentIconButton(if (call.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                            if (call.muted) "开麦" else "闭麦", "call.mini.mute", tint = Color.White,
+                            onClick = calls::toggleMute)
                         Text(duration, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                        Icon(Icons.Rounded.CallEnd, "退出", Modifier.size(18.dp).clickable { calls.hangUp() }, Color(0xFFFF6B78))
+                        FluentIconButton(Icons.Rounded.CallEnd, "退出", "call.mini.end", tint = palette.danger,
+                            onClick = calls::hangUp)
                     }
                 }
             }
@@ -124,19 +123,14 @@ internal fun CallPanel(call: Call, calls: Calls, minimized: Boolean = false, onM
                 Row(
                     Modifier.clip(CircleShape)
                         .background(Brush.linearGradient(listOf(Color(0xFF1B2845).copy(.92f), Color(0xFF3A2342).copy(.92f))))
-                        .border(1.dp, Color.White.copy(.45f), CircleShape)
                         .clickable { onMinimize(false) }
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                        .padding(horizontal = 4.dp),
                     Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        if (call.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                        if (call.muted) "开麦" else "闭麦",
-                        Modifier.size(17.dp).clickable { calls.toggleMute() },
-                        if (call.muted) Color.White.copy(.7f) else Color(0xFF54B054),
-                    )
+                    FluentIconButton(if (call.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                        if (call.muted) "开麦" else "闭麦", "call.mini.mute", tint = Color.White, onClick = calls::toggleMute)
                     Text(label, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Icon(Icons.Rounded.CallEnd, "结束", Modifier.size(18.dp).clickable { calls.hangUp() }, Color(0xFFFF6B78))
+                    FluentIconButton(Icons.Rounded.CallEnd, "结束", "call.mini.end", tint = palette.danger, onClick = calls::hangUp)
                 }
             }
         }
@@ -192,7 +186,7 @@ internal fun CallStage(
     onSysVolume: (Float) -> Unit = {},
     accept: () -> Unit,
     video: @Composable (Boolean) -> Unit,
-) {
+): Unit {
     val connected = call.phase == Phase.Connected
     val isCamera = (call.mode == SessionMode.Video || (call.mode == SessionMode.Voice && call.video)) &&
         (connected || call.phase == Phase.Connecting)
@@ -247,7 +241,7 @@ internal fun CallStage(
                 Row(Modifier.align(Alignment.TopStart), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Row(
                         Modifier.clip(CircleShape).background(white.copy(.16f))
-                            .border(1.dp, white.copy(.36f), CircleShape).padding(10.dp, 6.dp),
+                            .padding(10.dp, 6.dp),
                         Arrangement.spacedBy(5.dp), Alignment.CenterVertically,
                     ) {
                         Icon(Icons.Rounded.Lock, null, Modifier.size(14.dp), white)
@@ -279,7 +273,7 @@ internal fun CallStage(
                         Modifier.align(Alignment.TopEnd).size(94.dp, 132.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .background(Brush.linearGradient(listOf(white.copy(.22f), white.copy(.08f))))
-                            .border(1.dp, white.copy(.4f), RoundedCornerShape(16.dp)).testTag("call.pip"),
+                            .testTag("call.pip"),
                     ) { video(true) }
                 }
 
@@ -368,15 +362,14 @@ internal fun CallStage(
     }
 }
 
+/** 大字号触控区内保留接听和挂断的色彩区分。 */
 @Composable
-private fun Control(icon: ImageVector, label: String, tag: String, tint: Color, click: () -> Unit) {
-    Box(Modifier.size(48.dp).clip(CircleShape).background(tint).border(1.dp, Color.White.copy(.25f), CircleShape)
-        .testTag(tag).clickable(role = Role.Button, onClick = click), contentAlignment = Alignment.Center) {
-        Icon(icon, label, tint = Color.White)
-    }
+private fun Control(icon: ImageVector, label: String, tag: String, tint: Color, click: () -> Unit): Unit {
+    FluentIconButton(icon, label, tag, Modifier.size(48.dp).clip(CircleShape).background(tint),
+        tint = Color.White, onClick = click)
 }
 
 @Preview @Composable
-private fun CallPreview() {
+private fun CallPreview(): Unit {
     CallStage(Call(Phase.Connected), "林晚", "04:19", end = {}, mute = {}, speaker = {}, switch = {}, accept = {}) {}
 }

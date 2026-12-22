@@ -74,8 +74,9 @@ class BillPanelTest {
         click("pay.notices")
         click("pay.link.0")
         ui.runOnIdle { assertEquals(notice, s.form.notice) }
+        click("pay.notice.menu")
         click("pay.unlink")
-        click("pay.cancel")
+        click("sheet.close")
         ui.runOnIdle {
             assertNull(s.form.notice)
             assertTrue(cancelled)
@@ -115,14 +116,16 @@ class BillPanelTest {
         }
         fun click(tag: String) { ui.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.OnClick) }
         ui.onNodeWithTag("pay.match.other").assertExists()
-        ui.onNodeWithTag("pay.existing.other").assertDoesNotExist()
+        ui.onNodeWithTag("pay.match.menu.other").assertDoesNotExist()
         ui.runOnIdle { s = s.copy(form = form.copy(link = partner)) }
         ui.onNodeWithTag("pay.confirm").assertIsNotEnabled()
         ui.runOnIdle { s = s.copy(form = form) }
+        click("pay.match.menu.t")
         click("pay.existing.t")
         ui.runOnIdle { assertEquals(tx, s.form.link) }
-        click("pay.unlink.tx")
+        click("sheet.back")
         ui.runOnIdle { assertNull(s.form.link); assertTrue(events.isEmpty()) }
+        click("pay.match.menu.t")
         click("pay.existing.t")
         click("pay.confirm")
         ui.runOnIdle {
@@ -179,10 +182,15 @@ class BillPanelTest {
                 }
             }
         }
-        ui.onNodeWithTag("reconcile.preview.0").performClick()
-        ui.runOnIdle { assertNull(confirmed) }
+        ui.onNodeWithTag("reconcile.results").performScrollToNode(hasTestTag("reconcile.preview.0"))
+        ui.onNodeWithTag("reconcile.preview.0").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        ui.runOnIdle {
+            assertNotNull(state.correction)
+            assertNull(confirmed)
+        }
+        ui.onNodeWithTag("reconcile.results").performScrollToNode(hasTestTag("reconcile.balance"))
         ui.onNodeWithTag("reconcile.balance").assertTextContains("8.00", substring = true)
-        ui.onNodeWithTag("reconcile.confirm").performClick()
+        ui.onNodeWithTag("reconcile.confirm").performSemanticsAction(SemanticsActions.OnClick)
         ui.runOnIdle { assertEquals(100L, confirmed!!.posting!!.amount) }
     }
 
@@ -281,10 +289,11 @@ class BillPanelTest {
         click("import.pick")
         click("payments.settings")
         ui.onNodeWithTag("payments.start").assertIsNotEnabled()
-        click("payments.back")
+        ui.onNodeWithTag("sheet.back").performSemanticsAction(SemanticsActions.OnClick)
         click("payments.review")
         ui.onNodeWithTag("import.save").assertIsNotEnabled()
-        click("payments.skip.0")
+        click("import.line.menu.0")
+        ui.onNodeWithTag("payments.skip.0").performSemanticsAction(SemanticsActions.OnClick)
         ui.runOnIdle {
             assertTrue(pick)
             assertEquals(item.digest, skip)
@@ -364,10 +373,17 @@ class BillPanelTest {
         val line = BillLine("draft", 1, 0, bill, "mine")
         var state by mutableStateOf(BillState(journal = listOf(line), batch = "draft"))
         ui.setContent { FluentGlassTheme { BillPanel(state, {}, {}) {} } }
-        ui.onNodeWithTag("import.dropChat").assertExists()
+        fun checkDiscardOption(): Unit {
+            ui.onNodeWithTag("import.batch.menu").performSemanticsAction(SemanticsActions.OnClick)
+            ui.onNodeWithTag("import.dropChat").performSemanticsAction(SemanticsActions.OnClick)
+            ui.onNodeWithTag("import.dropChat.confirm").assertIsEnabled()
+            ui.onNodeWithTag("import.dropChat.cancel").performSemanticsAction(SemanticsActions.OnClick)
+        }
+        checkDiscardOption()
         ui.runOnIdle { state = state.copy(journal = listOf(line.copy(stage = Stage.Failed))) }
-        ui.onNodeWithTag("import.dropChat").assertExists()
+        checkDiscardOption()
         ui.runOnIdle { state = state.copy(journal = listOf(line.copy(stage = Stage.Uncertain))) }
+        ui.onNodeWithTag("import.batch.menu").assertDoesNotExist()
         ui.onNodeWithTag("import.dropChat").assertDoesNotExist()
         ui.onNodeWithTag("import.check.0").assertExists()
     }

@@ -4,12 +4,16 @@ import com.anki.loomi.model.*
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.*
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.time.DateTimeException
 import java.time.LocalDate
 
+/** 纪念卡片及当前剩余天数。 */
 data class DateCard(val row: Entry, val days: Long?)
+/** 纪念日列表、编辑草稿与下拉刷新状态。 */
 data class State(val editingId: String = "", val title: String = "", val lunar: Boolean = false, val date: String = "",
-    val selected: List<Int> = offsets, val cards: List<DateCard> = emptyList())
+    val selected: List<Int> = offsets, val cards: List<DateCard> = emptyList(), val refreshing: Boolean = false)
 
 sealed interface Intent {
     data class Edit(val value: State) : Intent
@@ -19,6 +23,7 @@ sealed interface Intent {
     data object Refresh : Intent
 }
 
+/** 把已校验的公历或农历输入转换为纪念日请求。 */
 fun State.input(): EntryInput {
     require(title.isNotBlank())
     if (!lunar) return EntryInput(title, calendarType = "gregorian",
@@ -33,55 +38,93 @@ fun State.input(): EntryInput {
 
 /** Anniversary 的单向状态入口。 */
 class AnniversaryViewModel(private val api: Api, private val sync: Sync, private val io: CoroutineDispatcher) : ScreenModel<State, Intent>(State()) {
+    private val requests = Mutex()
+    private var refreshJob: Job? = null
+
     init { accept(Intent.Refresh) }
-    private suspend fun render(rows: List<Entry>) {
-        val all = listOfNotNull(loveDate(sync.member.value.pair)) + rows
+
+    /** 只发布当前配对的卡片，读取期间允许会话切换。 */
+    private suspend fun render(rows: List<Entry>, key: String): Unit {
+        val member = sync.member.value
+        if (member.key != key) return
+        val all = listOfNotNull(loveDate(member.pair)) + rows
         val cards = withContext(io) {
             val today = LocalDate.now()
             all.map { row ->
                 DateCard(row, try { anniversaryDays(row, today) }
-                    catch (_: java.time.DateTimeException) { null }
+                    catch (_: DateTimeException) { null }
                     catch (_: IllegalArgumentException) { null })
             }.sortedBy { it.days ?: Long.MAX_VALUE }
         }
-        reduce { copy(cards = cards) }
+        if (sync.member.value.key == key) reduce { copy(cards = cards) }
     }
 
-    override fun accept(intent: Intent) {
-        if (intent is Intent.Edit) { reduce { intent.value }; return }
+    /** 编辑只替换草稿字段，防止旧的界面快照覆盖刷新状态与卡片。 */
+    override fun accept(intent: Intent): Unit {
+        if (intent is Intent.Edit) {
+            reduce { intent.value.copy(cards = cards, refreshing = refreshing) }
+            return
+        }
+        if (intent == Intent.Refresh) {
+            refresh()
+            return
+        }
+        val draft = state.value
+        val key = sync.member.value.key
         perform {
-            val archive = sync.archive()
-            val key = sync.member.value.key
-            when (intent) {
-                is Intent.UpdateLoveStart -> {
-                    val parsed = LocalDate.parse(intent.date.trim()).toString()
-                    val pair = sync.member.value.pair
-                    api.updateCoupleMeta(CoupleMetaInput(parsed, pair.nextMeetingDate, pair.nextMeetingNote))
-                    sync.refresh()
-                    render(archive.anniversaries(key).orEmpty())
-                    emit("恋爱起始日已更新")
+            // 下拉读取与保存、删除串行处理，迟到的列表响应不能盖掉写入结果。
+            requests.withLock {
+                if (sync.member.value.key != key) return@withLock
+                when (intent) {
+                    is Intent.UpdateLoveStart -> {
+                        val parsed = LocalDate.parse(intent.date.trim()).toString()
+                        val pair = sync.member.value.pair
+                        api.updateCoupleMeta(CoupleMetaInput(parsed, pair.nextMeetingDate, pair.nextMeetingNote))
+                        sync.refresh()
+                        render(sync.archive().anniversaries(key).orEmpty(), key)
+                        emit("恋爱起始日已更新")
+                    }
+                    is Intent.Delete -> {
+                        val rows = api.deleteAnniversary(intent.id)
+                        sync.saveDates(key, rows)
+                        render(rows, key)
+                    }
+                    Intent.Save -> {
+                        val input = draft.input()
+                        val eid = draft.editingId
+                        val rows = if (eid.isNotBlank()) api.updateAnniversary(eid, input) else api.anniversaries(input)
+                        sync.saveDates(key, rows)
+                        render(rows, key)
+                    }
+                    is Intent.Edit, Intent.Refresh -> Unit
                 }
-                is Intent.Delete -> {
-                    val rows = api.deleteAnniversary(intent.id)
-                    sync.saveDates(key, rows)
-                    reduce { State() }
-                    render(rows)
+                if (intent == Intent.Save || intent is Intent.Delete) {
+                    reduce {
+                        if (copy(cards = draft.cards, refreshing = draft.refreshing) == draft) {
+                            State(cards = cards, refreshing = refreshing)
+                        } else this
+                    }
                 }
-                Intent.Refresh -> {
-                    render(archive.anniversaries(key).orEmpty())
+            }
+        }
+    }
+
+    /** 合并重复刷新，并在请求失败或取消后清除刷新指示。 */
+    private fun refresh(): Unit {
+        if (refreshJob?.isActive == true) return
+        val key = sync.member.value.key
+        refreshJob = perform {
+            requests.withLock {
+                if (sync.member.value.key != key) return@withLock
+                reduce { copy(refreshing = true) }
+                try {
+                    render(sync.archive().anniversaries(key).orEmpty(), key)
                     val rows = api.anniversaries(null)
                     sync.saveDates(key, rows)
-                    render(rows)
+                    render(rows, key)
+                } finally {
+                    reduce { copy(refreshing = false) }
                 }
-                Intent.Save -> {
-                    val input = state.value.input()
-                    val eid = state.value.editingId
-                    val rows = if (eid.isNotBlank()) api.updateAnniversary(eid, input) else api.anniversaries(input)
-                    sync.saveDates(key, rows)
-                    reduce { State() }
-                    render(rows)
-                }
-                is Intent.Edit -> Unit
             }
         }
     }

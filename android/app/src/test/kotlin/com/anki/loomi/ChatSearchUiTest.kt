@@ -64,7 +64,8 @@ class ChatSearchUiTest {
             state.value = state.value.copy(search = current.copy(page = SearchPage(listOf(SearchHit("m1", 1, "对方", "tea")))))
         }
         ui.onNodeWithTag("chat.search.hit.m1").performScrollTo().performClick()
-        ui.onNodeWithTag("chat.search.reset").performScrollTo().performClick()
+        ui.onNodeWithTag("chat.search.menu").performScrollTo().performClick()
+        ui.onNodeWithTag("chat.search.reset").performClick()
         ui.onNodeWithTag("sheet.close").performScrollTo().performClick()
         ui.runOnIdle {
             assertTrue(events.contains(Intent.SearchResult("m1")))

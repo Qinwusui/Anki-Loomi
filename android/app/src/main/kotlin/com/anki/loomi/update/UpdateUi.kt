@@ -7,6 +7,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -14,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -40,9 +42,8 @@ internal fun AboutUpdates(
         if (state.phase == UpdatePhase.RESTART) Muted("补丁已就绪，下次启动生效")
         if (BuildConfig.DEBUG) Muted("调试版仅手动检查测试渠道")
         SelectionContainer { Muted("安装 ID  $installId") }
-        FluentButton(if (BuildConfig.DEBUG) "检查测试更新" else "检查更新", ButtonStyle.Tonal,
-            Modifier.fillMaxWidth().testTag("update.manual"), Icons.Rounded.SystemUpdate,
-            enabled = state.phase != UpdatePhase.CHECKING, onClick = check)
+        FluentListRow(if (BuildConfig.DEBUG) "检查测试更新" else "检查更新", leadingIcon = Icons.Rounded.SystemUpdate,
+            tag = "update.manual", enabled = state.phase != UpdatePhase.CHECKING, onClick = check)
     }
 }
 
@@ -83,7 +84,13 @@ internal fun UpdateDialog(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(Icons.Rounded.SystemUpdate, null, tint = MaterialTheme.colorScheme.primary)
-                    Text(title, style = MaterialTheme.typography.titleLarge)
+                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    if (optional) {
+                        FluentIconButton(Icons.Rounded.Close, if (state.phase == UpdatePhase.CURRENT) "知道了" else "稍后",
+                            "update.dismiss", onClick = dismiss)
+                    } else if (state.phase == UpdatePhase.ERROR) {
+                        FluentMoreMenu(listOf(FluentMenuItem("重新检查版本", "update.check", onClick = check)), tag = "update.menu")
+                    }
                 }
                 if (state.version > 0L) {
                     val dest = if (patch) "补丁 P${state.patchVersion}" else "v${state.versionName}"
@@ -106,16 +113,18 @@ internal fun UpdateDialog(
                     UpdatePhase.AVAILABLE -> FluentButton("立即更新", ButtonStyle.Primary, action, onClick = download)
                     UpdatePhase.INSTALL -> FluentButton("继续安装", ButtonStyle.Primary, action, onClick = install)
                     UpdatePhase.RESTART -> FluentButton("立即重启", ButtonStyle.Primary, action, onClick = restart)
-                    UpdatePhase.ERROR -> {
-                        FluentButton("重试", ButtonStyle.Primary, action, onClick = if (state.version > 0) download else check)
-                        if (state.mandatory) FluentButton("重新检查版本", ButtonStyle.Tonal,
-                            Modifier.fillMaxWidth().testTag("update.check"), onClick = check)
-                    }
+                    UpdatePhase.ERROR -> FluentButton("重试", ButtonStyle.Primary, action,
+                        onClick = if (state.version > 0) download else check)
                     UpdatePhase.CURRENT, UpdatePhase.IDLE -> Unit
                 }
-                if (optional) FluentButton(if (state.phase == UpdatePhase.CURRENT) "知道了" else "稍后",
-                    ButtonStyle.Ghost, Modifier.fillMaxWidth().testTag("update.dismiss"), onClick = dismiss)
             }
         }
     }
+}
+
+/** 以静态版本状态预览设置中的检查入口。 */
+@Preview
+@Composable
+private fun AboutUpdatesPreview(): Unit {
+    FluentGlassTheme { AboutUpdates(0, "preview", 0, UpdateState()) {} }
 }

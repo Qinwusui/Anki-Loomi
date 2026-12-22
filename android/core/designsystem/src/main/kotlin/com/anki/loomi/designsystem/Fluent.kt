@@ -1,8 +1,8 @@
 package com.anki.loomi.designsystem
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -15,6 +15,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,28 +48,73 @@ val LocalPartnerName: ProvidableCompositionLocal<String> = compositionLocalOf { 
 val LocalOpenSettings: ProvidableCompositionLocal<() -> Unit> = staticCompositionLocalOf { {} }
 val LocalNavInset: ProvidableCompositionLocal<Dp> = compositionLocalOf { 0.dp }
 
-/** 单栏依次展示两组，宽屏各自滚动。 */
+/** 使用原有页面入口，单栏依次展示两组内容，宽屏保留各自的滚动位置。 */
 @Composable
 fun FluentPage(tag: String, top: @Composable () -> Unit,
     master: LazyListScope.() -> Unit, detail: LazyListScope.() -> Unit,
     listState: LazyListState = rememberLazyListState(),
-    detailState: LazyListState = rememberLazyListState()): Unit {
+    detailState: LazyListState = rememberLazyListState()): Unit =
+    FluentPage(tag, top, master, detail, listState, detailState, refreshing = false)
+
+/**
+ * 页面标题与滚动内容分离，双栏的任一列表滚到顶部后都可下拉刷新页面。
+ *
+ * @param tag 页面索引，列表和刷新容器会使用派生索引。
+ * @param top 固定在滚动内容上方的标题区。
+ * @param master 单栏首组或宽屏左栏内容。
+ * @param detail 单栏次组或宽屏右栏内容。
+ * @param listState 单栏或宽屏左栏的滚动状态。
+ * @param detailState 宽屏右栏的独立滚动状态。
+ * @param refreshing 由调用方提供的刷新状态。
+ * @param onRefresh 下拉或无障碍刷新回调，空值时按原布局展示列表。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FluentPage(
+    tag: String,
+    top: @Composable () -> Unit,
+    master: LazyListScope.() -> Unit,
+    detail: LazyListScope.() -> Unit,
+    listState: LazyListState = rememberLazyListState(),
+    detailState: LazyListState = rememberLazyListState(),
+    refreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
+): Unit {
     val padding = PaddingValues(start = 19.dp, end = 19.dp, top = 14.dp, bottom = 19.dp + LocalNavInset.current)
     val gap = Arrangement.spacedBy(14.dp)
     Column(Modifier.fillMaxSize().testTag(tag)) {
         Box(Modifier.padding(start = 19.dp, end = 19.dp, top = 14.dp)) { top() }
-        if (LocalTablet.current) {
-            Row(Modifier.fillMaxSize()) {
-                LazyColumn(Modifier.weight(1.12f).testTag("$tag.master"), state = listState,
-                    contentPadding = PaddingValues(19.dp, 14.dp, 7.dp, 19.dp), verticalArrangement = gap, content = master)
-                LazyColumn(Modifier.weight(.88f).testTag("$tag.detail"), state = detailState,
-                    contentPadding = PaddingValues(7.dp, 14.dp, 19.dp, 19.dp), verticalArrangement = gap, content = detail)
+        val lists: @Composable () -> Unit = {
+            if (LocalTablet.current) {
+                Row(Modifier.fillMaxSize()) {
+                    LazyColumn(Modifier.weight(1.12f).testTag("$tag.master"), state = listState,
+                        contentPadding = PaddingValues(19.dp, 14.dp, 7.dp, 19.dp), verticalArrangement = gap, content = master)
+                    LazyColumn(Modifier.weight(.88f).testTag("$tag.detail"), state = detailState,
+                        contentPadding = PaddingValues(7.dp, 14.dp, 19.dp, 19.dp), verticalArrangement = gap, content = detail)
+                }
+            } else {
+                LazyColumn(Modifier.fillMaxSize().testTag("$tag.list"), state = listState, contentPadding = padding, verticalArrangement = gap) {
+                    master()
+                    detail()
+                }
             }
+        }
+        if (onRefresh == null) {
+            lists()
         } else {
-            LazyColumn(Modifier.fillMaxSize().testTag("$tag.list"), state = listState, contentPadding = padding, verticalArrangement = gap) {
-                master()
-                detail()
-            }
+            // 两栏共享页面刷新指示器，各自作为独立的嵌套滚动子节点。
+            PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = onRefresh,
+                modifier = Modifier.fillMaxSize().testTag("$tag.refresh").semantics {
+                    if (!refreshing) {
+                        customActions = listOf(CustomAccessibilityAction("刷新") {
+                            onRefresh()
+                            true
+                        })
+                    }
+                },
+            ) { lists() }
         }
     }
 }
@@ -136,11 +182,20 @@ fun PillBadge(text: String, tone: Tone, modifier: Modifier = Modifier,
     }
 }
 
-/** 兼容已有调用，按钮默认统一为玻璃胶囊，无须再嵌套额外的背景。 */
+/** 保留已有按钮分组入口，外观由各按钮的动作层级决定。 */
 @Composable
 fun GlassPillButtons(content: @Composable () -> Unit): Unit = content()
 
-/** 全应用文字和图文操作按钮，按动作层级区分主题色和强调强度。 */
+/**
+ * 文字或图文操作按钮。主操作使用柔和微光，次级操作使用轻量底色，幽灵按钮只呈现内容。
+ *
+ * @param label 按钮的可见文字与无障碍名称。
+ * @param style 动作层级和语义配色。
+ * @param modifier 外部修饰符，可提供稳定且唯一的业务测试索引。
+ * @param icon 可选的装饰图标。
+ * @param enabled 是否允许触发操作。
+ * @param onClick 点击时执行的操作。
+ */
 @Composable
 fun FluentButton(label: String, style: ButtonStyle, modifier: Modifier = Modifier,
     icon: ImageVector? = null, enabled: Boolean = true, onClick: () -> Unit): Unit {
@@ -150,21 +205,34 @@ fun FluentButton(label: String, style: ButtonStyle, modifier: Modifier = Modifie
         ButtonStyle.Love -> p.loveAccent
         ButtonStyle.Primary, ButtonStyle.Tonal, ButtonStyle.Ghost -> p.primary
     }
-    val strength = when (style) {
-        ButtonStyle.Primary, ButtonStyle.Love -> .24f
-        ButtonStyle.Tonal, ButtonStyle.Danger -> .13f
-        ButtonStyle.Ghost -> .05f
+    val ink = when (style) {
+        ButtonStyle.Primary, ButtonStyle.Love -> p.textPrimary
+        ButtonStyle.Tonal, ButtonStyle.Danger, ButtonStyle.Ghost -> accent
     }
-    val overlay = remember(accent, enabled, strength) { SolidColor(accent.copy(if (enabled) strength else .04f)) }
-    // 点击区域与语义同属外层，背景跟随实际尺寸。禁用时只改变颜色，避免裁剪层随状态切换。
+    val emphasis = when (style) {
+        ButtonStyle.Primary, ButtonStyle.Love -> {
+            val glow = remember(accent, enabled) {
+                Brush.verticalGradient(listOf(
+                    accent.copy(alpha = if (enabled) .32f else .08f),
+                    accent.copy(alpha = if (enabled) .18f else .04f),
+                ))
+            }
+            Modifier.background(glow).border(.5.dp, p.borderHighlight.copy(alpha = .58f), CircleShape)
+        }
+        ButtonStyle.Tonal, ButtonStyle.Danger -> Modifier
+            .background(accent.copy(alpha = if (enabled) .10f else .04f))
+            .border(.5.dp, accent.copy(alpha = if (enabled) .22f else .09f), CircleShape)
+        ButtonStyle.Ghost -> Modifier
+    }
     Box(
         modifier = modifier
+            .semantics { contentDescription = label }
             .clip(CircleShape)
-            .clickable(enabled, role = Role.Button, onClick = onClick),
+            .then(emphasis)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        GlassSurface(Modifier.matchParentSize(), pill = true, overlay = overlay) {}
-        ButtonLabel(label, icon, if (enabled) accent else p.textSecondary.copy(.58f))
+        ButtonLabel(label, icon, if (enabled) ink else p.textSecondary.copy(.58f))
     }
 }
 
@@ -178,29 +246,63 @@ private fun ButtonLabel(label: String, icon: ImageVector?, ink: Color, modifier:
     }
 }
 
-/** 毛玻璃主题着色图标按钮：半透明磨砂底 + 主题色微光与高光描边，图标默认随主题色着色。 */
+/**
+ * 轻量圆形图标按钮，激活时显示淡主题底色，禁用时降低图标透明度。
+ *
+ * @param icon 操作图标。
+ * @param label 供无障碍服务朗读的操作名称。
+ * @param tag 稳定的测试索引。
+ * @param modifier 外部布局修饰符，默认触控区为 40dp。
+ * @param active 是否显示激活底色。
+ * @param tint 图标语义色，空值使用主题强调色。
+ * @param enabled 是否允许触发操作。
+ * @param onClick 点击时执行的操作。
+ */
+@Composable
+fun FluentIconButton(
+    icon: ImageVector,
+    label: String,
+    tag: String,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    tint: Color? = null,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+): Unit {
+    val p = LocalFluentPalette.current
+    val ink = tint ?: p.primary
+    val background = if (active) {
+        Modifier.background(p.primary.copy(alpha = if (enabled) .09f else .04f))
+    } else Modifier
+    Box(
+        modifier.testTag(tag).size(40.dp).clip(CircleShape)
+            .then(background)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, label, Modifier.size(20.dp), tint = if (enabled) ink else ink.copy(alpha = ink.alpha * .38f))
+    }
+}
+
+/**
+ * 兼容已有调用的图标胶囊，使用半透明底色和一层细高光边。
+ *
+ * @param icon 操作图标。
+ * @param label 供无障碍服务朗读的操作名称。
+ * @param tag 稳定的测试索引。
+ * @param active 是否使用强调色图标和底色。
+ * @param onClick 点击时执行的操作。
+ */
 @Composable
 fun IconPill(icon: ImageVector, label: String, tag: String, active: Boolean = false,
     onClick: () -> Unit): Unit {
     val p = LocalFluentPalette.current
-    val fill = Brush.linearGradient(
-        listOf(
-            p.acrylicSurface.copy(if (active) .86f else .56f),
-            p.primary.copy(if (active) .24f else .10f),
-        ),
-    )
-    val rim = Brush.verticalGradient(
-        listOf(
-            p.borderHighlight.copy(if (active) .75f else .55f),
-            p.primary.copy(if (active) .45f else .22f),
-        ),
-    )
+    val fill = if (active) p.primary.copy(alpha = .12f) else p.acrylicSurface.copy(alpha = .56f)
     Box(
         Modifier.testTag(tag).size(38.dp)
-            .shadow(if (active) 5.dp else 3.dp, CircleShape, false, p.primary.copy(.22f), p.primary.copy(.14f))
             .clip(CircleShape)
             .background(fill)
-            .border(1.dp, rim, CircleShape)
+            .border(.5.dp, p.borderHighlight.copy(alpha = .50f), CircleShape)
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -282,31 +384,73 @@ private fun InputField(label: String, value: String, modifier: Modifier, secret:
     }
 }
 
-/**
- * 默认允许下滑收起和表单滚动。关闭 [sheetGesturesEnabled] 时由内容处理拖动，
- * 内容需要适配可用高度。关闭按钮、遮罩和系统返回仍调用 [onDismiss]。
- */
-@OptIn(ExperimentalMaterial3Api::class)
+/** 保留原有底部弹层入口与尾随内容参数。 */
 @Composable
 fun FluentSheet(title: String, onDismiss: () -> Unit, modifier: Modifier = Modifier,
     sheetGesturesEnabled: Boolean = true,
-    content: @Composable ColumnScope.() -> Unit): Unit {
+    content: @Composable ColumnScope.() -> Unit): Unit =
+    FluentSheet(title, onDismiss, modifier, sheetGesturesEnabled, onBack = null, content = content)
+
+/**
+ * 毛玻璃底部弹层。默认允许下滑收起和表单滚动，关闭手势时由内容适配可用高度。
+ *
+ * @param title 弹层标题。
+ * @param onDismiss 关闭按钮、遮罩与系统返回的回调。
+ * @param modifier 应用于玻璃容器的布局修饰符。
+ * @param sheetGesturesEnabled 是否由弹层处理手势和表单滚动。
+ * @param onBack 标题栏返回按钮的回调，空值时隐藏按钮。
+ * @param headerActions 放在标题与关闭按钮之间的操作。
+ * @param backTag 返回按钮的业务索引。
+ * @param backEnabled 写入期间可停用标题栏返回。
+ * @param content 弹层正文。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FluentSheet(
+    title: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    sheetGesturesEnabled: Boolean = true,
+    onBack: (() -> Unit)? = null,
+    headerActions: @Composable RowScope.() -> Unit = {},
+    backTag: String = "sheet.back",
+    backEnabled: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+): Unit {
     val shape = RoundedCornerShape(topStart = 23.dp, topEnd = 23.dp)
     ModalBottomSheet(onDismissRequest = onDismiss, shape = shape, dragHandle = null,
         sheetGesturesEnabled = sheetGesturesEnabled,
         sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
         containerColor = Color.Transparent, contentColor = LocalFluentPalette.current.textPrimary) {
         GlassSurface(modifier.fillMaxWidth(), shape = shape) {
-            val scroll = if (sheetGesturesEnabled) Modifier.verticalScroll(rememberScrollState()) else Modifier
-            Column(scroll.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Heading(title, Modifier.weight(1f))
-                    IconPill(Icons.Rounded.Close, "关闭", "sheet.close", onClick = onDismiss)
-                }
-                content()
-            }
+            FluentSheetBody(title, onDismiss, sheetGesturesEnabled, onBack, headerActions, backTag, backEnabled, content)
         }
+    }
+}
+
+/** 弹层正文与标题栏共用一套内边距和滚动行为，也供静态预览使用。 */
+@Composable
+private fun FluentSheetBody(
+    title: String,
+    onDismiss: () -> Unit,
+    sheetGesturesEnabled: Boolean,
+    onBack: (() -> Unit)?,
+    headerActions: @Composable RowScope.() -> Unit,
+    backTag: String = "sheet.back",
+    backEnabled: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+): Unit {
+    val scroll = if (sheetGesturesEnabled) Modifier.verticalScroll(rememberScrollState()) else Modifier
+    Column(scroll.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (onBack != null) {
+                FluentIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", backTag, enabled = backEnabled, onClick = onBack)
+            }
+            Heading(title, Modifier.weight(1f))
+            headerActions()
+            FluentIconButton(Icons.Rounded.Close, "关闭", "sheet.close", onClick = onDismiss)
+        }
+        content()
     }
 }
 
@@ -385,6 +529,55 @@ private fun ControlsPreview() {
             FluentSegmentedControl(listOf("登录", "注册", "找回"), 0) {}
             FluentInput("邮箱", "") {}
             FluentButton("想你", ButtonStyle.Love, icon = Icons.Rounded.Favorite) {}
+        }
+    }
+}
+
+@Preview(widthDp = 340, heightDp = 240)
+@Composable
+private fun FluentActionButtonsPreview(): Unit {
+    FluentGlassTheme {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FluentButton("保存", ButtonStyle.Primary) {}
+                FluentButton("想你", ButtonStyle.Love, icon = Icons.Rounded.Favorite) {}
+                FluentButton("取消", ButtonStyle.Ghost) {}
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FluentButton("复制", ButtonStyle.Tonal) {}
+                FluentButton("删除", ButtonStyle.Danger) {}
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FluentIconButton(Icons.Rounded.MoreHoriz, "更多操作", "preview.more") {}
+                FluentIconButton(Icons.Rounded.Favorite, "收藏", "preview.favorite", active = true) {}
+                IconPill(Icons.Rounded.Edit, "编辑", "preview.edit") {}
+            }
+        }
+    }
+}
+
+@Preview(widthDp = 360, heightDp = 240)
+@Composable
+private fun FluentPagePreview(): Unit {
+    FluentGlassTheme {
+        FluentPage(
+            tag = "preview.page",
+            top = { FluentTopBar("收藏", "最近保存") },
+            master = { item { Heading("相册") } },
+            detail = { item { Muted("没有更多收藏") } },
+            onRefresh = {},
+        )
+    }
+}
+
+@Preview(widthDp = 360, heightDp = 180)
+@Composable
+private fun FluentSheetPreview(): Unit {
+    FluentGlassTheme {
+        GlassSurface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(topStart = 23.dp, topEnd = 23.dp)) {
+            FluentSheetBody("编辑收藏", {}, true, {}, {
+                FluentIconButton(Icons.Rounded.Edit, "编辑", "preview.sheet.edit") {}
+            }) { Muted("在这里修改收藏信息") }
         }
     }
 }

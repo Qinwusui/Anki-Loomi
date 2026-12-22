@@ -1,7 +1,6 @@
 package com.anki.loomi.settings
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
@@ -16,7 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.anki.loomi.designsystem.Action
+import com.anki.loomi.designsystem.FluentListRow
 import com.anki.loomi.designsystem.ButtonStyle
 import com.anki.loomi.designsystem.FluentButton
 import com.anki.loomi.designsystem.FluentSheet
@@ -53,17 +52,16 @@ internal fun CycleSharing(book: CycleBook, state: MyState, enabled: Boolean, sen
         }
         else -> Muted("仅自己可见。你可以选择让 ${member.partnerName} 查看哪些内容。")
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (unknown) {
-            Action("核对共享状态", "cycle.share.check", enabled) { send(MyIntent.Refresh) }
-        } else {
-            Action(if (book.sharing) "修改共享范围" else "设置共享范围", "cycle.share", enabled) { open = true }
+    if (book.sharing || unknown) {
+        FluentListRow("停止共享", destructive = true, tag = "cycle.share.stop", enabled = enabled) {
+            send(MyIntent.Share(false))
         }
-        if (book.sharing || unknown) {
-            FluentButton("停止共享", ButtonStyle.Danger, Modifier.testTag("cycle.share.stop"), enabled = enabled) {
-                send(MyIntent.Share(false))
-            }
-        }
+    }
+    if (unknown) {
+        FluentListRow("核对共享状态", tag = "cycle.share.check", enabled = enabled) { send(MyIntent.Refresh) }
+    } else {
+        FluentListRow(if (book.sharing) "修改共享范围" else "设置共享范围",
+            showChevron = true, tag = "cycle.share", enabled = enabled) { open = true }
     }
     if (open && !unknown) {
         SharingSheet(book, state, enabled, send) { open = false }
@@ -100,7 +98,14 @@ private fun SharingSheet(
     val range = remember(draft, today) { draft.historySummary(today) }
     val partner = LocalMember.current.partnerName
 
-    FluentSheet(step.title, close, Modifier.testTag("cycle.share.sheet"), sheetGesturesEnabled = false) {
+    val backTag = when (step) {
+        SharingStep.Edit -> "cycle.share.cancel"
+        SharingStep.Preview -> "cycle.share.preview.back"
+        SharingStep.Notes -> "cycle.share.notes.back"
+    }
+    FluentSheet(step.title, close, Modifier.testTag("cycle.share.sheet"), sheetGesturesEnabled = false,
+        onBack = { if (step == SharingStep.Edit) close() else step = SharingStep.Edit }, backTag = backTag,
+        backEnabled = step != SharingStep.Notes || enabled) {
         CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
             if (state.busy) Muted("正在保存共享范围…")
             if (state.error.isNotBlank()) CycleText(state.error)
@@ -114,7 +119,6 @@ private fun SharingSheet(
                         if (draft.fields.isEmpty()) Muted("请至少选择一项内容")
                         else Muted("已选 ${draft.fields.size} 项 · $range", Modifier.testTag("cycle.share.summary"))
                         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp)) {
-                            FluentButton("取消", ButtonStyle.Ghost, Modifier.testTag("cycle.share.cancel"), onClick = close)
                             FluentButton("预览", ButtonStyle.Tonal, Modifier.testTag("cycle.share.preview"), enabled = valid) {
                                 send(MyIntent.Preview(draft, book.revision))
                                 step = SharingStep.Preview
@@ -139,7 +143,6 @@ private fun SharingSheet(
                                 else -> Muted("暂无预览，请返回后重试。")
                             }
                         }
-                        Action("返回修改", "cycle.share.preview.back") { step = SharingStep.Edit }
                     }
                     SharingStep.Notes -> {
                         EditorFields {
@@ -150,7 +153,6 @@ private fun SharingSheet(
                             Muted("停止共享后，对方已经看到的内容无法收回。")
                         }
                         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
-                            Action("返回修改", "cycle.share.notes.back", enabled) { step = SharingStep.Edit }
                             FluentButton("确认共享备注", ButtonStyle.Primary,
                                 Modifier.weight(1f).testTag("cycle.share.notes.confirm"), enabled = valid && notes) {
                                 send(MyIntent.Share(true, draft, notesConfirmed = true, revision = book.revision))

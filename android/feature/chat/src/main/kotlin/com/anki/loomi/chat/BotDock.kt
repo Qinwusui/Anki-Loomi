@@ -3,20 +3,19 @@ package com.anki.loomi.chat
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.*
 
@@ -67,22 +66,33 @@ internal fun BotDock(ui: BotUi, text: String, member: Membership, pickReceipt: (
                 if (page != null) Muted("只打开「${page.title}」，不发送聊天消息")
                 else Muted("${input.recipient.display} · 仅自己可见 · 写入先核对，分享结果才发到聊天")
                 if (input.acceptsReceipt) {
-                    Actions {
-                        Action(if (ui.receiptCount == 0) "拍照扫描" else "继续拍照", "bot.scan", ui.receiptCount < 4, scanPhoto)
-                        Action("添加票据", "bot.receipt", ui.receiptCount < 4, pickReceipt)
-                        if (ui.receiptCount > 0) Action("清空", "bot.receipt.clear") { send(BotEvent.Receipt(emptyList())) }
-                    }
+                    FluentListRow(if (ui.receiptCount == 0) "拍照扫描" else "继续拍照",
+                        tag = "bot.scan", enabled = ui.receiptCount < 4, trailing = {
+                            FluentIconButton(Icons.Rounded.AttachFile, "添加票据", "bot.receipt",
+                                enabled = ui.receiptCount < 4, onClick = pickReceipt)
+                            if (ui.receiptCount > 0) FluentMoreMenu(tag = "bot.receipt.menu", items = listOf(
+                                FluentMenuItem("清空票据", "bot.receipt.clear", destructive = true) {
+                                    send(BotEvent.Receipt(emptyList()))
+                                },
+                            ))
+                        }, onClick = scanPhoto)
                     Muted("已选 ${ui.receiptCount}/4 张 · 识别 ${ui.paymentCount}/12 笔 · 原图不上传")
                 }
             }
         }
     } else if (pending != null) {
-        if (ui.folded) Action("查看待确认草稿", "bot.unfold") { send(BotEvent.FoldDraft) }
+        if (ui.folded) FluentListRow("查看待确认草稿", tag = "bot.unfold", showChevron = true) { send(BotEvent.FoldDraft) }
         else if (pending.kind != BotKind.Ledger || !needsUnlock(LockArea.Ledger)) DraftCard(pending, ui, send)
     }
     ui.page?.let { page ->
         val close = { send(BotEvent.Open(null)) }
-        FluentSheet(page.title, close, Modifier.testTag("bot.page.$page")) {
+        val backToDraft = when (page) {
+            BotPage.Local, BotPage.Clarify, BotPage.Answer, BotPage.Edit, BotPage.Replace, BotPage.Rewrite -> true
+            BotPage.Cloud, BotPage.Profiles, BotPage.Weekly, BotPage.Help -> false
+        }
+        FluentSheet(page.title, close, Modifier.testTag("bot.page.$page"),
+            onBack = if (backToDraft && ui.busy == null) close else null,
+        ) {
             val ledger = (page == BotPage.Answer && ui.ledgerAnswer) ||
                 (page == BotPage.Local && ui.local?.kind == BotKind.Ledger) ||
                 (page == BotPage.Edit && pending?.kind == BotKind.Ledger)
@@ -92,10 +102,10 @@ internal fun BotDock(ui: BotUi, text: String, member: Membership, pickReceipt: (
                     Muted("未收到私有草稿回执。联网并支持私有指令后再重试，或返回修改。")
                     ui.local?.let { draft ->
                         when (draft.kind) {
-                            BotKind.Ledger -> draft.entries.forEach { entry ->
+                            BotKind.Ledger -> draft.entries.forEachIndexed { index, entry ->
                                 val direction = if (entry.type == "income") "收入" else "支出"
-                                Text("$direction " + entry.amountCents.botMoney() + " · " + entry.note)
-                                Muted(entry.occurredAt.ledgerTime())
+                                FluentListRow("$direction " + entry.amountCents.botMoney() + " · " + entry.note,
+                                    subtitle = entry.occurredAt.ledgerTime(), tag = "bot.local.entry.$index")
                             }
                             BotKind.Decision -> {
                                 Text(draft.title)
@@ -103,46 +113,38 @@ internal fun BotDock(ui: BotUi, text: String, member: Membership, pickReceipt: (
                             }
                         }
                     }
-                    Actions {
-                        Action("返回修改", "bot.localEdit", onClick = close)
-                        Action("重试私有草稿", "bot.localRetry") { send(BotEvent.RetryLocal) }
-                    }
+                    FluentListRow("重试私有草稿", tag = "bot.localRetry") { send(BotEvent.RetryLocal) }
                 }
                 BotPage.Clarify -> {
                     Text(ui.hint)
                     Muted("已保留输入，点返回后可继续手动修改。")
-                    Action("返回修改", "bot.manual", onClick = close)
                     if (ui.receiptCount == 0 && ui.prompt.length in 1..1800) {
-                        Action("仍无法识别？预览云端请求", "bot.previewCloud") { send(BotEvent.PreviewCloud) }
+                        FluentListRow("仍无法识别？预览云端请求", tag = "bot.previewCloud", showChevron = true) { send(BotEvent.PreviewCloud) }
                     }
                 }
                 BotPage.Cloud -> {
                     Muted("仅将下面的文字交给生活助手模型帮助理解指令。不会附加聊天、流水或图片。模型可能收费，取消后已受理的请求也可能计费。")
                     Text(ui.prompt, Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState()).testTag("bot.cloudText"))
-                    Actions {
-                        Action("取消", "bot.cloudCancel", ui.busy == null, close)
-                        Action("确认并调用一次", "bot.consult", ui.busy == null) { send(BotEvent.Consult) }
-                    }
+                    FluentButton("确认并调用一次", ButtonStyle.Primary, Modifier.testTag("bot.consult"),
+                        enabled = ui.busy == null) { send(BotEvent.Consult) }
                 }
                 BotPage.Answer -> {
                     if (ui.suggestion) Muted("模型建议可能有误，尚未执行。采用后仍需本机解析并核对。")
                     Text(ui.answer, Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState()).testTag("bot.answer"))
-                    Actions {
-                        Action("返回修改", "bot.answerClose", ui.busy == null, close)
-                        if (ui.suggestion && botInput(ui.answer)?.command != null) {
-                            Action("填入指令", "bot.suggestion", ui.busy == null) { send(BotEvent.UseSuggestion) }
+                    if (ui.suggestion && botInput(ui.answer)?.command != null) {
+                        FluentListRow("填入指令", tag = "bot.suggestion", enabled = ui.busy == null) {
+                            send(BotEvent.UseSuggestion)
                         }
-                        Action("分享结果到双人聊天", "bot.share", ui.busy == null) { send(BotEvent.Share) }
+                    }
+                    FluentListRow("分享结果到双人聊天", tag = "bot.share", enabled = ui.busy == null) {
+                        send(BotEvent.Share)
                     }
                 }
                 BotPage.Edit -> pending?.let { DraftEditor(it, ui.accounts, send) }
                 BotPage.Replace -> {
                     Text("原决定尚未结束。发起「${pending?.title.orEmpty()}」将替换原决定，并清除其未完成的偏好。")
-                    Actions {
-                        Action("保留原决定", "bot.keep", onClick = close)
-                        FluentButton("确认替换", ButtonStyle.Danger, Modifier.testTag("bot.replace")) {
-                            send(BotEvent.Write(BotAction.Confirm, replace = true))
-                        }
+                    FluentButton("确认替换", ButtonStyle.Danger, Modifier.testTag("bot.replace")) {
+                        send(BotEvent.Write(BotAction.Confirm, replace = true))
                     }
                 }
                 BotPage.Rewrite -> {
@@ -151,7 +153,7 @@ internal fun BotDock(ui: BotUi, text: String, member: Membership, pickReceipt: (
                     FluentInput("例如：其实是昨晚的晚餐", prompt, Modifier.testTag("bot.correction"), lines = 4) {
                         prompt = it.take(500)
                     }
-                    Action("开始重写", "bot.regenerate") { send(BotEvent.Write(BotAction.Rewrite, prompt)) }
+                    FluentListRow("开始重写", tag = "bot.regenerate") { send(BotEvent.Write(BotAction.Rewrite, prompt)) }
                 }
                 BotPage.Profiles, BotPage.Weekly -> ReadingPanel(ui, member, send)
                 BotPage.Help -> {
@@ -170,15 +172,11 @@ internal fun BotDock(ui: BotUi, text: String, member: Membership, pickReceipt: (
     }
 }
 
-/** 不复用双方头像，机器人以名称末字作为辨识标记。 */
+/** 自动补全与帮助页共用一套命令行，名称保留接收机器人。 */
 @Composable
-private fun ChoiceRow(title: String, detail: String, bot: BotIdentity, tag: String, choose: () -> Unit) {
-    Row(Modifier.fillMaxWidth().testTag(tag).clip(RoundedCornerShape(12.dp)).clickable(onClick = choose)
-        .padding(horizontal = 8.dp, vertical = 9.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-        GradientAvatar(bot.display.takeLast(1), 30.dp)
-        Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-        Muted(detail, Modifier.weight(1f))
-    }
+private fun ChoiceRow(title: String, detail: String, bot: BotIdentity, tag: String, choose: () -> Unit): Unit {
+    FluentListRow(title, subtitle = if (title.startsWith("@")) detail else "${bot.display} · $detail",
+        leadingIcon = Icons.Rounded.SmartToy, tag = tag, onClick = choose)
 }
 
 /** 动画仅在重写期间运行，按绘制帧移动高光，避免每帧重组。 */
@@ -221,6 +219,14 @@ private fun DraftCard(draft: BotDraft, ui: BotUi, send: (BotEvent) -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Heading(title, Modifier.weight(1f))
                 PillBadge("仅自己可见", if (ui.success) Tone.Success else Tone.Primary)
+                if (!ui.success) FluentMoreMenu(tag = "bot.draft.menu", items = listOf(
+                    FluentMenuItem("编辑", "bot.edit", enabled = live) { send(BotEvent.Open(BotPage.Edit)) },
+                    FluentMenuItem("重写", "bot.rewrite", enabled = live) { send(BotEvent.Open(BotPage.Rewrite)) },
+                    FluentMenuItem("收起", "bot.fold", enabled = live) { send(BotEvent.FoldDraft) },
+                    FluentMenuItem("取消草稿", "bot.cancel", destructive = true, enabled = live) {
+                        send(BotEvent.Write(BotAction.Cancel))
+                    },
+                ))
             }
             Column(Modifier.heightIn(max = 104.dp).verticalScroll(rememberScrollState())) {
                 when (draft.kind) {
@@ -254,15 +260,10 @@ private fun DraftCard(draft: BotDraft, ui: BotUi, send: (BotEvent) -> Unit) {
             if (ui.duplicates.isNotEmpty()) {
                 Muted("第 ${ui.duplicates.joinToString("、") { (it + 1).toString() }} 笔疑似重复，可编辑跳过，或再次确认保留。")
             }
-            if (ui.success) Action("完成", "bot.done") { send(BotEvent.DismissSuccess) }
-            else Actions {
-                FluentButton(if (ui.duplicates.isEmpty()) "确认" else "确认保留", ButtonStyle.Primary, Modifier.testTag("bot.confirm"), enabled = live && complete) {
-                    send(BotEvent.Write(BotAction.Confirm))
-                }
-                Action("重写", "bot.rewrite", live) { send(BotEvent.Open(BotPage.Rewrite)) }
-                Action("取消", "bot.cancel", live) { send(BotEvent.Write(BotAction.Cancel)) }
-                Action("编辑", "bot.edit", live) { send(BotEvent.Open(BotPage.Edit)) }
-                Action("收起", "bot.fold", live) { send(BotEvent.FoldDraft) }
+            if (ui.success) FluentListRow("完成", tag = "bot.done") { send(BotEvent.DismissSuccess) }
+            else FluentButton(if (ui.duplicates.isEmpty()) "确认" else "确认保留", ButtonStyle.Primary,
+                Modifier.testTag("bot.confirm"), enabled = live && complete) {
+                send(BotEvent.Write(BotAction.Confirm))
             }
         }
     }
@@ -274,7 +275,7 @@ private fun ReadingPanel(ui: BotUi, member: Membership, send: (BotEvent) -> Unit
         ui.loading -> Muted("正在读取…")
         ui.problem.isNotEmpty() -> {
             Muted(ui.problem)
-            Action("重试", "bot.retry") { send(BotEvent.Refresh) }
+            FluentListRow("重试", tag = "bot.retry") { send(BotEvent.Refresh) }
         }
         ui.page == BotPage.Profiles -> {
             Muted("画像来自近期对话，可能理解有误。双方均可查看，只能修改自己的条目。")
@@ -289,12 +290,15 @@ private fun ReadingPanel(ui: BotUi, member: Membership, send: (BotEvent) -> Unit
                         FluentInput("我的偏好", value, Modifier.testTag("bot.trait.${trait.id}"), lines = 4) {
                             if (it.codePointCount(0, it.length) <= 80) value = it
                         }
-                        Actions {
-                            Action("修正", "bot.save.${trait.id}", value.isNotBlank() && value.trim() != trait.text) {
-                                send(BotEvent.Correct(trait.id, value))
-                            }
-                            Action("删除", "bot.delete.${trait.id}") { send(BotEvent.Correct(trait.id, "")) }
-                        }
+                        FluentListRow("修正", tag = "bot.save.${trait.id}",
+                            enabled = value.isNotBlank() && value.trim() != trait.text, trailing = {
+                                FluentMoreMenu(tag = "bot.trait.menu.${trait.id}", items = listOf(
+                                    FluentMenuItem("删除", "bot.delete.${trait.id}", destructive = true) {
+                                        send(BotEvent.Correct(trait.id, ""))
+                                    },
+                                ))
+                            },
+                        ) { send(BotEvent.Correct(trait.id, value)) }
                     }
                 }
             }
@@ -303,11 +307,9 @@ private fun ReadingPanel(ui: BotUi, member: Membership, send: (BotEvent) -> Unit
         else -> ui.reports.forEachIndexed { index, report ->
             key(report.id) {
                 var expanded by remember { mutableStateOf(index == 0) }
-                GlassCard(report.title, "bot.report.${report.id}") {
-                    Muted(report.createdAt.botDay())
-                    if (expanded) Text(report.body)
-                    Action(if (expanded) "收起" else "查看周报", "bot.report.open.${report.id}") { expanded = !expanded }
-                }
+                FluentListRow(report.title, subtitle = report.createdAt.botDay(),
+                    tag = "bot.report.open.${report.id}", showChevron = !expanded) { expanded = !expanded }
+                if (expanded) Text(report.body, Modifier.testTag("bot.report.${report.id}"))
             }
         }
     }

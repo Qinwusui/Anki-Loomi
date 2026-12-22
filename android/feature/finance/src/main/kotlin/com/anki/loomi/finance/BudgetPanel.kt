@@ -1,5 +1,8 @@
 package com.anki.loomi.finance
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DeleteOutline
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent as PlatformIntent
@@ -11,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -85,9 +89,9 @@ private fun BigInteger.moneyText(): String = toBigDecimal(2).toPlainString()
 internal fun BudgetSheet(s: BudgetState, close: () -> Unit, send: (BudgetAction) -> Unit): Unit {
     var advanced by remember(s.key, s.scope) { mutableStateOf(false) }
     var linking by remember(s.key, s.scope) { mutableStateOf(false) }
-    val back: () -> Unit = { if (linking) linking = false else close() }
-    FluentSheet(if (linking) "关联退款" else "预算", back, Modifier.testTag("budget.sheet"),
-        sheetGesturesEnabled = false) {
+    val back: () -> Unit = { linking = false }
+    FluentSheet(if (linking) "关联退款" else "预算", close, Modifier.testTag("budget.sheet"),
+        sheetGesturesEnabled = false, onBack = back.takeIf { linking }) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.86f).imePadding(), Arrangement.spacedBy(10.dp)) {
             Muted(if (s.cached) "仅本机 · 按缓存流水估算" else "仅本机 · 设置与提醒不共享")
             if (s.error.isNotBlank()) Text(s.error, Modifier.testTag("budget.error"))
@@ -104,10 +108,8 @@ internal fun BudgetSheet(s: BudgetState, close: () -> Unit, send: (BudgetAction)
             fun edit(value: BudgetForm) = send(BudgetAction.Edit(value))
             Actions {
                 for (choice in s.choices) {
-                    FluentButton(choice.label, if (choice == s.scope) ButtonStyle.Tonal else ButtonStyle.Ghost,
-                        Modifier.testTag("budget.scope.${choice.shared}.${choice.currency}"), enabled = !s.busy) {
-                        send(BudgetAction.Select(choice))
-                    }
+                    FluentChip(choice.label, choice == s.scope, onClick = { send(BudgetAction.Select(choice)) },
+                        enabled = !s.busy, tag = "budget.scope.${choice.shared}.${choice.currency}")
                 }
             }
             key(s.scope) {
@@ -119,15 +121,15 @@ internal fun BudgetSheet(s: BudgetState, close: () -> Unit, send: (BudgetAction)
                         items(card.lines, key = { "line.${it.category}" }) { line ->
                             val label = line.category.ifBlank { "总额" }
                             val tag = if (line.category.isBlank()) "budget.result" else "budget.result.${line.category}"
-                            Text("$label · 剩余 ${line.remaining.moneyText()}", Modifier.testTag(tag))
-                            Muted("额度 ${money(line.limit)} · 结转 ${line.carry.moneyText()} · 已用 ${line.spent.moneyText()}")
+                            FluentListRow("$label · 剩余 ${line.remaining.moneyText()}", tag = tag,
+                                subtitle = "额度 ${money(line.limit)} · 结转 ${line.carry.moneyText()} · 已用 ${line.spent.moneyText()}")
                             if (line.carryRefund.signum() > 0) {
                                 Muted("历史退款 +${line.carryRefund.moneyText()}，结转由 " +
                                     "${(line.carry - line.carryRefund).moneyText()} 变为 ${line.carry.moneyText()}")
                             }
                             if (line.currentRefund.signum() > 0) Muted("本期已回冲 ${line.currentRefund.moneyText()}")
                         }
-                        item { Action("关联退款", "budget.refunds", !s.busy) { linking = true } }
+                        item { FluentListRow("关联退款", tag = "budget.refunds", showChevron = true, enabled = !s.busy) { linking = true } }
                     }
                     item {
                         FluentInput("每期总额 · ${s.scope.currency}", form.total, Modifier.testTag("budget.total")) {
@@ -136,7 +138,7 @@ internal fun BudgetSheet(s: BudgetState, close: () -> Unit, send: (BudgetAction)
                         Muted("从本期起算，结余和超支自动顺延。达到 80% 和 100% 时在账本提醒。")
                     }
                     item {
-                        Action(if (advanced) "收起设置" else "发薪日与分类", "budget.more") { advanced = !advanced }
+                        FluentListRow(if (advanced) "收起设置" else "发薪日与分类", tag = "budget.more", showChevron = !advanced) { advanced = !advanced }
                     }
                     if (advanced) {
                         item {
@@ -149,14 +151,17 @@ internal fun BudgetSheet(s: BudgetState, close: () -> Unit, send: (BudgetAction)
                             fun replace(value: Pair<String, String>) {
                                 edit(form.copy(categories = form.categories.toMutableList().apply { set(index, value) }))
                             }
-                            FluentInput("分类", name, Modifier.testTag("budget.name.$index")) { replace(it to limit) }
-                            FluentInput("每期额度", limit, Modifier.testTag("budget.limit.$index")) { replace(name to it) }
-                            Action("移除分类", "budget.remove.$index") {
-                                edit(form.copy(categories = form.categories.filterIndexed { i, _ -> i != index }))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                FluentInput("分类", name, Modifier.weight(1f).testTag("budget.name.$index")) { replace(it to limit) }
+                                FluentMoreMenu(listOf(FluentMenuItem("移除分类", "budget.remove.$index", Icons.Rounded.DeleteOutline,
+                                    destructive = true) {
+                                    edit(form.copy(categories = form.categories.filterIndexed { i, _ -> i != index }))
+                                }), tag = "budget.category.menu.$index", label = "分类操作", enabled = !s.busy)
                             }
+                            FluentInput("每期额度", limit, Modifier.testTag("budget.limit.$index")) { replace(name to it) }
                         }
                         item {
-                            Action("添加分类", "budget.add") {
+                            FluentListRow("添加分类", leadingIcon = Icons.Rounded.Add, tag = "budget.add", enabled = !s.busy) {
                                 edit(form.copy(categories = form.categories + ("" to "")))
                             }
                         }
@@ -187,13 +192,18 @@ internal fun RefundPicker(s: BudgetState, back: () -> Unit, send: (BudgetAction)
             if (income == null) {
                 item { Heading(if (s.incomes.isEmpty()) "请先记一笔退款收入" else "选择实际到账收入") }
                 items(s.incomes, key = { it.id }) { row ->
-                    Text(description(row))
                     val id = s.refunds[row.id]
                     if (id == null) {
-                        Action("选择到账", "budget.income.${row.id}") { received = row }
+                        FluentListRow(description(row), tag = "budget.income.${row.id}", showChevron = true,
+                            enabled = !s.busy) { received = row }
                     } else {
-                        s.expenses.find { it.id == id }?.let { Muted("已关联 ${description(it)}") }
-                        Action("解除关联", "budget.unlink.${row.id}", !s.busy) { send(BudgetAction.Unlink(row.id)) }
+                        val linked = s.expenses.find { it.id == id }
+                        FluentListRow(description(row), subtitle = linked?.let { "已关联 ${description(it)}" },
+                            tag = "budget.income.linked.${row.id}", trailing = {
+                                FluentMoreMenu(listOf(FluentMenuItem("解除关联", "budget.unlink.${row.id}") {
+                                    send(BudgetAction.Unlink(row.id))
+                                }), tag = "budget.income.menu.${row.id}", label = "退款操作", enabled = !s.busy)
+                            })
                     }
                 }
             } else if (expense == null) {
@@ -202,10 +212,10 @@ internal fun RefundPicker(s: BudgetState, back: () -> Unit, send: (BudgetAction)
                     Muted("选择原消费，仅可关联到账前且剩余可退金额充足的支出。")
                 }
                 items(s.expenses, key = { it.id }) { row ->
-                    Text(description(row))
                     val left = s.refundable.getValue(row.id)
-                    Action("可退 ${money(left)}", "budget.expense.${row.id}",
-                        row.occurredAt <= income.occurredAt && left >= income.amountCents) { original = row }
+                    FluentListRow(description(row), subtitle = "可退 ${money(left)}", tag = "budget.expense.${row.id}",
+                        enabled = !s.busy && row.occurredAt <= income.occurredAt && left >= income.amountCents,
+                        showChevron = true) { original = row }
                 }
             } else {
                 item {
@@ -217,7 +227,7 @@ internal fun RefundPicker(s: BudgetState, back: () -> Unit, send: (BudgetAction)
                     else Muted("原单或到账已变化，请重新选择。")
                     FluentButton("确认关联", ButtonStyle.Primary, Modifier.testTag("budget.confirm"),
                         enabled = !s.busy && valid) { send(BudgetAction.Link(income.id, expense.id)) }
-                    Action("重新选择", "budget.reselect", !s.busy) { original = null; received = null }
+                    FluentListRow("重新选择", tag = "budget.reselect", enabled = !s.busy) { original = null; received = null }
                 }
             }
         }
@@ -266,7 +276,7 @@ fun BudgetCommandRoute(seed: CommandForm.Budget, finish: (Boolean) -> Unit): Uni
             if (state.error.isNotEmpty()) Action("重试", "bot.budget.retry") { model.accept(BudgetAction.Retry) }
             if (options.isEmpty()) Muted("请先在账本建立对应账户")
             options.forEach { scope ->
-                Action(scope.label, "bot.budget." + scope.label) { choice = scope }
+                FluentChip(scope.label, choice == scope, onClick = { choice = scope }, tag = "bot.budget." + scope.label)
             }
         }
     }

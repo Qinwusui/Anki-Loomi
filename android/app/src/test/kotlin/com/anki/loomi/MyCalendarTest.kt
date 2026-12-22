@@ -92,7 +92,8 @@ class MyCalendarTest {
         ui.runOnIdle { assertEquals(CyclePeriod(today.toString()), data.book!!.periods.last()) }
         node("cycle.finish").performScrollTo().performClick()
         ui.runOnIdle { assertEquals(today.toString(), data.book!!.periods.last().end) }
-        node("cycle.period.edit").performScrollTo().performClick()
+        node("cycle.day.menu").performScrollTo().performClick()
+        node("cycle.period.edit").performClick()
         node("cycle.delete").assertIsDisplayed().performClick()
         ui.runOnIdle { assertEquals(5, data.book!!.periods.size) }
         node("cycle.delete.confirm").assertIsDisplayed().performClick()
@@ -102,7 +103,8 @@ class MyCalendarTest {
 
     @Test fun sharingRequiresConfirmationAndRevocationIsDirect() {
         open()
-        node("me.list").performScrollToNode(hasTestTag("cycle.share"))
+        node("me.list").performScrollToNode(hasTestTag("cycle.sharing.manage"))
+        node("cycle.sharing.manage").performScrollTo().performClick()
         node("cycle.share").performClick()
         node("cycle.share.sheet").assertIsDisplayed()
         node("cycle.field.period").assertIsOn()
@@ -119,9 +121,35 @@ class MyCalendarTest {
         ui.runOnIdle { assertEquals(MyIntent.Share(false), actions.last()) }
     }
 
+    @Test fun unknownSharingCanBeStoppedFromTodayAndManagement() {
+        data = data.copy(sharingUnknown = true)
+        open()
+        node("cycle.quick.summary").assertTextContains("共享状态待核实")
+        node("cycle.today.menu").performClick()
+        node("cycle.quick.stop").assertIsEnabled().performClick()
+        node("me.list").performScrollToNode(hasTestTag("cycle.sharing.manage"))
+        node("cycle.sharing.manage").assertTextContains("共享状态待核实").performClick()
+        node("cycle.share.stop").assertIsEnabled().performClick()
+        node("cycle.share").assertDoesNotExist()
+        ui.runOnIdle { assertEquals(listOf(MyIntent.Share(false), MyIntent.Share(false)), actions) }
+    }
+
+    @Test fun calculationRulesReturnToStatsAndPauseRemainsAvailable() {
+        open(paired = false)
+        node("me.list").performScrollToNode(hasTestTag("cycle.stats.toggle"))
+        node("cycle.stats.toggle").performClick()
+        ui.onNodeWithText("也不能用于避孕或诊断", substring = true).assertExists()
+        node("cycle.rules").performScrollTo().performClick()
+        node("cycle.rules.sheet").assertIsDisplayed()
+        node("sheet.close").performClick()
+        node("cycle.pause").performScrollTo().performClick()
+        ui.runOnIdle { assertTrue((actions.single() as MyIntent.Save).book.paused) }
+    }
+
     @Test fun addingNotesRequiresSeparateConfirmationAndPreviewDoesNotWrite() {
         open()
-        node("me.list").performScrollToNode(hasTestTag("cycle.share"))
+        node("me.list").performScrollToNode(hasTestTag("cycle.sharing.manage"))
+        node("cycle.sharing.manage").performScrollTo().performClick()
         node("cycle.share").performClick()
         node("cycle.field.note").performScrollTo().performClick().assertIsOn()
         node("cycle.history.last3").performScrollTo().performClick()
@@ -148,7 +176,8 @@ class MyCalendarTest {
     @Test fun backfillStartsAtSelectedDateAndPicksEndImmediately() {
         open(paired = false)
         node("cycle.date.2026-05-01").performScrollTo().performClick()
-        node("cycle.period.add").performScrollTo().performClick()
+        node("cycle.day.menu").performScrollTo().performClick()
+        node("cycle.period.add").performClick()
         node("cycle.picker.date.2026-05-03").performScrollTo().performClick()
         node("cycle.save").assertIsDisplayed().performClick()
         ui.runOnIdle { assertTrue(CyclePeriod("2026-05-01", "2026-05-03") in data.book!!.periods) }

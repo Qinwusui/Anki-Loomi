@@ -120,7 +120,8 @@ internal fun LedgerContent(
     var importing by rememberSaveable(member.key, member.writable) { mutableStateOf(false) }
     var analysis by remember(member.key, member.writable) { mutableStateOf(false) }
     var editor by rememberSaveable { mutableStateOf<Editor?>(null) }
-    var editingAccount by remember { mutableStateOf<Account?>(null) }
+    var editingAccountId by remember(member.key) { mutableStateOf<String?>(null) }
+    var createShared by rememberSaveable(member.key) { mutableStateOf(false) }
     var renameText by rememberSaveable { mutableStateOf("") }
     // 只保存选中的标识，详情跟随当前配对的最新流水，删除后不会留下旧内容。
     var detailId by remember(member.key) { mutableStateOf<String?>(null) }
@@ -191,12 +192,13 @@ internal fun LedgerContent(
         editor = Editor.Record
     }
     fun manage(acc: Account) {
-        editingAccount = acc
+        editingAccountId = acc.id
         renameText = acc.name
         editor = Editor.EditAccount
     }
     fun create() {
         if (f.source.isNotBlank()) edit(Form())
+        createShared = false
         editor = Editor.Account
     }
     if (cycles && member.writable) recurring {
@@ -207,27 +209,35 @@ internal fun LedgerContent(
     if (showingJars && member.writable) jars { showingJars = false }
     if (showingAssets && member.writable) assets { showingAssets = false }
     if (comparing && member.writable) {
-        BillRoute(s, member, reconciling = true) {
+        val backToReconcile: () -> Unit = {
             comparing = false
-            reconciling = true
             send(Intent.Refresh)
+        }
+        BillRoute(s, member, reconciling = true, backToReconcile = backToReconcile) {
+            reconciling = false
+            backToReconcile()
         }
     } else if (reconciling && member.writable) {
         reconcile({ reconciling = false }, { comparing = true })
     }
     if (budgeting && member.writable) budget { budgeting = false }
     if (tools && member.writable) {
-        FluentSheet("全部", { tools = false }, Modifier.testTag("finance.all")) {
-            Action("周期账单", "cycle.open") { tools = false; cycles = true }
-            Action("预算", "budget.open") { tools = false; budgeting = true }
-            Action("对账", "reconcile.open") { tools = false; reconciling = true }
-            Action("消费热力图", "heat.open") { tools = false; showingHeat = true }
-            Action("共同存钱罐", "jar.open") { tools = false; showingJars = true }
-            Action("资产", "asset.open") { tools = false; showingAssets = true }
+        FluentSheet("账本工具", { tools = false }, Modifier.testTag("finance.all")) {
+            Heading("账户与导入")
+            FluentListRow("新建账户", tag = "create.open", showChevron = true) { tools = false; create() }
+            FluentListRow("导入账单", tag = "import.open", showChevron = true) { tools = false; importing = true }
+            Heading("预算与分析")
+            FluentListRow("预算", tag = "budget.open", showChevron = true) { tools = false; budgeting = true }
+            FluentListRow("消费热力图", tag = "heat.open", showChevron = true) { tools = false; showingHeat = true }
+            FluentListRow("周期账单", tag = "cycle.open", showChevron = true) { tools = false; cycles = true }
+            FluentListRow("对账", tag = "reconcile.open", showChevron = true) { tools = false; reconciling = true }
+            FluentListRow("资产", tag = "asset.open", showChevron = true) { tools = false; showingAssets = true }
+            FluentListRow("共同存钱罐", tag = "jar.open", showChevron = true) { tools = false; showingJars = true }
+            Heading("智能助手")
             if (life != null) {
-                Action("智能记账", "receipt.open") { tools = false; life.open("receipt") }
+                FluentListRow("智能记账", tag = "receipt.open", showChevron = true) { tools = false; life.open("receipt") }
             }
-            Action("AI 账单分析", "bill.open") { tools = false; analysis = true }
+            FluentListRow("AI 账单分析", tag = "bill.open", showChevron = true) { tools = false; analysis = true }
         }
     }
     if (importing && member.writable) {
@@ -236,19 +246,19 @@ internal fun LedgerContent(
             send(Intent.Refresh)
         }
     }
-    if (analysis) {
+    if (analysis && member.writable) {
         AnalysisRoute(s, member, onDismiss = { analysis = false }, onTransaction = { id ->
             analysis = false
             pendingTargetTxId = id
         })
     }
-    FluentPage("finance", listState = listState, detailState = detailState, top = {
+    FluentPage("finance", listState = listState, detailState = detailState,
+        refreshing = s.refreshing, onRefresh = { send(Intent.Refresh) }, top = {
         FluentTopBar("账本", "花销与资产") {
             if (member.writable) {
                 FluentButton("记账", ButtonStyle.Primary, Modifier.testTag("ledger.open"), Icons.Rounded.Add,
                     enabled = editable.isNotEmpty()) { record(editable.find { it.id == f.source }?.id ?: editable.first().id) }
-                IconPill(Icons.Rounded.FileOpen, "导入账单", "import.open") { importing = true }
-                FluentButton("账户", ButtonStyle.Ghost, Modifier.testTag("create.open"), Icons.Rounded.Add) { create() }
+                FluentIconButton(Icons.Rounded.MoreHoriz, "账本工具", "finance.tools") { tools = true }
             }
         }
     }, master = {
@@ -270,13 +280,9 @@ internal fun LedgerContent(
                 Accounts(pools[Pool.Shared].orEmpty(), ::record, ::manage)
                 HorizontalDivider(color = p.textPrimary.copy(.1f))
                 Row(Modifier.fillMaxWidth().testTag("month"), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                    IconPill(Icons.Rounded.ChevronLeft, "上月", "previous") { send(Intent.Month(s.month.minusMonths(1))) }
+                    FluentIconButton(Icons.Rounded.ChevronLeft, "上月", "previous") { send(Intent.Month(s.month.minusMonths(1))) }
                     Heading(s.month.toString())
-                    IconPill(Icons.Rounded.ChevronRight, "下月", "next") { send(Intent.Month(s.month.plusMonths(1))) }
-                    IconPill(Icons.Rounded.Refresh, "刷新", "finance.refresh") { send(Intent.Refresh) }
-                }
-                if (member.writable) {
-                    Action("全部", "finance.tools") { tools = true }
+                    FluentIconButton(Icons.Rounded.ChevronRight, "下月", "next") { send(Intent.Month(s.month.plusMonths(1))) }
                 }
                 if (s.summary.isEmpty()) Muted("本月暂无流水")
                 s.summary.forEach { summary ->
@@ -287,9 +293,9 @@ internal fun LedgerContent(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PillBadge("${summary.currency} · 共同分摊$status", if (summary.split == 0L) Tone.Success else Tone.Warning)
-                        val sharedTarget = pools[Pool.Shared].orEmpty().firstOrNull { it.currency == summary.currency }
+                        val sharedTarget = editable.firstOrNull { it.pool(member.uid) == Pool.Shared && it.currency == summary.currency }
                         if (member.writable && summary.split != 0L && sharedTarget != null) {
-                            Action("一键结清", "finance.settle") {
+                            FluentButton("一键结清", ButtonStyle.Ghost, Modifier.testTag("finance.settle")) {
                                 send(Intent.BeginRecord(Form(
                                     source = sharedTarget.id,
                                     type = "income",
@@ -325,59 +331,47 @@ internal fun LedgerContent(
                         "expense" -> "-" to p.danger
                         else -> "" to p.primary
                     }
-                    var quoteMenuOpen by remember(tx.id) { mutableStateOf(false) }
+                    val receiptId = tx.receiptMediaId?.takeIf { it.isNotBlank() }
+                    var menuOpen by remember(tx.id, member.key, member.writable, receiptId) { mutableStateOf(false) }
+                    val items = transactionMenu(
+                        tx, accounts, member, onQuoteToChat,
+                        onReceipt = receiptId?.let { id ->
+                            { send(Intent.OpenReceipt(id)); previewReceiptId = id }
+                        },
+                        onDelete = { deleteTxId = tx.id },
+                    )
                     val targetHighlight by animateColorAsState(
                         targetValue = if (highlightedTxId == tx.id) p.primary.copy(.13f) else Color.Transparent,
                         label = "txTargetHighlight",
                     )
-                    Box(Modifier.fillMaxWidth()) {
-                        Row(
-                            Modifier.fillMaxWidth().testTag("tx." + tx.id)
-                                .clip(RoundedCornerShape(10.dp)).background(targetHighlight)
-                                .then(if (tx.id == highlightedTxId) Modifier.bringIntoViewRequester(bringIntoView) else Modifier)
-                                .combinedClickable(
-                                    onClickLabel = "查看账单详情",
-                                    onClick = { detailId = tx.id },
-                                    onLongClick = if (member.writable) ({ quoteMenuOpen = true }) else null,
-                                )
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
-                                Heading(tx.note.ifBlank { tx.category.ifBlank { account?.name.orEmpty() } })
-                                Muted("$date · " + account?.name.orEmpty())
-                                if (tx.note.isNotBlank() && tx.category.isNotBlank() && tx.category != tx.note) Muted(tx.category)
-                                if (tx.toAccountId != null) Muted("转入 " + accounts[tx.toAccountId]?.name.orEmpty())
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    PillBadge("操作人 · " + if (tx.operatorId == member.uid) "我" else member.partnerName, Tone.Primary)
-                                    if (!tx.receiptMediaId.isNullOrBlank()) {
-                                        FluentButton("查看凭证", ButtonStyle.Love, Modifier.testTag("tx.receipt." + tx.id),
-                                            icon = Icons.AutoMirrored.Rounded.ReceiptLong) {
-                                            send(Intent.OpenReceipt(tx.receiptMediaId!!))
-                                            previewReceiptId = tx.receiptMediaId
-                                        }
-                                    }
-                                }
-                            }
-                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(sign + account?.currency.orEmpty() + " " + money(tx.amountCents), color = color,
-                                    fontWeight = FontWeight.Bold)
-                                if (member.writable && account?.editableBy(member.uid) == true) {
-                                    IconPill(Icons.Rounded.DeleteOutline, "删除流水", "tx.del." + tx.id) {
-                                        deleteTxId = tx.id
-                                    }
-                                }
-                            }
-                        }
-                        DropdownMenu(expanded = quoteMenuOpen, onDismissRequest = { quoteMenuOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text("引用到聊天") },
-                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Reply, null) },
-                                onClick = {
-                                    quoteMenuOpen = false
-                                    onQuoteToChat(transactionQuote(tx, accounts))
-                                },
+                    Row(
+                        Modifier.fillMaxWidth().testTag("tx." + tx.id)
+                            .clip(RoundedCornerShape(10.dp)).background(targetHighlight)
+                            .then(if (tx.id == highlightedTxId) Modifier.bringIntoViewRequester(bringIntoView) else Modifier)
+                            .combinedClickable(
+                                onClickLabel = "查看账单详情",
+                                onClick = { detailId = tx.id },
+                                onLongClickLabel = "更多流水操作",
+                                onLongClick = if (items.isNotEmpty()) ({ menuOpen = true }) else null,
                             )
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
+                            Heading(tx.note.ifBlank { tx.category.ifBlank { account?.name.orEmpty() } })
+                            Muted("$date · " + account?.name.orEmpty())
+                            if (tx.note.isNotBlank() && tx.category.isNotBlank() && tx.category != tx.note) Muted(tx.category)
+                            if (tx.toAccountId != null) Muted("转入 " + accounts[tx.toAccountId]?.name.orEmpty())
+                            PillBadge("操作人 · " + if (tx.operatorId == member.uid) "我" else member.partnerName, Tone.Primary)
+                        }
+                        Text(sign + account?.currency.orEmpty() + " " + money(tx.amountCents), color = color,
+                            fontWeight = FontWeight.Bold)
+                        if (receiptId != null) {
+                            Icon(Icons.AutoMirrored.Rounded.ReceiptLong, "附有凭证", Modifier.padding(start = 6.dp).size(16.dp),
+                                tint = p.textSecondary)
+                        }
+                        if (items.isNotEmpty()) {
+                            FluentMoreMenu(items, menuOpen, { menuOpen = it }, tag = "tx.menu.${tx.id}", label = "流水操作")
                         }
                     }
                 }
@@ -389,8 +383,13 @@ internal fun LedgerContent(
             FluentInput("名称", f.name, Modifier.testTag("account.name")) { edit(f.copy(name = it)) }
             FluentInput("初始余额 · 元", f.opening, Modifier.testTag("opening")) { edit(f.copy(opening = it)) }
             Actions {
-                Action("个人账户", "create.mine", f.name.isNotBlank()) { send(Intent.Create(false)); editor = null }
-                Action("共同账户", "create.shared", f.name.isNotBlank()) { send(Intent.Create(true)); editor = null }
+                FluentChip("个人账户", !createShared, onClick = { createShared = false }, tag = "create.mine")
+                FluentChip("共同账户", createShared, onClick = { createShared = true }, tag = "create.shared")
+            }
+            FluentButton("新建账户", ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("create.submit"),
+                enabled = f.name.isNotBlank()) {
+                send(Intent.Create(createShared))
+                editor = null
             }
         }
         Editor.Record -> FluentSheet("记一笔", {
@@ -398,75 +397,80 @@ internal fun LedgerContent(
         }, Modifier.testTag("ledger")) {
             val source = editable.find { it.id == f.source }
             val types = listOf("expense", "income", "transfer")
-            FluentSegmentedControl(listOf("支出", "收入", "转账"), types.indexOf(f.type),
-                tags = types.map { "tx.$it" }) { edit(f.copy(type = types[it])) }
-            Muted("记入账户")
             Actions {
+                types.zip(listOf("支出", "收入", "转账")).forEach { (type, label) ->
+                    FluentChip(label, f.type == type, onClick = { edit(f.copy(type = type)) }, tag = "tx.$type")
+                }
+            }
+            Muted("记入账户")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 editable.forEach { a ->
-                    Action(a.name, "from." + a.id, a != source) { edit(f.copy(source = a.id, target = "")) }
+                    FluentChip(a.name, a == source, onClick = { edit(f.copy(source = a.id, target = "")) },
+                        enabled = !s.saving && a != source, tag = "from.${a.id}")
                 }
             }
             if (f.type == "transfer") {
                 val targets = editable.filter { it != source && it.currency == source?.currency }
                 if (targets.isEmpty()) Muted("没有可转入的同币种账户")
-                Actions {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     targets.forEach { a ->
-                        Action("转到 " + a.name, "to." + a.id, f.target != a.id) { edit(f.copy(target = a.id)) }
+                        FluentChip("转到 ${a.name}", f.target == a.id, onClick = { edit(f.copy(target = a.id)) },
+                            enabled = !s.saving && f.target != a.id, tag = "to.${a.id}")
                     }
                 }
             }
             FluentInput("金额 · 元", f.amount, Modifier.testTag("amount")) { edit(f.copy(amount = it)) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("餐饮", "交通", "礼物", "约会", "日用").forEach { cat ->
-                    FluentButton(cat, if (f.category == cat) ButtonStyle.Primary else ButtonStyle.Ghost) {
-                        edit(f.copy(category = cat))
-                    }
+                    FluentChip(cat, f.category == cat, onClick = { edit(f.copy(category = cat)) })
                 }
             }
             FluentInput("分类", f.category, Modifier.testTag("category")) { edit(f.copy(category = it)) }
             FluentInput("备注", f.note, Modifier.testTag("note")) { edit(f.copy(note = it)) }
-            Actions {
-                Action("选凭证照片", "receipt.pick", !s.saving) {
+            val receiptStatus = when (s.receipt) {
+                ReceiptPhase.Empty -> null
+                ReceiptPhase.Uploading -> "凭证上传中…"
+                ReceiptPhase.Failed -> "凭证上传失败，请重新选择或移除"
+                ReceiptPhase.Ready -> "已附凭证"
+            }
+            FluentListRow("凭证", subtitle = receiptStatus, tag = "receipt.actions", trailing = {
+                if (s.receipt == ReceiptPhase.Ready) s.media[f.receiptMediaId]?.let {
+                    LoomiImage(it, "已附凭证", Modifier.size(40.dp).testTag("receipt.preview"))
+                }
+                FluentIconButton(Icons.Rounded.Image, "选凭证照片", "receipt.pick", enabled = !s.saving) {
                     pickingFor = s.draftId
                     receiptPicker.launch(arrayOf("image/*"))
                 }
-                Action("拍小票凭证", "receipt.cam", !s.saving) {
+                FluentIconButton(Icons.Rounded.PhotoCamera, "拍小票凭证", "receipt.cam", enabled = !s.saving) {
                     pickingFor = s.draftId
                     camPerm.launch(Manifest.permission.CAMERA)
                 }
-                when (s.receipt) {
-                    ReceiptPhase.Empty -> Unit
-                    ReceiptPhase.Uploading -> Muted("凭证上传中…")
-                    ReceiptPhase.Failed -> Muted("凭证上传失败，请重新选择或移除")
-                    ReceiptPhase.Ready -> s.media[f.receiptMediaId]?.let {
-                        LoomiImage(it, "已附凭证", Modifier.size(60.dp).testTag("receipt.preview"))
+                if (s.receipt != ReceiptPhase.Empty) {
+                    FluentIconButton(Icons.Rounded.Close, "移除凭证", "receipt.remove", enabled = !s.saving) {
+                        send(Intent.ClearReceipt)
                     }
                 }
-                if (s.receipt != ReceiptPhase.Empty)
-                    Action("移除凭证", "receipt.remove", !s.saving) { send(Intent.ClearReceipt) }
-            }
-            Actions {
-                FluentButton("记入账本", ButtonStyle.Primary, modifier = Modifier.testTag("record"),
-                    enabled = s.canRecord && source != null && f.amount.isNotBlank() && (f.type != "transfer" || f.target.isNotBlank())) {
-                    send(Intent.Record)
-                }
-                Action("取消", "tx.cancel", !s.saving) { send(Intent.CancelRecord); editor = null }
+            })
+            FluentButton("记入账本", ButtonStyle.Primary, modifier = Modifier.fillMaxWidth().testTag("record"),
+                enabled = s.canRecord && source != null && f.amount.isNotBlank() &&
+                    (f.type != "transfer" || editable.any { it.id == f.target && it != source && it.currency == source.currency })) {
+                send(Intent.Record)
             }
         }
-        Editor.EditAccount -> editingAccount?.let { acc ->
-            FluentSheet("管理账户 · ${acc.name}", { editor = null }) {
+        Editor.EditAccount -> editable.firstOrNull { it.id == editingAccountId }?.let { acc ->
+            FluentSheet("管理账户 · ${acc.name}", { editor = null }, headerActions = {
+                FluentMoreMenu(listOf(FluentMenuItem("删除账户", "account.delete", Icons.Rounded.DeleteOutline,
+                    destructive = true) {
+                    send(Intent.DeleteAccount(acc.id))
+                    editor = null
+                }), tag = "account.menu", label = "账户操作")
+            }) {
                 FluentInput("账户名称", renameText, Modifier.testTag("account.rename")) { renameText = it }
-                Actions {
-                    FluentButton("保存名称", ButtonStyle.Primary, enabled = renameText.isNotBlank()) {
-                        send(Intent.RenameAccount(acc.id, renameText))
-                        editor = null
-                    }
-                    FluentButton("删除账户", ButtonStyle.Danger) {
-                        send(Intent.DeleteAccount(acc.id))
-                        editor = null
-                    }
-                }
                 Muted("删除需无流水、无未清仓资产。删除会清除已同步持仓历史，请先核对本机待同步记录。")
+                FluentButton("保存名称", ButtonStyle.Primary, Modifier.fillMaxWidth(), enabled = renameText.isNotBlank()) {
+                    send(Intent.RenameAccount(acc.id, renameText))
+                    editor = null
+                }
             }
         }
         null -> Unit
@@ -476,7 +480,14 @@ internal fun LedgerContent(
         if (tx != null) {
             val account = s.accounts.find { it.id == tx.accountId }
             val target = s.accounts.find { it.id == tx.toAccountId }
-            FluentSheet("账单详情", { detailId = null }, Modifier.testTag("tx.detail")) {
+            val items = transactionMenu(tx, s.accounts.associateBy { it.id }, member,
+                onQuoteToChat = { quote -> detailId = null; onQuoteToChat(quote) },
+                onReceipt = null,
+                onDelete = { detailId = null; deleteTxId = tx.id },
+            )
+            FluentSheet("账单详情", { detailId = null }, Modifier.testTag("tx.detail"), headerActions = {
+                if (items.isNotEmpty()) FluentMoreMenu(items, tag = "tx.detail.menu", label = "账单详情操作")
+            }) {
                 val kind = mapOf("expense" to "支出", "income" to "收入", "transfer" to "转账")[tx.txType] ?: "收支"
                 Heading("$kind · ${account?.currency.orEmpty()} ${money(tx.amountCents)}")
                 Text("商户或用途 / 备注  ${tx.note.ifBlank { "未填写" }}", Modifier.testTag("tx.detail.note"))
@@ -487,7 +498,8 @@ internal fun LedgerContent(
                 Text("交易时间  ${tx.occurredAt.ledgerTime()}", Modifier.testTag("tx.detail.occurred"))
                 Text("录入时间  ${tx.createdAt.ledgerTime()}", Modifier.testTag("tx.detail.created"))
                 tx.receiptMediaId?.takeIf { it.isNotBlank() }?.let { mediaId ->
-                    Action("查看凭证", "tx.detail.receipt") {
+                    FluentListRow("查看凭证", leadingIcon = Icons.AutoMirrored.Rounded.ReceiptLong,
+                        tag = "tx.detail.receipt", showChevron = true) {
                         detailId = null
                         previewReceiptId = mediaId
                         send(Intent.OpenReceipt(mediaId))
@@ -496,7 +508,9 @@ internal fun LedgerContent(
             }
         }
     }
-    deleteTxId?.let { tid ->
+    deleteTxId?.takeIf { id ->
+        member.writable && s.transactions.any { it.id == id && editable.any { account -> account.id == it.accountId } }
+    }?.let { tid ->
         AlertDialog(onDismissRequest = { deleteTxId = null },
             title = { Heading("删除这笔流水？") },
             text = { Text("删除后将自动回滚对应账户余额。") },
@@ -508,6 +522,28 @@ internal fun LedgerContent(
     previewReceiptId?.let { rid ->
         val file = s.media[rid]
         if (file != null) FullscreenImageDialog(file) { previewReceiptId = null }
+    }
+}
+
+/** 列表长按和行尾共用菜单，详情仅把凭证入口留在正文。 */
+private fun transactionMenu(
+    tx: Transaction,
+    accounts: Map<String, Account>,
+    member: Membership,
+    onQuoteToChat: (QuotedTransaction) -> Unit,
+    onReceipt: (() -> Unit)?,
+    onDelete: () -> Unit,
+): List<FluentMenuItem> = buildList {
+    if (member.writable) {
+        add(FluentMenuItem("引用到聊天", "reference.transaction.${tx.id}", Icons.AutoMirrored.Rounded.Reply) {
+            onQuoteToChat(transactionQuote(tx, accounts))
+        })
+    }
+    if (onReceipt != null) {
+        add(FluentMenuItem("查看凭证", "tx.receipt.${tx.id}", Icons.AutoMirrored.Rounded.ReceiptLong, onClick = onReceipt))
+    }
+    if (member.writable && accounts[tx.accountId]?.editableBy(member.uid) == true) {
+        add(FluentMenuItem("删除流水", "tx.del.${tx.id}", Icons.Rounded.DeleteOutline, destructive = true, onClick = onDelete))
     }
 }
 
@@ -546,13 +582,11 @@ private fun Accounts(rows: List<Account>, record: (String) -> Unit, manage: (Acc
     rows.forEach { account ->
         val canEdit = member.writable && account.editableBy(member.uid)
         Row(Modifier.fillMaxWidth().testTag("edit." + account.id)
-            .clickable(enabled = canEdit) { record(account.id) }.padding(vertical = 5.dp),
+            .clickable(enabled = canEdit, onClickLabel = "记账") { record(account.id) }.padding(vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Muted(account.name + " · " + money(account.balanceCents), Modifier.weight(1f))
             if (canEdit) {
-                Icon(Icons.Rounded.Edit, "管理账户",
-                    Modifier.size(16.dp).clickable { manage(account) }, tint = LocalFluentPalette.current.textSecondary)
-                Icon(Icons.Rounded.AddCircle, "记账", Modifier.size(20.dp), tint = LocalFluentPalette.current.primary)
+                FluentIconButton(Icons.Rounded.Edit, "管理账户", "account.manage.${account.id}") { manage(account) }
             }
         }
     }

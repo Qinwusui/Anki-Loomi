@@ -220,6 +220,7 @@ class BotChatUiTest {
             state.value = card.copy(busy = BotAction.Confirm)
         }
         ui.onNodeWithTag("bot.confirm").assertIsNotEnabled()
+        ui.onNodeWithTag("bot.draft.menu").performClick()
         ui.onNodeWithTag("bot.cancel").assertIsNotEnabled()
         ui.runOnIdle { state.value = card.copy(success = true) }
         ui.onNodeWithText("记账成功").assertExists()
@@ -243,6 +244,8 @@ class BotChatUiTest {
         ui.onNodeWithTag("bot.receipt").assertIsEnabled()
         ui.runOnIdle { count.value = 4 }
         ui.onNodeWithTag("bot.scan").assertIsNotEnabled()
+        ui.onNodeWithTag("bot.receipt").assertIsNotEnabled()
+        ui.onNodeWithTag("bot.receipt.menu").performClick()
         ui.onNodeWithTag("bot.receipt.clear").assertIsEnabled()
     }
 
@@ -294,6 +297,7 @@ class BotChatUiTest {
                 }
             }
         }
+        ui.onNodeWithTag("bot.draft.menu").performClick()
         ui.onNodeWithTag("bot.fold").performClick()
         ui.runOnIdle { text.value = "/" }
         ui.onNodeWithTag("bot.command.Shopping").performScrollTo().assertExists()

@@ -62,7 +62,6 @@ class HeatPanelTest {
             }
         }
         ui.runOnIdle { model.accept(open) }
-        ui.onNodeWithTag("finance.list").performScrollToNode(hasTestTag("finance.tools"))
         click("finance.tools")
         ui.onNodeWithTag("heat.open").performScrollTo()
         click("heat.open")

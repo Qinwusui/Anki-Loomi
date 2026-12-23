@@ -6,6 +6,7 @@ import com.anki.loomi.designsystem.LocalMember
 import com.anki.loomi.model.Membership
 import com.anki.loomi.model.Couple
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -63,5 +64,45 @@ class TransactionDetailTest {
         ui.onNodeWithTag("tx.detail").assertDoesNotExist()
         ui.onNodeWithText("引用到聊天").performSemanticsAction(SemanticsActions.OnClick)
         ui.runOnIdle { assertEquals("one", quoted) }
+    }
+
+    /** 共用流水菜单仍按账户权限显示危险操作，并要求显式确认。 */
+    @Test fun menusGuardDeleteByAccountAndKeepConfirmation(): Unit {
+        val member = Membership("me", Couple("pair", status = "active", partnerId = "other"))
+        val accounts = listOf(
+            Account("mine", poolType = "personal", ownerUserId = "me", currency = "CNY"),
+            Account("other", poolType = "personal", ownerUserId = "other", currency = "CNY"),
+        )
+        val rows = listOf(
+            Transaction(id = "owned", accountId = "mine", receiptMediaId = "paper"),
+            Transaction(id = "readonly", accountId = "other"),
+        )
+        val intents = mutableListOf<Intent>()
+        ui.setContent {
+            FluentGlassTheme {
+                CompositionLocalProvider(LocalMember provides member) {
+                    FinanceScreen(State(accounts = accounts, transactions = rows), send = intents::add)
+                }
+            }
+        }
+        fun click(tag: String): Unit {
+            ui.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.OnClick)
+        }
+        val refresh = ui.onNodeWithTag("finance.refresh").fetchSemanticsNode()
+        ui.runOnIdle { assertTrue(refresh.config[SemanticsActions.CustomActions].single().action()) }
+        ui.onNodeWithTag("finance.list").performScrollToNode(hasTestTag("tx.readonly"))
+        click("tx.menu.readonly")
+        ui.onNodeWithTag("tx.del.readonly").assertDoesNotExist()
+        click("reference.transaction.readonly")
+        ui.onNodeWithTag("finance.list").performScrollToNode(hasTestTag("tx.owned"))
+        click("tx.owned")
+        click("tx.detail.menu")
+        ui.onNodeWithTag("reference.transaction.owned").assertExists()
+        click("tx.del.owned")
+        ui.runOnIdle { assertEquals(listOf(Intent.Refresh), intents) }
+        click("tx.del.cancel")
+        click("tx.menu.owned")
+        click("tx.receipt.owned")
+        ui.runOnIdle { assertEquals(listOf(Intent.Refresh, Intent.OpenReceipt("paper")), intents) }
     }
 }

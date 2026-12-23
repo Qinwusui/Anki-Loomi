@@ -66,12 +66,14 @@ class DeskUiTest {
             }
         }
         fun node(id: String) = ui.onNodeWithTag("desk.$id")
-        ui.onNodeWithTag("home.desk").performScrollTo().performClick()
+        ui.onNodeWithTag("home.partner.menu").performScrollTo().performClick()
+        ui.onNodeWithTag("home.desk").performClick()
         node("text").performTextInput("draft")
         ui.runOnIdle { assertFalse(events.contains(DeskAction.Send)) }
         node("send").performScrollTo().performClick()
-        node("remove.their").performScrollTo().performClick()
+        node("note.their.menu").performScrollTo().performClick()
         node("withdraw.their").assertDoesNotExist()
+        node("remove.their").performClick()
         ui.runOnIdle {
             assertEquals(1, events.count { it == DeskAction.Send })
             assertTrue(events.contains(DeskAction.Change("their", DeskOp.Remove)))

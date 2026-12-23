@@ -58,6 +58,8 @@ class ScheduledChatIntegrationTest {
                 }
             }
         }
+        ui.onNodeWithTag("chat.scheduled").assertDoesNotExist()
+        ui.onNodeWithTag("chat.more").performClick()
         ui.onNodeWithTag("chat.scheduled").performClick()
         ui.onNodeWithTag("scheduled.save").assertIsNotEnabled()
         ui.onNodeWithTag("scheduled.preview.key").performScrollTo().performClick()
@@ -66,14 +68,16 @@ class ScheduledChatIntegrationTest {
         }
         ui.onNodeWithTag("scheduled.confirm.key").performScrollTo().performClick()
         ui.runOnIdle { assertTrue(events.contains(Intent.Schedule(ScheduleAction.Delegate(row)))) }
-        ui.onNodeWithTag("scheduled.move.key").performScrollTo().performClick()
+        ui.onNodeWithTag("scheduled.menu.key").performScrollTo().performClick()
+        ui.onNodeWithTag("scheduled.move.key").performClick()
         ui.onNodeWithTag("scheduled.save").performScrollTo().performClick()
         ui.runOnIdle {
             val move = events.filterIsInstance<Intent.Schedule>().last().action as ScheduleAction.Move
             assertEquals(row.id, move.row.id)
         }
-        ui.onNodeWithTag("scheduled.back").performScrollTo().performClick()
-        ui.onNodeWithTag("scheduled.cancel.key").performScrollTo().performClick()
+        ui.onNodeWithTag("sheet.back").performScrollTo().performClick()
+        ui.onNodeWithTag("scheduled.menu.key").performScrollTo().performClick()
+        ui.onNodeWithTag("scheduled.cancel.key").performClick()
         ui.runOnIdle { assertTrue(events.contains(Intent.Schedule(ScheduleAction.Cancel(row)))) }
         ui.onNodeWithTag("scheduled.text").performScrollTo().performTextInput("hello")
         ui.onNodeWithTag("scheduled.save").performScrollTo().performClick()
@@ -98,12 +102,14 @@ class ScheduledChatIntegrationTest {
                 }
             }
         }
+        ui.onNodeWithTag("chat.scheduled").assertDoesNotExist()
+        ui.onNodeWithTag("chat.more").performClick()
         ui.onNodeWithTag("chat.scheduled").performClick()
         ui.onNodeWithTag("scheduled.preview.other").performScrollTo().performClick()
         ui.onNodeWithTag("scheduled.info.other").assertTextContains("400 字节", substring = true)
         ui.onNodeWithTag("scheduled.confirm.other").assertIsNotEnabled()
         ui.runOnIdle { assertEquals(Intent.SchedulePreview(other), events.filterIsInstance<Intent.SchedulePreview>().last()) }
-        ui.onNodeWithTag("scheduled.hide.other").performScrollTo().performClick()
+        ui.onNodeWithTag("sheet.back").performScrollTo().performClick()
         ui.runOnIdle { assertEquals(Intent.SchedulePreview(null), events.filterIsInstance<Intent.SchedulePreview>().last()) }
     }
 
@@ -221,6 +227,8 @@ class ScheduledChatIntegrationTest {
                 }
             }
         }
+        ui.onNodeWithTag("chat.scheduled").assertDoesNotExist()
+        ui.onNodeWithTag("chat.more").performClick()
         ui.onNodeWithTag("chat.scheduled").performClick()
         ui.onNodeWithTag("scheduled.resolve.txt").performScrollTo().performClick()
         ui.onNodeWithTag("scheduled.cancel.txt").assertDoesNotExist()
@@ -231,7 +239,8 @@ class ScheduledChatIntegrationTest {
         ui.runOnIdle {
             assertEquals(Intent.Schedule(ScheduleAction.RetryText(row)), events.filterIsInstance<Intent.Schedule>().last())
         }
-        ui.onNodeWithTag("scheduled.discard.txt").performScrollTo().performClick()
+        ui.onNodeWithTag("scheduled.resolve.menu.txt").performScrollTo().performClick()
+        ui.onNodeWithTag("scheduled.discard.txt").performClick()
         ui.runOnIdle {
             assertEquals(Intent.Schedule(ScheduleAction.DiscardText(row)), events.filterIsInstance<Intent.Schedule>().last())
         }

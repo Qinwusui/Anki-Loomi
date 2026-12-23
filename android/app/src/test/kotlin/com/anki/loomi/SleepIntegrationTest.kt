@@ -64,6 +64,7 @@ class SleepIntegrationTest {
                 }
             }
         }
+        node("chat.more").performClick()
         node("dial").performClick()
         node("dial.sleep").performScrollTo().performClick()
         node("sleep.consent").assertExists()
@@ -84,7 +85,8 @@ class SleepIntegrationTest {
             assertFalse(create.voice)
             assertFalse(confirmed)
         }
-        node("wake.close").performScrollTo().performClick()
+        ui.onNode(hasTestTag("sheet.close") and hasAnyAncestor(hasTestTag("wake.sheet")))
+            .performScrollTo().performClick()
         node("sleep.consent").performScrollTo().performClick()
         ui.runOnIdle { assertTrue(confirmed) }
     }
@@ -102,7 +104,10 @@ class SleepIntegrationTest {
         node("sleep.end").performScrollTo().performClick()
         ui.runOnIdle { call = call.copy(phase = Phase.Connected) }
         node("sleep.consent").assertDoesNotExist()
-        listOf("mute", "timer.30", "timer.0", "minimize", "end").forEach { node("sleep.$it").performScrollTo().performClick() }
+        node("sleep.mute").performClick()
+        listOf("timer.30", "timer.0").forEach { node("sleep.$it").performScrollTo().performClick() }
+        node("sleep.minimize").performClick()
+        node("sleep.end").performScrollTo().performClick()
         ui.runOnIdle { assertEquals(listOf("end", "mute", "timer30", "timer0", "minimize", "end"), events) }
     }
 
@@ -167,7 +172,10 @@ class SleepIntegrationTest {
             }
         }
         node("chat.input").assertTextContains("draft")
+        node("chat.tools.open").performClick()
+        node("cam.photo").assertIsDisplayed()
         node("cam.video").assertDoesNotExist()
+        node("chat.more").performClick()
         node("chat.scheduled").performClick()
         node("scheduled.record").assertDoesNotExist()
         node("scheduled.text").performTextInput("second draft")

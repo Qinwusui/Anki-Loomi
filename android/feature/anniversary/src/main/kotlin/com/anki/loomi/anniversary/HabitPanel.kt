@@ -1,10 +1,15 @@
 package com.anki.loomi.anniversary
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.NavigateBefore
+import androidx.compose.material.icons.automirrored.rounded.NavigateNext
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.anki.loomi.designsystem.*
@@ -55,7 +60,7 @@ private fun HabitRule.summary(): String {
 
 /** 默认每天。自定奖励是达标后的约定，不进行真实支付。 */
 @Composable
-private fun NewHabit(enabled: Boolean, now: Instant, cancel: () -> Unit, send: (HabitIntent) -> Unit): Unit {
+private fun NewHabit(enabled: Boolean, now: Instant, send: (HabitIntent) -> Unit): Unit {
     var title by remember { mutableStateOf("") }
     var reward by remember { mutableStateOf("") }
     var frequency by remember { mutableStateOf(Frequency.Days) }
@@ -66,21 +71,20 @@ private fun NewHabit(enabled: Boolean, now: Instant, cancel: () -> Unit, send: (
     val zone = remember { ZoneId.systemDefault() }
     FluentInput("要坚持什么", title, Modifier.testTag("habit.title")) { title = it }
     FluentInput("达标奖励（可选）", reward, Modifier.testTag("habit.reward")) { reward = it }
-    LifeButton("频率 · " + if (frequency == Frequency.Days && weekdays.size == 7) "每天" else frequency.label,
-        "habit.frequency") { options = !options }
+    FluentChip("频率 · " + if (frequency == Frequency.Days && weekdays.size == 7) "每天" else frequency.label, selected = options, tag = "habit.frequency", onClick = { options = !options })
     if (options) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Frequency.entries.forEach { value ->
-                LifeButton(value.label, "habit.frequency.$value", enabled = value != frequency) { frequency = value }
+                FluentChip(value.label, selected = value == frequency, tag = "habit.frequency.$value", onClick = { frequency = value })
             }
         }
         when (frequency) {
             Frequency.Days -> FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 (1..7).forEach { num ->
                     val chosen = num in weekdays
-                    LifeButton((if (chosen) "✓ " else "") + "周" + DAYS[num - 1], "habit.day.$num") {
+                    FluentChip("周" + DAYS[num - 1], selected = chosen, tag = "habit.day.$num", onClick = {
                         weekdays = if (chosen) weekdays - num else (weekdays + num).sorted()
-                    }
+                    })
                 }
             }
             Frequency.Dates -> FluentInput("日期 · 年-月-日，多个用逗号隔开", dates,
@@ -101,7 +105,6 @@ private fun NewHabit(enabled: Boolean, now: Instant, cancel: () -> Unit, send: (
     Muted("仅本机 · 记录和奖励自己可见，不计积分。保存后可另邀伴侣。")
     FluentButton("保存到本机", ButtonStyle.Love, Modifier.heightIn(min = 48.dp).testTag("habit.save"),
         enabled = valid && enabled) { send(HabitIntent.Add(rule)) }
-    LifeButton("取消", "habit.cancel.add", enabled = enabled, click = cancel)
 }
 
 /** 只接收对方邀请，须展示完整频率与计分条件。 */
@@ -116,14 +119,14 @@ internal fun HabitOffer(row: Habit, now: Instant, enabled: Boolean, send: (Habit
     Text("接受当天起，双方可见打卡和暂停记录。$period 各自可得 ${row.rule.points} 分。")
     if (!valid) Muted("日期已过或设备不支持此规则")
     if (mine) {
-        LifeButton("待对方参加 · 撤回邀请", "habit.cancel.${row.id}", enabled = enabled) {
+        FluentButton("待对方参加 · 撤回邀请", ButtonStyle.Ghost, Modifier.testTag("habit.cancel.${row.id}"), enabled = enabled) {
             send(HabitIntent.Change(row, HabitAction.Cancel))
         }
     } else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (valid) LifeButton("参加", "habit.join.${row.id}", enabled = enabled, subject = row.rule.title) {
+        if (valid) FluentButton("参加", ButtonStyle.Primary, Modifier.semantics { contentDescription = "参加 · ${row.rule.title}" }.testTag("habit.join.${row.id}"), enabled = enabled) {
             send(HabitIntent.Change(row, HabitAction.Join))
         }
-        LifeButton("不参加", "habit.decline.${row.id}", enabled = enabled, subject = row.rule.title) {
+        FluentButton("不参加", ButtonStyle.Ghost, Modifier.semantics { contentDescription = "不参加 · ${row.rule.title}" }.testTag("habit.decline.${row.id}"), enabled = enabled) {
             send(HabitIntent.Change(row, HabitAction.Decline))
         }
     }
@@ -134,7 +137,7 @@ internal fun HabitOffer(row: Habit, now: Instant, enabled: Boolean, send: (Habit
 internal fun Pool(book: HabitBook, enabled: Boolean, drafts: HabitDrafts, send: (HabitIntent) -> Unit): Unit {
     val uid = LocalMember.current.uid
     var open by remember { mutableStateOf(false) }
-    LifeButton("我的可用 ${book.available} 分 · 共同池 ${book.pool} 分", "habit.pool") { open = !open }
+    FluentListRow("我的可用 ${book.available} 分 · 共同池 ${book.pool} 分", showChevron = true, tag = "habit.pool") { open = !open }
     if (!open) return
     val mine = remember(book, uid) { book.gifts.sumOf { if (it.actor == uid) it.amount else 0L } }
     Muted("家务 +${book.chorePoints}（明细见家务） · 打卡 +${book.habitPoints} · 已投入 $mine 分")
@@ -144,7 +147,7 @@ internal fun Pool(book: HabitBook, enabled: Boolean, drafts: HabitDrafts, send: 
         Text("扣减我的 $amount 分，剩余 ${book.available - amount} 分。共同池增加 $amount 分，合计 ${book.pool + amount} 分。")
     } else if (drafts.amount.isNotBlank()) Muted("请输入不超过可用余额的正整数")
     Muted("双方可查看投入记录。仅用于互动，投入后不能撤回，余额不足时不能撤销对应家务。")
-    LifeButton("确认投入共同池", "habit.give", enabled = enabled && amount != null) {
+    FluentButton("确认投入共同池", ButtonStyle.Primary, Modifier.testTag("habit.give"), enabled = enabled && amount != null) {
         if (amount != null) send(HabitIntent.Give(drafts.operation, book.revision, amount))
     }
     val lines = remember(book, uid) {
@@ -169,11 +172,11 @@ internal fun Pool(book: HabitBook, enabled: Boolean, drafts: HabitDrafts, send: 
     val sorted = remember(lines) { lines.asReversed().sortedByDescending { it.first } }
     var page by remember(lines) { mutableIntStateOf(0) }
     sorted.drop(page * 10).take(10).forEach { (at, label) ->
-        Text(label)
-        Muted(Instant.ofEpochSecond(at).atZone(ZoneId.systemDefault()).toLocalDateTime().toString().replace('T', ' '))
+        val whenRecorded = Instant.ofEpochSecond(at).atZone(ZoneId.systemDefault()).toLocalDateTime().toString().replace('T', ' ')
+        FluentListRow(label, subtitle = whenRecorded)
     }
-    if (page > 0) LifeButton("上一页", "habit.pool.prev") { page-- }
-    if ((page + 1) * 10 < lines.size) LifeButton("下一页", "habit.pool.next") { page++ }
+    if (page > 0) FluentButton("上一页", ButtonStyle.Ghost, Modifier.testTag("habit.pool.prev")) { page-- }
+    if ((page + 1) * 10 < lines.size) FluentButton("下一页", ButtonStyle.Ghost, Modifier.testTag("habit.pool.next")) { page++ }
 }
 
 /** 按任意历史周补签，只展示已参加的原计划日期。 */
@@ -184,9 +187,9 @@ private fun HabitWeek(row: Habit, today: LocalDate, enabled: Boolean, send: (Hab
     val monday = today.minusDays(today.dayOfWeek.value - 1L).plusWeeks(offset)
     Text("$monday 至 ${monday.plusDays(6)}")
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        LifeButton("上周", "habit.prev.${row.id}", enabled = monday.toString() > row.start) { offset-- }
-        LifeButton("本周", "habit.current.${row.id}") { offset = 0 }
-        LifeButton("下周", "habit.next.${row.id}", enabled = offset < 0) { offset++ }
+        FluentIconButton(Icons.AutoMirrored.Rounded.NavigateBefore, "上周", "habit.prev.${row.id}", enabled = monday.toString() > row.start) { offset-- }
+        FluentChip("本周", selected = offset == 0L, tag = "habit.current.${row.id}", onClick = { offset = 0 })
+        FluentIconButton(Icons.AutoMirrored.Rounded.NavigateNext, "下周", "habit.next.${row.id}", enabled = offset < 0) { offset++ }
     }
     for (n in 0L..6L) {
         val date = monday.plusDays(n)
@@ -200,10 +203,13 @@ private fun HabitWeek(row: Habit, today: LocalDate, enabled: Boolean, send: (Hab
             if (marks.any { it.actor != uid }) append(" · 伴侣已签")
             if (paused.any { it.actor != uid }) append(" · 伴侣暂停")
         }
-        if (mine != null) Text("$date · 我已签$partner" + if (mine.delta > 0) " · +${mine.delta} 分" else "")
+        if (mine != null) FluentListRow("$date · 我已签$partner" + if (mine.delta > 0) " · +${mine.delta} 分" else "")
         else if (row.canMark(uid, date, today)) {
-            LifeButton("$date · " + (if (date < today) "补签" else "打卡") + partner, "habit.makeup.${row.id}.$date",
-                enabled = enabled, subject = row.rule.title) { send(HabitIntent.Change(row, HabitAction.Mark, date)) }
+            val action = if (date < today) "补签" else "打卡"
+            FluentListRow("$date · $action$partner", tag = "habit.makeup.${row.id}.$date", enabled = enabled,
+                modifier = Modifier.semantics { contentDescription = "$date · $action${row.rule.title}$partner" }) {
+                send(HabitIntent.Change(row, HabitAction.Mark, date))
+            }
         } else Muted("$date · 我已暂停$partner")
     }
 }
@@ -212,20 +218,16 @@ private fun HabitWeek(row: Habit, today: LocalDate, enabled: Boolean, send: (Hab
 @Composable
 private fun InviteHabit(row: Habit, drafts: HabitDrafts, enabled: Boolean, send: (HabitIntent) -> Unit): Unit {
     val id = row.id
-    val input = drafts.offers[id]
-    if (input == null) {
-        LifeButton("邀请一起打卡", "habit.invite.$id", subject = row.rule.title) { drafts.offers[id] = "1" }
-        return
-    }
+    val input = drafts.offers[id] ?: return
     val points = input.toIntOrNull()?.takeIf { it in 0..100 }
     val period = if (row.rule.weekly == 0) "每个计划日" else "每周首次达标"
     Muted("另建共享目标「${row.rule.title}」 · ${row.rule.summary()}。私人目标和历史留在本机。双方参加后，打卡和暂停记录双方可见。")
     FluentInput("$period 个人得分 · 0 到 100", input, Modifier.testTag("habit.points.$id")) { drafts.offers[id] = it }
-    LifeButton("确认分享规则并邀请", "habit.send.$id", enabled = enabled && points != null) {
+    FluentButton("确认分享规则并邀请", ButtonStyle.Primary, Modifier.testTag("habit.send.$id"), enabled = enabled && points != null) {
         if (points != null) send(HabitIntent.Invite(drafts.ids.getOrPut(id) { messageKey() }, row, points))
     }
     if (id in drafts.ids) Muted("重试会沿用本次邀请。若对方已拒绝，请先放弃本次尝试，再重新邀请。")
-    LifeButton(if (id in drafts.ids) "放弃本次尝试" else "取消", "habit.dismiss.$id", enabled = enabled) {
+    FluentButton(if (id in drafts.ids) "放弃本次尝试" else "取消", ButtonStyle.Ghost, Modifier.testTag("habit.dismiss.$id"), enabled = enabled) {
         drafts.discard(id)
     }
 }
@@ -241,10 +243,24 @@ private fun HabitPlan(row: Habit, today: LocalDate, online: Boolean, enabled: Bo
     val weekly = row.rule.weekly
     val done = row.marks.any { it.actor == uid && it.date == today.toString() }
     var details by remember { mutableStateOf(false) }
-    Heading(row.rule.title)
     val unit = if (weekly > 0) "每周达标" else "每个计划日"
     val scope = if (row.local) "仅本机" else "已同步 · $unit ${row.rule.points} 分"
-    Muted("$scope · ${row.rule.summary()}")
+    val invite = row.local && online && row.rule.valid(today)
+    val menu = buildList {
+        if (paused) add(FluentMenuItem("恢复", "habit.resume.$id", enabled = enabled) {
+            send(HabitIntent.Change(row, HabitAction.Resume))
+        })
+        if (details && !paused) add(FluentMenuItem("从今天暂停", "habit.pause.$id", enabled = enabled) {
+            send(HabitIntent.Change(row, HabitAction.Pause))
+        })
+        if (invite && drafts.offers[id] == null) {
+            add(FluentMenuItem("邀请一起打卡", "habit.invite.$id") { drafts.offers[id] = "1" })
+        }
+    }
+    FluentListRow(row.rule.title, subtitle = "$scope · ${row.rule.summary()}", showChevron = true,
+        tag = "habit.details.$id", trailing = if (menu.isEmpty()) null else ({
+            FluentMoreMenu(menu, tag = "habit.item.menu.$id", label = "${row.rule.title}的更多操作")
+        })) { details = !details }
     Text("我已签 ${progress.total} 天 · 连续 ${progress.streak} 天" +
         if (row.local) "" else " · 共同连续 ${progress.together} 天")
     if (weekly > 0) Text("本周 ${progress.weekCount} / $weekly 天 · 连续达标 ${progress.weeks} 周")
@@ -253,22 +269,13 @@ private fun HabitPlan(row: Habit, today: LocalDate, online: Boolean, enabled: Bo
     }
     if (paused) Muted("已暂停")
     if (done) Muted("今天已签")
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (row.canMark(uid, today, today)) {
-            LifeButton("今天打卡", "habit.mark.$id", enabled = enabled, subject = row.rule.title) {
-                send(HabitIntent.Change(row, HabitAction.Mark, today))
-            }
+    if (row.canMark(uid, today, today)) {
+        FluentButton("今天打卡", ButtonStyle.Primary, Modifier.testTag("habit.mark.$id"), enabled = enabled) {
+            send(HabitIntent.Change(row, HabitAction.Mark, today))
         }
-        if (paused) LifeButton("恢复", "habit.resume.$id", enabled = enabled, subject = row.rule.title) {
-            send(HabitIntent.Change(row, HabitAction.Resume))
-        }
-        LifeButton("记录与补签", "habit.details.$id", subject = row.rule.title) { details = !details }
-        if (row.local && online && row.rule.valid(today)) InviteHabit(row, drafts, enabled, send)
     }
+    if (invite && drafts.offers[id] != null) InviteHabit(row, drafts, enabled, send)
     if (details) {
-        if (!paused) LifeButton("从今天暂停", "habit.pause.$id", enabled = enabled, subject = row.rule.title) {
-            send(HabitIntent.Change(row, HabitAction.Pause))
-        }
         Muted("仅计算计划日。暂停期间不打断连续，已签记录保留，补签算回原日期。共同连续只计同日双方已签。")
         HabitWeek(row, today, enabled, send)
     }
@@ -276,36 +283,43 @@ private fun HabitPlan(row: Habit, today: LocalDate, online: Boolean, enabled: Bo
 
 /** 生活首页的打卡面板。旧服务不显示共同池和共享操作。 */
 @Composable
-internal fun HabitPanel(s: HabitState, drafts: HabitDrafts, send: (HabitIntent) -> Unit): Unit {
+internal fun HabitPanel(s: HabitState, drafts: HabitDrafts, close: () -> Unit, send: (HabitIntent) -> Unit): Unit {
     val enabled = LocalMember.current.writable && s.ready && !s.busy
     val book = s.book
     var adding by remember(s.saved) { mutableStateOf(false) }
     LaunchedEffect(book) { if (book != null) drafts.reconcile(book) }
-    if (book == null) Muted("仅本机 · 联网且服务支持后可邀请和查看积分")
-    if (s.problem.isNotEmpty()) {
-        Muted(s.problem)
-        if (!s.cottageReview && s.failure.isEmpty() && book != null) LifeButton("已核对最新记录", "habit.reviewed", enabled = enabled) {
-            send(HabitIntent.Reviewed)
+    FluentSheet(if (adding) "新建目标" else "打卡", close, Modifier.imePadding().testTag("life.habits"),
+        onBack = if (adding) ({ adding = false }) else null, backTag = "habit.cancel.add", backEnabled = enabled,
+        headerActions = {
+            if (s.failure.isNotEmpty() || book == null) {
+                FluentMoreMenu(listOf(FluentMenuItem("刷新", "habit.retry", enabled = !s.busy) {
+                    send(HabitIntent.Refresh)
+                }), tag = "habit.menu")
+            }
+        }) {
+        if (book == null) Muted("仅本机 · 联网且服务支持后可邀请和查看积分")
+        if (s.problem.isNotEmpty()) {
+            Muted(s.problem)
+            if (!s.cottageReview && s.failure.isEmpty() && book != null) FluentButton("已核对最新记录", ButtonStyle.Primary, Modifier.testTag("habit.reviewed"), enabled = enabled) {
+                send(HabitIntent.Reviewed)
+            }
         }
-    }
-    if (s.failure.isNotEmpty()) Muted(s.failure)
-    if (s.failure.isNotEmpty() || book == null) {
-        LifeButton("刷新", "habit.retry", enabled = !s.busy) { send(HabitIntent.Refresh) }
-    }
-    if (adding) {
-        NewHabit(enabled, s.now, { adding = false }, send)
-        return
-    }
-    FluentButton("新建目标", ButtonStyle.Love, Modifier.heightIn(min = 48.dp).testTag("habit.add"),
-        enabled = enabled) { adding = true }
-    if (book != null) Pool(book, enabled, drafts, send)
-    (book?.items.orEmpty() + s.local).forEach { row ->
-        key(row.id, row.local) {
-            val today = row.day(s.now)
-            when {
-                row.start.isEmpty() -> HabitOffer(row, s.now, enabled, send)
-                today == null -> Muted("${row.rule.title} · 设备不支持 ${row.rule.zone}，请更新系统后再操作")
-                else -> HabitPlan(row, today, book != null, enabled, drafts, send)
+        if (s.failure.isNotEmpty()) Muted(s.failure)
+        if (adding) {
+            NewHabit(enabled, s.now, send)
+            return@FluentSheet
+        }
+        FluentButton("新建目标", ButtonStyle.Love, Modifier.heightIn(min = 48.dp).testTag("habit.add"),
+            enabled = enabled) { adding = true }
+        if (book != null) Pool(book, enabled, drafts, send)
+        (book?.items.orEmpty() + s.local).forEach { row ->
+            key(row.id, row.local) {
+                val today = row.day(s.now)
+                when {
+                    row.start.isEmpty() -> HabitOffer(row, s.now, enabled, send)
+                    today == null -> Muted("${row.rule.title} · 设备不支持 ${row.rule.zone}，请更新系统后再操作")
+                    else -> HabitPlan(row, today, book != null, enabled, drafts, send)
+                }
             }
         }
     }
@@ -316,6 +330,6 @@ internal fun HabitPanel(s: HabitState, drafts: HabitDrafts, send: (HabitIntent) 
 private fun HabitPreview(): Unit {
     FluentGlassTheme {
         val local = Habit("id", "me", HabitRule("早起", "UTC"), "2026-12-18")
-        Column { HabitPanel(HabitState(ready = true, local = listOf(local)), remember { HabitDrafts() }) {} }
+        Column { HabitPanel(HabitState(ready = true, local = listOf(local)), remember { HabitDrafts() }, {}) {} }
     }
 }

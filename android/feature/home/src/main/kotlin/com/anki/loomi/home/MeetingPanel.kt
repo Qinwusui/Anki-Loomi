@@ -1,6 +1,8 @@
 package com.anki.loomi.home
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -23,12 +25,7 @@ internal fun MeetingPanel(s: State, send: (MeetingRequest?) -> Unit): Unit {
         else -> "见面日已过 ${-days} 天"
     }
     val place = shared?.place
-    if (shared?.confirmed == true && place != null) {
-        Muted("$countdown · ${place.name}", Modifier.testTag("meeting.countdown"))
-        Muted("我 · ${s.myArrival?.label.orEmpty()}\n${member.partnerName} · ${s.peerArrival?.label.orEmpty()}",
-            Modifier.testTag("meeting.arrival"))
-        Muted("仅根据前台位置判断，离开前台可能漏报。")
-    }
+    val arrival = "我 · ${s.myArrival?.label.orEmpty()} · ${member.partnerName} · ${s.peerArrival?.label.orEmpty()}"
     val label = when {
         shared?.place != null && !shared.confirmed && !shared.mine -> "查看待确认的见面地"
         shared?.trendPeer == true && !shared.trendMine -> "查看距离趋势邀请"
@@ -40,22 +37,34 @@ internal fun MeetingPanel(s: State, send: (MeetingRequest?) -> Unit): Unit {
         null -> null
     }
     if (withdrawal != null) Muted(withdrawal, Modifier.testTag("meeting.withdrawal"))
-    Action(label, "meeting.open") { open = true }
+    val confirmedPlace = place?.takeIf { shared.confirmed }
+    FluentListRow(
+        label, subtitle = confirmedPlace?.let { "$countdown · ${it.name}\n$arrival" } ?: countdown,
+        tag = "meeting.open", showChevron = true, onClick = { open = true },
+    )
     if (open) {
-        FluentSheet("到达与距离", { open = false }, Modifier.testTag("meeting.sheet")) {
-            Muted("$countdown · 两分钟内的前台精确位置才参与判断，离开前台可能漏报。")
-            if (withdrawal != null) Muted(withdrawal, Modifier.testTag("meeting.withdrawal.detail"))
-            if (s.meetingError.isNotBlank()) {
-                Muted(s.meetingError)
-                Action("刷新状态", "meeting.retry") { send(null) }
-            } else if (s.withdrawal == WithdrawalPhase.Unconfirmed) {
-                Action("刷新状态", "meeting.retry") { send(null) }
-            } else if (shared == null && withdrawal == null) Muted("正在同步…")
-            if (shared != null) {
-                PlaceDetails(shared, s.meetingBusy, send)
-                TrendDetails(shared, s.meetingBusy, s.finePermission && s.sharing == SharingMode.Precise, send)
+        var editing by remember(s.memberKey) { mutableStateOf(false) }
+        FluentSheet(
+            if (editing) "提议见面地点" else "到达与距离", { open = false }, Modifier.testTag("meeting.sheet"),
+            onBack = if (editing) { { editing = false } } else null,
+        ) {
+            if (!editing) {
+                Muted("$countdown · 两分钟内的前台精确位置才参与判断，离开前台可能漏报。",
+                    Modifier.testTag("meeting.countdown"))
+                if (confirmedPlace != null) Muted(arrival, Modifier.testTag("meeting.arrival"))
+                if (withdrawal != null) Muted(withdrawal, Modifier.testTag("meeting.withdrawal.detail"))
+                if (s.meetingError.isNotBlank()) Muted(s.meetingError)
+                if (s.meetingError.isNotBlank() || s.withdrawal == WithdrawalPhase.Unconfirmed) {
+                    FluentListRow("刷新状态", tag = "meeting.retry") { send(null) }
+                } else if (shared == null && withdrawal == null) Muted("正在同步…")
+                if (shared != null) {
+                    PlaceDetails(shared, s.meetingBusy, send)
+                    TrendDetails(shared, s.meetingBusy, s.finePermission && s.sharing == SharingMode.Precise, send)
+                }
+                FluentListRow(if (place == null) "约定见面地点" else "更换地点",
+                    tag = "meeting.edit", enabled = shared != null, showChevron = true) { editing = true }
             }
-            PlaceEditor(s, send)
+            PlaceEditor(s, editing, { editing = false }, send)
         }
     }
 }
@@ -65,28 +74,33 @@ internal fun MeetingPanel(s: State, send: (MeetingRequest?) -> Unit): Unit {
 private fun PlaceDetails(shared: MeetingState, busy: Boolean, send: (MeetingRequest?) -> Unit): Unit {
     val place = shared.place ?: return
     var preview by remember(place) { mutableStateOf(false) }
-    Heading(place.name)
+    FluentListRow(place.name, tag = "meeting.place", trailing = {
+        FluentMoreMenu(tag = "meeting.place.menu", items = listOf(
+            FluentMenuItem(if (shared.confirmed) "取消地点" else "撤销提议", "meeting.remove",
+                Icons.Rounded.DeleteOutline, destructive = true, enabled = !busy) {
+                send(shared.command(MeetingAction.Remove))
+            },
+        ))
+    })
     if (preview) MeetingMap(place.latitude, place.longitude, place.radius, null)
-    else Action("在地图预览", "meeting.preview") { preview = true }
+    else FluentListRow("在地图预览", tag = "meeting.preview", showChevron = true) { preview = true }
     Muted("纬度 ${place.latitude} · 经度 ${place.longitude}\n半径 ${place.radius} 米 · " + when {
         shared.confirmed -> "双方已确认"
         shared.mine -> "等待对方确认"
         else -> "对方提议，待你确认"
     })
-    Actions {
-        if (!shared.mine && !shared.confirmed) {
-            Action("确认这个地点", "meeting.confirm", !busy) { send(shared.command(MeetingAction.Confirm)) }
-        }
-        Action(if (shared.confirmed) "取消地点" else "撤销提议", "meeting.remove", !busy) {
-            send(shared.command(MeetingAction.Remove))
+    if (!shared.mine && !shared.confirmed) {
+        FluentListRow("确认这个地点", tag = "meeting.confirm", enabled = !busy) {
+            send(shared.command(MeetingAction.Confirm))
         }
     }
 }
 
 /** 已有样本只填本地预览，用户仍需显式提交。手工输入不需要设备定位权限。 */
 @Composable
-private fun PlaceEditor(s: State, send: (MeetingRequest?) -> Unit): Unit {
-    var editing by remember(s.memberKey) { mutableStateOf(false) }
+private fun PlaceEditor(
+    s: State, editing: Boolean, onBack: () -> Unit, send: (MeetingRequest?) -> Unit,
+): Unit {
     val scope = s.meetingMapScope()
     val manualScope = remember(scope) { scope.manual }
     // 用户主动填入前台位置后，后续选点也可能来自同一街区，整份编辑随来源失效。
@@ -97,16 +111,10 @@ private fun PlaceEditor(s: State, send: (MeetingRequest?) -> Unit): Unit {
     var manual by remember(s.memberKey) { mutableStateOf(false) }
     val value = remember(draft) { draft.value() }
     val current = s.meeting
-    if (!editing) {
-        Action(if (current?.place == null) "约定见面地点" else "更换地点", "meeting.edit", current != null) {
-            editing = true
-        }
-        return
-    }
-    Heading("提议见面地点")
+    if (!editing) return
     val point = remember(s) { s.freshMeetingPoint(now()) }
     if (point != null) {
-        Action("填入我的前台位置", "meeting.fill") {
+        FluentListRow("填入我的前台位置", tag = "meeting.fill") {
             s.freshMeetingPoint(now())?.let {
                 filled.value = draft.copy(latitude = it.latitude.toString(), longitude = it.longitude.toString())
                 typed.value = PlaceDraft()
@@ -125,7 +133,7 @@ private fun PlaceEditor(s: State, send: (MeetingRequest?) -> Unit): Unit {
     FluentInput("地点名（最多 60 字）", draft.name, Modifier.testTag("meeting.name")) { draft = draft.copy(name = it) }
     FluentInput("半径（50 至 1000 米）", draft.radius, Modifier.testTag("meeting.radius")) { draft = draft.copy(radius = it) }
     if (draft.latitude.isNotBlank()) Muted("纬度 ${draft.latitude} · 经度 ${draft.longitude}")
-    Action(if (manual) "收起坐标" else "手动输入坐标", "meeting.manual") { manual = !manual }
+    FluentButton(if (manual) "收起坐标" else "手动输入坐标", ButtonStyle.Ghost, Modifier.testTag("meeting.manual")) { manual = !manual }
     if (manual) {
         FluentInput("纬度（-90 至 90）", draft.latitude, Modifier.testTag("meeting.latitude")) { draft = draft.copy(latitude = it) }
         FluentInput("经度（-180 至 180）", draft.longitude, Modifier.testTag("meeting.longitude")) { draft = draft.copy(longitude = it) }
@@ -135,10 +143,9 @@ private fun PlaceEditor(s: State, send: (MeetingRequest?) -> Unit): Unit {
         enabled = value != null && current != null && !s.meetingBusy) {
         if (current != null && value != null) send(current.command(MeetingAction.Propose, value))
     }
-    Action("收起编辑", "meeting.cancel") { editing = false }
     LaunchedEffect(current?.version) {
         if (value != null && current?.mine == true && current.place == value) {
-            editing = false
+            onBack()
             draft = PlaceDraft()
             fromFix = false
         }
@@ -164,19 +171,17 @@ private fun TrendDetails(shared: MeetingState, busy: Boolean, precise: Boolean, 
     if (shared.trendMine) {
         var confirm by remember(shared.round) { mutableStateOf(false) }
         if (!confirm) {
-            Action("关闭趋势", "meeting.disable", !busy) { confirm = true }
+            FluentListRow("关闭趋势", tag = "meeting.disable", enabled = !busy, showChevron = true) { confirm = true }
         } else {
             Muted("确认后立即停记，并清除双方全部历史距离。再次开启需要双方重新同意。")
-            Actions {
-                Action("保留", "meeting.keep", !busy) { confirm = false }
-                Action("确认关闭并清除", "meeting.erase", !busy) {
-                    send(shared.command(MeetingAction.Disable))
-                }
+            FluentListRow("确认关闭并清除", tag = "meeting.erase", enabled = !busy, destructive = true) {
+                send(shared.command(MeetingAction.Disable))
             }
+            FluentButton("保留", ButtonStyle.Ghost, Modifier.testTag("meeting.keep"), enabled = !busy) { confirm = false }
         }
     } else {
         if (!precise) Muted("请先在位置设置中同意共享精确位置。")
-        Action("同意记录七天距离趋势", "meeting.enable", !busy && precise) {
+        FluentListRow("同意记录七天距离趋势", tag = "meeting.enable", enabled = !busy && precise) {
             send(shared.command(MeetingAction.Enable))
         }
     }

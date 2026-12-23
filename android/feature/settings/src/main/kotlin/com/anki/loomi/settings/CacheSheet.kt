@@ -1,6 +1,9 @@
 package com.anki.loomi.settings
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -42,9 +45,10 @@ internal fun CacheSheet(member: Membership, sid: String, close: () -> Unit): Uni
     LaunchedEffect(Unit) { refresh { "" } }
     val current = plan
     if (current == null) {
-        FluentSheet("缓存管理", close) {
+        FluentSheet("缓存管理", close, headerActions = {
+            if (!busy) FluentMoreMenu(listOf(FluentMenuItem("重试", "cache.retry") { refresh { "" } }), tag = "cache.menu")
+        }) {
             Muted(if (busy) "正在检查本机缓存…" else message)
-            if (!busy) Action("重试", "cache.retry") { refresh { "" } }
         }
     } else CacheOptions(current.rule, { current.select(it).bytes }, { filter ->
         val selection = current.select(filter)
@@ -113,29 +117,33 @@ fun CacheOptions(
     }
     val filter = remember(scope, type, before) { CacheFilter(scope, type, before ?: 0L) }
     val size = remember(filter, estimate) { estimate(filter) }
-    FluentSheet("缓存管理 · 仅本机", close, Modifier.testTag("cache.sheet")) {
+    FluentSheet("缓存管理 · 仅本机", close, Modifier.testTag("cache.sheet"),
+        onBack = if (scopeConfirm) ({ scopeConfirm = false }) else null, backTag = "cache.cancel",
+        headerActions = {
+            if (!scopeConfirm && refresh != null) FluentMoreMenu(
+                listOf(FluentMenuItem("刷新", "cache.refresh", enabled = !busy, onClick = refresh)), tag = "cache.menu")
+        }) {
         Muted("只清理当前账号和配对可重新下载的副本。保留草稿、待上传、未同步、正在使用、主动保存的文件和离线模型。")
         if (message.isNotBlank()) Muted(message, Modifier.testTag("cache.result"))
         if (busy) Muted("处理中…")
         if (scopeConfirm) {
             Heading("确认清理 ${space(size)}？")
             Muted("${scope.label} · ${type?.label ?: "所有类型"} · ${if (date.isBlank()) "不限日期" else "$date 前使用"}。再次打开可能需要联网。")
-            Actions {
-                Action("取消", "cache.cancel") { scopeConfirm = false }
-                FluentButton("确认清理", ButtonStyle.Danger, Modifier.testTag("cache.confirm"), enabled = !busy) {
-                    scopeConfirm = false
-                    clear(filter)
-                }
+            FluentButton("确认清理", ButtonStyle.Danger, Modifier.testTag("cache.confirm"), enabled = !busy) {
+                scopeConfirm = false
+                clear(filter)
             }
         } else {
             Heading("会话 · ${scope.label}")
-            Actions {
-                for (item in CacheScope.entries) Action(item.label, "cache.$item", !busy) { scope = item }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (item in CacheScope.entries) FluentChip(item.label, scope == item, { scope = item },
+                    enabled = !busy, tag = "cache.$item")
             }
             Heading("类型 · ${type?.label ?: "全部"}")
-            Actions {
-                Action("全部", "cache.type.all", !busy) { type = null }
-                for (item in CacheType.entries) Action(item.label, "cache.type.$item", !busy) { type = item }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                FluentChip("全部", type == null, { type = null }, enabled = !busy, tag = "cache.type.all")
+                for (item in CacheType.entries) FluentChip(item.label, type == item, { type = item },
+                    enabled = !busy, tag = "cache.type.$item")
             }
             FluentInput("上次使用早于（留空不限）", date, Modifier.testTag("cache.date")) {
                 date = it
@@ -144,21 +152,21 @@ fun CacheOptions(
             Muted("预计释放 ${space(size)}", Modifier.testTag("cache.estimate"))
             FluentButton("清理所选缓存", ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("cache.clear"),
                 enabled = !busy && size > 0 && before != null) { scopeConfirm = true }
-            Actions {
-                Action("自动清理 · ${rule.mode.label}", "cache.auto", !busy) { auto = !auto }
-                if (refresh != null) Action("刷新", "cache.refresh", !busy, refresh)
-            }
+            FluentListRow("自动清理", subtitle = rule.mode.label, showChevron = true, tag = "cache.auto",
+                enabled = !busy) { auto = !auto }
             if (auto) {
                 Muted("保存时、登录配对后及应用运行期间每天检查全部可清理缓存，优先清理最久未使用的文件。")
-                Actions {
-                    for (item in CacheMode.entries) Action(item.label, "cache.$item", !busy) { mode = item }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (item in CacheMode.entries) FluentChip(item.label, mode == item, { mode = item },
+                        enabled = !busy, tag = "cache.$item")
                 }
                 val amount = capacity.toIntOrNull()?.takeIf { it > 0 }
                 if (mode == CacheMode.Limit) {
                     FluentInput("空间上限（MiB）", capacity, Modifier.testTag("cache.capacity")) { capacity = it }
                     if (amount == null) Muted("请输入有效正整数")
                 }
-                Action("保存 · ${mode.label}", "cache.save", !busy && (mode != CacheMode.Limit || amount != null)) {
+                FluentButton("保存 · ${mode.label}", ButtonStyle.Tonal, Modifier.testTag("cache.save"),
+                    enabled = !busy && (mode != CacheMode.Limit || amount != null)) {
                     save(CacheRule(mode, if (mode == CacheMode.Limit) requireNotNull(amount) * 1_048_576L else rule.maxBytes))
                     auto = false
                 }

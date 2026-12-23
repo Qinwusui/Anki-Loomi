@@ -53,16 +53,24 @@ internal fun MomentSheet(view: MomentView, close: () -> Unit, send: (MomentActio
     var company by remember(view.shared) { mutableStateOf("") }
     var hours by remember(view.shared) { mutableIntStateOf(4) }
     val enabled = view.online && !view.busy
-    FluentSheet("此刻的心情", close, Modifier.testTag("moment.sheet")) {
+    FluentSheet("此刻的心情", close, Modifier.testTag("moment.sheet"), headerActions = {
+        if (view.mine != null || view.receiving == null) FluentMoreMenu(tag = "moment.menu", items = buildList {
+            if (view.mine != null) add(FluentMenuItem("提前清除", "moment.clear", destructive = true, enabled = enabled) {
+                send(MomentAction.Clear)
+            })
+            if (view.receiving == null) add(FluentMenuItem("重新同步", "moment.retry", enabled = !view.busy) {
+                send(MomentAction.Refresh)
+            })
+        })
+    }) {
         Column(Modifier.fillMaxWidth().imePadding(),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Muted(view.status)
-            view.partner?.let { Muted("对方 · " + it.summary() + " · 至 " + it.until(), Modifier.testTag("moment.partner")) }
+            view.partner?.let {
+                FluentListRow("对方", subtitle = it.summary(), trailingText = "至 ${it.until()}", tag = "moment.partner")
+            }
             view.mine?.let {
-                Muted("我 · " + it.summary() + " · 至 " + it.until(), Modifier.testTag("moment.mine"))
-                FluentButton("提前清除", ButtonStyle.Ghost, Modifier.testTag("moment.clear"), enabled = enabled) {
-                    send(MomentAction.Clear)
-                }
+                FluentListRow("我", subtitle = it.summary(), trailingText = "至 ${it.until()}", tag = "moment.mine")
             }
             FluentInput("我的心情 · 选填", mood, Modifier.testTag("moment.mood")) {
                 if (!view.busy && it.codePointCount(0, it.length) <= 32) mood = it
@@ -72,8 +80,7 @@ internal fun MomentSheet(view: MomentView, close: () -> Unit, send: (MomentActio
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf(1, 4, 12, 24).forEach { value ->
-                    FluentButton("$value 小时", if (hours == value) ButtonStyle.Primary else ButtonStyle.Ghost,
-                        Modifier.testTag("moment.hours.$value"), enabled = !view.busy) { hours = value }
+                    FluentChip("$value 小时", hours == value, { hours = value }, enabled = !view.busy, tag = "moment.hours.$value")
                 }
             }
             Muted("仅你们两人可见，到期自动消失。关闭后不保留未分享的输入。")
@@ -84,11 +91,8 @@ internal fun MomentSheet(view: MomentView, close: () -> Unit, send: (MomentActio
             val receive = view.receiving
             if (receive != null) {
                 Muted("点头像可发送摸摸头，在线时轻振，遵守静音和勿扰，不进入聊天。")
-                FluentButton(if (receive) "关闭摸摸头接收" else "开启摸摸头接收", ButtonStyle.Ghost,
-                    Modifier.testTag("moment.receive"), enabled = enabled) { send(MomentAction.Receive(!receive)) }
-            } else {
-                FluentButton("重新同步", ButtonStyle.Ghost, Modifier.testTag("moment.retry"),
-                    enabled = !view.busy) { send(MomentAction.Refresh) }
+                FluentListRow(if (receive) "关闭摸摸头接收" else "开启摸摸头接收",
+                    tag = "moment.receive", enabled = enabled) { send(MomentAction.Receive(!receive)) }
             }
         }
     }

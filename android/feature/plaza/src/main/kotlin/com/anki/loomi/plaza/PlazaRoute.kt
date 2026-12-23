@@ -36,6 +36,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -90,7 +91,12 @@ private sealed interface GallerySource {
     data class FeedPost(val id: String) : GallerySource
 }
 
-private data class GalleryViewer(val source: GallerySource, val ids: List<String>, val initialIndex: Int)
+private data class GalleryViewer(
+    val source: GallerySource,
+    val ids: List<String>,
+    val initialIndex: Int,
+    val albumPhotos: List<PlazaAlbumPhoto> = emptyList(),
+)
 
 /** 情侣 QQ 空间：自定义头部封面 + 说说（九宫格/心情/置顶/筛选）+ 双人相册 + 留言板。 */
 @Composable
@@ -246,17 +252,31 @@ fun PlazaScreen(
     }
 
     CompositionLocalProvider(LocalMediaLoader provides { id -> s.media[id] }) {
-        FluentPage("plaza", top = {
+        FluentPage(
+            "plaza", refreshing = s.refreshing, onRefresh = { send(Intent.Reload) }, top = {
             FluentTopBar("甜蜜广场", "专属二人 QQ 空间") {
-                // 时间线无需开通模型。沿用助手宿主的登录、配对和投屏隔离。
-                val launcher = LocalLifeAI.current
-                if (member.writable && launcher != null) {
-                    IconPill(Icons.Rounded.History, "那年今日", "plaza.onDay") { launcher.open("on_day") }
-                }
-                IconPill(Icons.Rounded.Refresh, "刷新", "post.refresh") { send(Intent.Reload) }
-                if (member.writable) PublishMenu(LocalLifeAI.current.takeIf { member.pair.memoirAvailable }) {
-                    send(Intent.CancelEdit)
-                    editor = Editor.Publish
+                if (member.writable) {
+                    FluentIconButton(Icons.Rounded.Add, "发说说", "post.open") {
+                        send(Intent.CancelEdit)
+                        editor = Editor.Publish
+                    }
+                    // 时间线无需开通模型，仍由助手宿主验证登录、配对和投屏状态。
+                    LocalLifeAI.current?.let { launcher ->
+                        FluentMoreMenu(
+                            buildList {
+                                add(FluentMenuItem("那年今日", "plaza.onDay", Icons.Rounded.History) {
+                                    launcher.open("on_day")
+                                })
+                                if (member.pair.memoirAvailable) {
+                                    add(FluentMenuItem("写回忆录", "life.memoir", Icons.Rounded.AutoAwesome) {
+                                        launcher.open("memoir")
+                                    })
+                                }
+                            },
+                            tag = "plaza.more",
+                            label = "广场更多操作",
+                        )
+                    }
                 }
             }
         }, listState = listState, master = {
@@ -298,24 +318,16 @@ fun PlazaScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 FeedFilter.entries.forEach { f ->
-                                    val active = s.filter == f
-                                    Text(
-                                        f.label,
-                                        Modifier.clip(CircleShape)
-                                            .background(if (active) p.primary.copy(.18f) else p.cardSurface.copy(.72f))
-                                            .border(1.dp, if (active) p.primary else p.borderHighlight.copy(.4f), CircleShape)
-                                            .clickable { send(Intent.SelectFilter(f)) }
-                                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                                        color = if (active) p.primary else p.textSecondary,
-                                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                                    )
+                                    FluentChip(f.label, s.filter == f, onClick = { send(Intent.SelectFilter(f)) })
                                 }
                             }
                             if (months.isNotEmpty()) {
                                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    MonthPill("全部月份", s.monthFilter.isBlank()) { send(Intent.SelectMonth("")) }
+                                    FluentChip("全部月份", s.monthFilter.isBlank(), onClick = { send(Intent.SelectMonth("")) })
                                     months.forEach { m ->
-                                        MonthPill(m, s.monthFilter == m) { send(Intent.SelectMonth(if (s.monthFilter == m) "" else m)) }
+                                        FluentChip(m, s.monthFilter == m, onClick = {
+                                            send(Intent.SelectMonth(if (s.monthFilter == m) "" else m))
+                                        })
                                     }
                                 }
                             }
@@ -337,7 +349,6 @@ fun PlazaScreen(
                             val pick = if (wide) Modifier.clickable { selected = post.id } else Modifier
                             val mediaIds = remember(post.mediaIdsJson) { decodeMediaIds(post.mediaIdsJson) }
                             val rootEmojis = reactions[post.id]?.get("").orEmpty()
-                            var menuOpen by remember { mutableStateOf(false) }
                             val highlightAlpha by animateFloatAsState(
                                 targetValue = if (post.id == highlightedPostId) .20f else 0f,
                                 animationSpec = tween(350),
@@ -372,40 +383,27 @@ fun PlazaScreen(
                                     }
                                     if (post.mood.isNotBlank()) PillBadge(post.mood, Tone.Primary)
                                     if (member.writable) {
-                                        Box {
-                                            IconPill(Icons.Rounded.MoreHoriz, "动态操作", "post.menu." + post.id) { menuOpen = true }
-                                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                                DropdownMenuItem(
-                                                    text = { Text("回复到聊天") },
-                                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Reply, null) },
-                                                    onClick = {
-                                                        menuOpen = false
-                                                        quoteToChat(post)
-                                                    },
-                                                )
-                                                DropdownMenuItem(
-                                                    text = { Text(if (post.pinned == 1) "取消置顶" else "置顶说说") },
-                                                    leadingIcon = { Icon(Icons.Rounded.PushPin, null) },
-                                                    onClick = { menuOpen = false; send(Intent.TogglePinPost(post)) },
-                                                )
+                                        FluentMoreMenu(
+                                            buildList {
+                                                add(FluentMenuItem("回复到聊天", "post.quote.${post.id}", Icons.AutoMirrored.Rounded.Reply) {
+                                                    quoteToChat(post)
+                                                })
+                                                add(FluentMenuItem(
+                                                    if (post.pinned == 1) "取消置顶" else "置顶说说",
+                                                    "post.pin.${post.id}", Icons.Rounded.PushPin,
+                                                ) { send(Intent.TogglePinPost(post)) })
                                                 if (mine) {
-                                                    DropdownMenuItem(
-                                                        text = { Text("编辑说说") },
-                                                        leadingIcon = { Icon(Icons.Rounded.Edit, null) },
-                                                        onClick = {
-                                                            menuOpen = false
-                                                            send(Intent.StartEditPost(post))
-                                                            editor = Editor.Publish
-                                                        },
-                                                    )
-                                                    DropdownMenuItem(
-                                                        text = { Text("删除", color = p.danger) },
-                                                        leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = p.danger) },
-                                                        onClick = { menuOpen = false; deleteTarget = post.id },
-                                                    )
+                                                    add(FluentMenuItem("编辑说说", "post.edit.${post.id}", Icons.Rounded.Edit) {
+                                                        send(Intent.StartEditPost(post))
+                                                        editor = Editor.Publish
+                                                    })
+                                                    add(FluentMenuItem("删除", "post.del.${post.id}", Icons.Rounded.DeleteOutline,
+                                                        destructive = true) { deleteTarget = post.id })
                                                 }
-                                            }
-                                        }
+                                            },
+                                            tag = "post.menu.${post.id}",
+                                            label = "动态操作",
+                                        )
                                     }
                                 }
                                 if (post.title.isNotBlank()) Heading(post.title)
@@ -450,7 +448,7 @@ fun PlazaScreen(
                         item(key = "album.detail.bar") {
                             GlassCard("", "album.detail") {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    IconPill(Icons.Rounded.ArrowBackIosNew, "返回相册", "album.back") { send(Intent.OpenAlbum(null)) }
+                                    FluentIconButton(Icons.Rounded.ArrowBackIosNew, "返回相册", "album.back") { send(Intent.OpenAlbum(null)) }
                                     Column(Modifier.weight(1f)) {
                                         Heading(activeAlbum.name)
                                         Muted(activeAlbum.description.ifBlank { "${photos.size} 张照片" })
@@ -459,19 +457,21 @@ fun PlazaScreen(
                                         FluentButton(
                                             if (s.uploadingAlbumPhotos > 0) "上传中…" else "传照片",
                                             ButtonStyle.Primary,
+                                            Modifier.testTag("album.upload"),
                                             enabled = s.uploadingAlbumPhotos == 0,
                                             icon = Icons.Rounded.AddPhotoAlternate,
                                         ) {
                                             albumPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                         }
-                                        IconPill(Icons.Rounded.DeleteOutline, "删除相册", "album.del") {
-                                            send(Intent.DeleteAlbum(activeAlbum.id))
-                                        }
-                                    }
-                                }
-                                if (member.writable) LocalChatLinks.current?.let { links ->
-                                    Action("引用相册到聊天", "reference.album." + activeAlbum.id) {
-                                        links.quote("album", activeAlbum.id)
+                                        val reference = rememberChatLinkMenuItem("album", activeAlbum.id, "引用相册到聊天")
+                                        FluentMoreMenu(
+                                            listOfNotNull(reference, FluentMenuItem("删除相册", "album.del",
+                                                Icons.Rounded.DeleteOutline, destructive = true) {
+                                                send(Intent.DeleteAlbum(activeAlbum.id))
+                                            }),
+                                            tag = "album.menu",
+                                            label = "相册操作",
+                                        )
                                     }
                                 }
                             }
@@ -490,23 +490,17 @@ fun PlazaScreen(
                                                     val idx = rowIdx * 3 + colIdx
                                                     Box(Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(10.dp))
                                                         .background(p.cardSurface.copy(.5f)).loadVisible(ap.mediaId, send)) {
+                                                        val open = Modifier.fillMaxSize().testTag("album.photo.${ap.id}")
+                                                            .clickable(onClickLabel = "浏览相册照片", role = Role.Button) {
+                                                                gallery = GalleryViewer(GallerySource.Album(activeAlbum.id),
+                                                                    photos.map { it.mediaId }, idx, photos)
+                                                            }
                                                         val file = s.media[ap.mediaId]
                                                         if (file != null) {
-                                                            LoomiImage(file, "相册照片",
-                                                                Modifier.fillMaxSize().clickable {
-                                                                    gallery = GalleryViewer(GallerySource.Album(activeAlbum.id),
-                                                                        photos.map { it.mediaId }, idx)
-                                                                }, ContentScale.Crop)
-                                                        }
-                                                        if (member.writable) {
-                                                            Box(Modifier.align(Alignment.BottomStart).padding(3.dp)) {
-                                                                LinkToChat("photo", ap.id)
-                                                            }
-                                                            Box(Modifier.align(Alignment.TopEnd).padding(4.dp)
-                                                                .background(Color.Black.copy(.5f), CircleShape)
-                                                                .clickable { send(Intent.DeleteAlbumPhoto(activeAlbum.id, ap.id)) }
-                                                                .padding(3.dp)) {
-                                                                Icon(Icons.Rounded.Close, "删除", Modifier.size(12.dp), Color.White)
+                                                            LoomiImage(file, "相册照片", open, ContentScale.Crop)
+                                                        } else {
+                                                            Box(open, contentAlignment = Alignment.Center) {
+                                                                Icon(Icons.Rounded.Image, "相册照片待加载", tint = p.textSecondary)
                                                             }
                                                         }
                                                     }
@@ -523,7 +517,7 @@ fun PlazaScreen(
                             GlassCard("主题相册", "albums.custom") {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Muted("按旅行、纪念日归档你们的专属照片", Modifier.weight(1f))
-                                    if (member.writable) FluentButton("新建相册", ButtonStyle.Tonal, icon = Icons.Rounded.CreateNewFolder) {
+                                    if (member.writable) FluentIconButton(Icons.Rounded.CreateNewFolder, "新建相册", "album.new") {
                                         albumName = ""; albumDesc = ""; editor = Editor.NewAlbum
                                     }
                                 }
@@ -620,15 +614,21 @@ fun PlazaScreen(
                                     Muted(timeStr)
                                 }
                                 if (member.writable) {
-                                    LinkToChat("guestbook", entry.id)
-                                    Action("回复", "gb.reply." + entry.id) {
-                                        replyGbTarget = entry.id
-                                        replyGbDraft = entry.replyContent
-                                        editor = Editor.GuestbookReply
-                                    }
-                                    IconPill(Icons.Rounded.DeleteOutline, "删除留言", "gb.del." + entry.id) {
-                                        send(Intent.DeleteGuestbook(entry.id))
-                                    }
+                                    val reference = rememberChatLinkMenuItem("guestbook", entry.id)
+                                    FluentMoreMenu(
+                                        listOfNotNull(
+                                            reference,
+                                            FluentMenuItem("回复", "gb.reply.${entry.id}", Icons.AutoMirrored.Rounded.Reply) {
+                                                replyGbTarget = entry.id
+                                                replyGbDraft = entry.replyContent
+                                                editor = Editor.GuestbookReply
+                                            },
+                                            FluentMenuItem("删除留言", "gb.del.${entry.id}", Icons.Rounded.DeleteOutline,
+                                                destructive = true) { send(Intent.DeleteGuestbook(entry.id)) },
+                                        ),
+                                        tag = "gb.menu.${entry.id}",
+                                        label = "留言操作",
+                                    )
                                 }
                             }
                             Text(entry.content, fontSize = 14.sp, lineHeight = 20.sp)
@@ -661,13 +661,23 @@ fun PlazaScreen(
         val authorized = when (val source = viewer.source) {
             is GallerySource.Album -> s.albumPhotos[source.id]
                 ?.takeIf { s.selectedAlbumId == source.id && s.albums.any { it.id == source.id } }
+                ?.takeIf { it.map { photo -> photo.id } == viewer.albumPhotos.map { photo -> photo.id } }
                 ?.map { it.mediaId }
             is GallerySource.Month -> wallByMonth[source.label]
             is GallerySource.FeedPost -> s.threads.firstOrNull { it.post.id == source.id }
                 ?.let { decodeMediaIds(it.post.mediaIdsJson) }
         }
         if (authorized == viewer.ids) {
-            SwipeGalleryDialog(viewer, s.media, send) { gallery = null }
+            key(member.key, viewer) {
+                SwipeGalleryDialog(
+                    viewer, s.media, send,
+                    onDeletePhoto = { albumId, photoId ->
+                        gallery = null
+                        send(Intent.DeleteAlbumPhoto(albumId, photoId))
+                    },
+                    onDismiss = { gallery = null },
+                )
+            }
         } else {
             LaunchedEffect(viewer) { gallery = null }
         }
@@ -711,17 +721,7 @@ fun PlazaScreen(
             Text("心情标签", fontSize = 12.sp, color = p.textSecondary, fontWeight = FontWeight.SemiBold)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 MOODS.forEach { m ->
-                    val active = s.draftMood == m
-                    Text(
-                        m,
-                        Modifier.clip(CircleShape)
-                            .background(if (active) p.primary.copy(.18f) else p.cardSurface.copy(.7f))
-                            .border(1.dp, if (active) p.primary else p.borderHighlight.copy(.4f), CircleShape)
-                            .clickable { send(Intent.DraftMood(m)) }
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                        fontSize = 12.sp,
-                        color = if (active) p.primary else p.textPrimary,
-                    )
+                    FluentChip(m, s.draftMood == m, onClick = { send(Intent.DraftMood(m)) })
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -729,10 +729,13 @@ fun PlazaScreen(
                 FluentInput("天气（可选）", s.draftWeather, Modifier.weight(1f).testTag("post.weather")) { send(Intent.DraftWeather(it)) }
             }
             Actions {
-                Action("选照片（最多9张）", "post.pickImg") {
+                FluentIconButton(Icons.Rounded.Image, "选照片（最多9张）", "post.pickImg") {
                     multiPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 }
-                Action("拍照", "post.takeImg") { captureForReply = false; camPerm.launch(Manifest.permission.CAMERA) }
+                FluentIconButton(Icons.Rounded.PhotoCamera, "拍照", "post.takeImg") {
+                    captureForReply = false
+                    camPerm.launch(Manifest.permission.CAMERA)
+                }
             }
             if (s.draftPhotos.isNotEmpty()) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -783,24 +786,22 @@ fun PlazaScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                listOf("B" to "**粗体**", "I" to "*斜体*", ">" to "\n> ").forEach { (label, snippet) ->
-                    Text(
-                        label,
-                        Modifier.clip(RoundedCornerShape(10.dp))
-                            .background(p.cardSurface.copy(.8f))
-                            .border(1.dp, p.borderHighlight.copy(.4f), RoundedCornerShape(10.dp))
-                            .clickable { send(Intent.Reply(s.reply + snippet)) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.textPrimary,
-                    )
+                FluentIconButton(Icons.Rounded.FormatBold, "加粗", "reply.bold") {
+                    send(Intent.Reply(s.reply + "**粗体**"))
                 }
-                IconPill(Icons.Rounded.SentimentSatisfiedAlt, "表情", "reply.emoji", showReplyEmojis) {
+                FluentIconButton(Icons.Rounded.FormatItalic, "斜体", "reply.italic") {
+                    send(Intent.Reply(s.reply + "*斜体*"))
+                }
+                FluentIconButton(Icons.Rounded.FormatQuote, "引用", "reply.formatQuote") {
+                    send(Intent.Reply(s.reply + "\n> "))
+                }
+                FluentIconButton(Icons.Rounded.SentimentSatisfiedAlt, "表情", "reply.emoji", active = showReplyEmojis) {
                     showReplyEmojis = !showReplyEmojis
                 }
-                IconPill(Icons.Rounded.Image, "回复选图", "reply.pickImg") {
+                FluentIconButton(Icons.Rounded.Image, "回复选图", "reply.pickImg") {
                     replyPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 }
-                IconPill(Icons.Rounded.PhotoCamera, "回复拍照", "reply.takeImg") {
+                FluentIconButton(Icons.Rounded.PhotoCamera, "回复拍照", "reply.takeImg") {
                     captureForReply = true
                     camPerm.launch(Manifest.permission.CAMERA)
                 }
@@ -886,6 +887,7 @@ fun PlazaScreen(
     }
 }
 
+/** 封面和签名本身是编辑入口，上传中的封面不可重复选择。 */
 @Composable
 private fun SpaceHeaderCard(
     coverFile: File?,
@@ -898,7 +900,7 @@ private fun SpaceHeaderCard(
     writable: Boolean,
     onChangeCover: () -> Unit,
     onEditBio: () -> Unit,
-) {
+): Unit {
     val p = LocalFluentPalette.current
     val days = remember(loveStartDate) {
         runCatching { ChronoUnit.DAYS.between(LocalDate.parse(loveStartDate), LocalDate.now()).coerceAtLeast(0) }.getOrNull()
@@ -907,24 +909,20 @@ private fun SpaceHeaderCard(
         if (it) onVisible()
     }) {
         Column {
-            Box(Modifier.fillMaxWidth().height(136.dp).background(
+            val coverAction = if (writable) {
+                Modifier.testTag("qzone.cover.edit").clickable(
+                    enabled = !uploadingCover, onClickLabel = "更换封面", role = Role.Button, onClick = onChangeCover,
+                )
+            } else Modifier
+            Box(Modifier.fillMaxWidth().height(136.dp).then(coverAction).background(
                 Brush.linearGradient(listOf(p.primary.copy(.42f), p.secondary.copy(.38f), p.loveAccent.copy(.32f))),
             )) {
                 if (coverFile != null) {
                     LoomiImage(coverFile, "空间封面", Modifier.fillMaxSize(), ContentScale.Crop)
                     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(.45f)))))
                 }
-                if (writable) {
-                    Row(
-                        Modifier.align(Alignment.TopEnd).padding(10.dp)
-                            .clip(CircleShape).background(Color.Black.copy(.45f))
-                            .clickable(enabled = !uploadingCover, onClick = onChangeCover)
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        Arrangement.spacedBy(4.dp), Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Rounded.PhotoCamera, null, Modifier.size(13.dp), Color.White)
-                        Text(if (uploadingCover) "上传中…" else "换封面", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                if (uploadingCover) {
+                    PillBadge("封面上传中…", Tone.Primary, Modifier.align(Alignment.TopStart).padding(10.dp))
                 }
                 Row(
                     Modifier.align(Alignment.BottomStart).padding(14.dp),
@@ -945,8 +943,13 @@ private fun SpaceHeaderCard(
                     }
                 }
             }
+            val bioAction = if (writable) {
+                Modifier.testTag("qzone.bio.edit").clickable(
+                    onClickLabel = "编辑签名", role = Role.Button, onClick = onEditBio,
+                )
+            } else Modifier
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().then(bioAction).padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -954,24 +957,9 @@ private fun SpaceHeaderCard(
                     Text("$myName & $partnerName 的小空间", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Muted(bio.ifBlank { "把每个平凡的日子，都写成我们的情书" })
                 }
-                if (writable) IconPill(Icons.Rounded.Edit, "编辑签名", "qzone.bio.edit", onClick = onEditBio)
             }
         }
     }
-}
-
-@Composable
-private fun MonthPill(label: String, active: Boolean, onClick: () -> Unit) {
-    val p = LocalFluentPalette.current
-    Text(
-        label,
-        Modifier.clip(CircleShape)
-            .background(if (active) p.secondary.copy(.2f) else p.cardSurface.copy(.65f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        color = if (active) p.primary else p.textSecondary,
-        fontSize = 11.5.sp, fontWeight = FontWeight.Medium,
-    )
 }
 
 /** 相册和照片墙各格单独判定，避免一整面长墙都被视为可见。 */
@@ -1015,12 +1003,21 @@ private fun QzonePhotoGrid(mediaIds: List<String>, media: Map<String, File>, onT
     }
 }
 
+/** 只有当前授权相册的照片显示引用和删除，其他来源只支持浏览。 */
 @Composable
 private fun SwipeGalleryDialog(
-    viewer: GalleryViewer, media: Map<String, File>, send: (Intent) -> Unit, onDismiss: () -> Unit,
-) {
+    viewer: GalleryViewer,
+    media: Map<String, File>,
+    send: (Intent) -> Unit,
+    onDeletePhoto: (String, String) -> Unit,
+    onDismiss: () -> Unit,
+): Unit {
     val pagerState = rememberPagerState(initialPage = viewer.initialIndex) { viewer.ids.size }
     val currentId = viewer.ids[pagerState.currentPage]
+    val source = viewer.source
+    val photo = viewer.albumPhotos.getOrNull(pagerState.currentPage)
+    val member = LocalMember.current
+    val links = LocalChatLinks.current
     LaunchedEffect(viewer, currentId) { send(Intent.VisibleMedia(listOf(currentId))) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black.copy(.94f))) {
@@ -1055,8 +1052,20 @@ private fun SwipeGalleryDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("${pagerState.currentPage + 1} / ${viewer.ids.size}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                IconButton(onDismiss) { Text("✕", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
+                Text("${pagerState.currentPage + 1} / ${viewer.ids.size}", Modifier.weight(1f),
+                    color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                if (source is GallerySource.Album && photo != null && member.writable) {
+                    if (links != null) {
+                        FluentIconButton(Icons.AutoMirrored.Rounded.Reply, "引用到聊天", "reference.photo.${photo.id}",
+                            tint = Color.White) {
+                            onDismiss()
+                            links.quote("photo", photo.id)
+                        }
+                    }
+                    FluentIconButton(Icons.Rounded.DeleteOutline, "删除照片", "album.photo.del.${photo.id}",
+                        tint = Color.White) { onDeletePhoto(source.id, photo.id) }
+                }
+                FluentIconButton(Icons.Rounded.Close, "关闭照片", "plaza.gallery.close", tint = Color.White, onClick = onDismiss)
             }
         }
     }
@@ -1102,37 +1111,38 @@ private fun LazyListScope.replies(thread: Thread, reactions: Map<String, List<Re
     }
 }
 
-/** 只统计直接子节点，避免祖先重复累计，并动态展示所有已表态的自定义 Emoji。 */
+/** 只展示直接子节点中已经出现的表态，未使用的表情从选择器添加。 */
 @Composable
-private fun Respond(post: String, parent: String, children: List<Reaction>,
-    send: (Intent) -> Unit, reply: (String, String) -> Unit, onMoreEmoji: (String, String) -> Unit) {
+private fun Respond(
+    post: String,
+    parent: String,
+    children: List<Reaction>,
+    send: (Intent) -> Unit,
+    reply: (String, String) -> Unit,
+    onMoreEmoji: (String, String) -> Unit,
+): Unit {
     val tag = parent.ifBlank { post }
     val member = LocalMember.current
-    val p = LocalFluentPalette.current
-    val base = listOf("❤️", "🥰", "👏", "🎉")
-    val emojis = base + children.map { it.emoji }.filter { it.isNotBlank() && it !in base }.distinct()
-    Actions {
-        emojis.forEach { emoji ->
-            val active = children.any { it.authorId == member.uid && it.emoji == emoji }
-            Text(emoji + " " + children.count { it.emoji == emoji }, Modifier.testTag("emoji.$tag.$emoji")
-                .clip(CircleShape).background(if (active) p.loveAccent.copy(.15f) else p.cardSurface.copy(.72f))
-                .border(1.dp, if (active) p.loveAccent else p.borderHighlight.copy(.45f), CircleShape)
-                .clickable(enabled = member.writable) { send(Intent.React(post, parent, emoji)) }
-                .padding(9.dp, 4.dp), fontSize = 12.sp)
+    val byEmoji = remember(children) { children.filter { it.emoji.isNotBlank() }.groupBy { it.emoji } }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(
+            Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            byEmoji.forEach { (emoji, reactions) ->
+                FluentChip(
+                    "$emoji ${reactions.size}",
+                    reactions.any { it.authorId == member.uid },
+                    onClick = { send(Intent.React(post, parent, emoji)) },
+                    enabled = member.writable,
+                    tag = "emoji.$tag.$emoji",
+                )
+            }
         }
         if (member.writable) {
-            Box(
-                Modifier.testTag("emoji.more.$tag")
-                    .clip(CircleShape)
-                    .background(p.primary.copy(.12f))
-                    .border(1.dp, p.primary.copy(.32f), CircleShape)
-                    .clickable { onMoreEmoji(post, parent) }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.Add, "更多表情", Modifier.size(16.dp), tint = p.primary)
-            }
-            Action("回复", "replyTo.$tag") { reply(post, parent) }
+            FluentIconButton(Icons.Rounded.AddReaction, "选择表情表态", "emoji.more.$tag") { onMoreEmoji(post, parent) }
+            FluentIconButton(Icons.AutoMirrored.Rounded.Reply, "回复", "replyTo.$tag") { reply(post, parent) }
         }
     }
 }
@@ -1140,43 +1150,4 @@ private fun Respond(post: String, parent: String, children: List<Reaction>,
 @Preview @Composable
 private fun PlazaPreview() {
     FluentGlassTheme { PlazaScreen(State()) {} }
-}
-
-/** 菜单锚定发说说按钮。没有回忆录入口时保留单击发表。 */
-@Composable
-private fun PublishMenu(assistant: LifeAILauncher?, publish: () -> Unit) {
-    var expanded by remember(assistant) { mutableStateOf(false) }
-    val p = LocalFluentPalette.current
-    Box {
-        FluentButton("发说说", ButtonStyle.Primary, Modifier.testTag("post.open"), icon = Icons.Rounded.Add) {
-            if (assistant == null) publish() else expanded = true
-        }
-        if (assistant != null) DropdownMenu(
-            expanded = expanded, onDismissRequest = { expanded = false },
-            modifier = Modifier.width(202.dp).testTag("post.menu"),
-            shape = RoundedCornerShape(18.dp),
-            containerColor = p.acrylicSurface.copy(alpha = .96f),
-            border = BorderStroke(1.dp, p.borderHighlight.copy(.45f)),
-        ) {
-            Column(Modifier.padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                FluentButton("写说说", ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("post.write"),
-                    icon = Icons.Rounded.Edit) {
-                    expanded = false
-                    publish()
-                }
-                FluentButton("写回忆录", ButtonStyle.Tonal, Modifier.fillMaxWidth().testTag("life.memoir"),
-                    icon = Icons.Rounded.AutoAwesome) {
-                    expanded = false
-                    assistant.open("memoir")
-                }
-                Muted("用相册和动态生成", Modifier.align(Alignment.CenterHorizontally))
-            }
-        }
-    }
-}
-
-@Preview
-@Composable
-private fun PublishMenuPreview() {
-    FluentGlassTheme { PublishMenu(null) {} }
 }

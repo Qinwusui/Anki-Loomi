@@ -1,15 +1,10 @@
 package com.anki.loomi.chat
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.anki.loomi.designsystem.*
@@ -21,36 +16,30 @@ internal fun ChatSearchSheet(view: SearchView, send: (Intent) -> Unit): Unit {
     val filters = view.filters
     var expanded by remember { mutableStateOf(false) }
     fun edit(value: SearchFilters): Unit = send(Intent.FilterSearch(value))
-    FluentSheet("搜索聊天记录", { send(Intent.Search(false)) }, Modifier.testTag("chat.search.sheet")) {
+    FluentSheet("搜索聊天记录", { send(Intent.Search(false)) }, Modifier.testTag("chat.search.sheet"),
+        onBack = if (expanded) { { expanded = false } } else null,
+        headerActions = {
+            FluentMoreMenu(tag = "chat.search.menu", items = listOf(
+                FluentMenuItem("重置", "chat.search.reset") { edit(SearchFilters()) },
+            ))
+        },
+    ) {
         FluentInput("关键词、附件名或卡片内容", filters.keyword, Modifier.testTag("chat.searchInput")) {
             send(Intent.Search(true, it))
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             SearchSender.entries.forEach { sender ->
-                val active = filters.sender == sender
-                FluentButton(sender.label, if (active) ButtonStyle.Primary else ButtonStyle.Ghost,
-                    Modifier.weight(1f).heightIn(min = 48.dp).testTag("chat.search.sender.$sender")
-                        .semantics { selected = active }) {
-                    edit(filters.copy(sender = sender))
-                }
+                FluentChip(sender.label, filters.sender == sender, onClick = { edit(filters.copy(sender = sender)) },
+                    tag = "chat.search.sender.$sender")
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             SearchType.entries.forEach { type ->
-                val active = filters.type == type
-                FluentButton(type.label, if (active) ButtonStyle.Primary else ButtonStyle.Ghost,
-                    Modifier.heightIn(min = 48.dp).testTag("chat.search.type.$type").semantics { selected = active }) {
-                    edit(filters.copy(type = type))
-                }
+                FluentChip(type.label, filters.type == type, onClick = { edit(filters.copy(type = type)) },
+                    tag = "chat.search.type.$type")
             }
         }
-        Row {
-            FluentButton(if (expanded) "收起日期和金额" else "日期和金额", ButtonStyle.Tonal,
-                Modifier.weight(1f).heightIn(min = 48.dp).testTag("chat.search.more")) { expanded = !expanded }
-            FluentButton("重置", ButtonStyle.Ghost, Modifier.heightIn(min = 48.dp).testTag("chat.search.reset")) {
-                edit(SearchFilters())
-            }
-        }
+        if (!expanded) FluentListRow("日期和金额", tag = "chat.search.more", showChevron = true) { expanded = true }
         if (expanded) {
             Muted("按本地发送日期筛选，含首尾两天。留空不限，格式为 YYYY-MM-DD。")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -86,7 +75,7 @@ internal fun ChatSearchSheet(view: SearchView, send: (Intent) -> Unit): Unit {
         when {
             view.error.isNotEmpty() -> {
                 Text(view.error, Modifier.testTag("chat.search.error"))
-                FluentButton("重试", ButtonStyle.Tonal, Modifier.testTag("chat.search.retry")) { edit(filters) }
+                FluentListRow("重试", tag = "chat.search.retry") { edit(filters) }
             }
             view.loading -> Muted("正在搜索本机记录…")
             view.page.hits.isEmpty() -> Muted("本机没有符合条件的消息")
@@ -94,19 +83,15 @@ internal fun ChatSearchSheet(view: SearchView, send: (Intent) -> Unit): Unit {
         }
         view.page.hits.forEach { hit ->
             key(hit.id) {
-                if (!needsUnlock(hit.area)) GlassCard(hit.label, "chat.search.hit.${hit.id}",
-                    Modifier.clickable(onClickLabel = "定位原消息", role = Role.Button) {
-                        send(Intent.SearchResult(hit.id))
-                    }) {
-                    Text(hit.preview, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
+                if (!needsUnlock(hit.area)) FluentListRow(hit.label, subtitle = hit.preview,
+                    tag = "chat.search.hit.${hit.id}", showChevron = true) { send(Intent.SearchResult(hit.id)) }
             }
         }
         if (!view.loading && (view.cursors.isNotEmpty() || view.page.next != null)) {
             Row {
                 FluentButton("上一页", ButtonStyle.Ghost, Modifier.weight(1f).testTag("chat.search.newer"),
                     enabled = view.cursors.isNotEmpty()) { send(Intent.SearchPageChange(older = false)) }
-                FluentButton("下一页", ButtonStyle.Tonal, Modifier.weight(1f).testTag("chat.search.older"),
+                FluentButton("下一页", ButtonStyle.Ghost, Modifier.weight(1f).testTag("chat.search.older"),
                     enabled = view.page.next != null) { send(Intent.SearchPageChange(older = true)) }
             }
         }

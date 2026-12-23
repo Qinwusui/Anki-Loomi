@@ -128,14 +128,23 @@ internal fun DaySheet(
 ): Unit {
     val detail = s.preview != null || s.photo.isNotEmpty()
     val back = { if (detail) send(DayIntent.Edit) else close() }
-    FluentSheet("那年今日", back, Modifier.testTag("day.sheet"), sheetGesturesEnabled = false) {
+    FluentSheet("那年今日", back, Modifier.testTag("day.sheet"), sheetGesturesEnabled = false,
+        onBack = back.takeIf { detail }, backTag = if (s.preview != null) "day.edit" else "day.back", headerActions = {
+            if (!detail) FluentMoreMenu(tag = "day.menu", items = buildList {
+                add(FluentMenuItem(if (s.pending.isEmpty()) "刷新" else "查询生成结果", "day.refresh", enabled = !s.busy) {
+                    send(DayIntent.Refresh)
+                })
+                if (s.pending.isNotEmpty()) add(FluentMenuItem("取消未完成请求", "day.cancel", destructive = true,
+                    enabled = !s.busy) { send(DayIntent.Cancel) })
+                if (example) add(FluentMenuItem("跳过示例", "day.skip", onClick = skip))
+            })
+        }) {
         if (detail) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
                 if (s.preview != null) DayReview(s.preview, send)
                 else {
                     Muted("已在本机遮挡敏感区域，点击放大查看")
                     LifePhotos(emptyList(), listOf(s.photo))
-                    Action("返回时间线", "day.back") { send(DayIntent.Edit) }
                 }
             }
         } else {
@@ -144,7 +153,6 @@ internal fun DaySheet(
                 if (example) item("hint") {
                     GlassCard("示例 · 选择 2024-02-29", "day.example") {
                         Muted("可以看到 2020 年、2016 年等往年 2 月 29 日的记录。")
-                        Action("跳过示例", "day.skip", onClick = skip)
                     }
                 }
                 if (s.available && s.groups.isNotEmpty()) item("generate") {
@@ -160,15 +168,18 @@ internal fun DaySheet(
                 s.groups.forEach { (year, group) ->
                     item("year.$year") { Heading("${year} 年", Modifier.testTag("day.year.$year")) }
                     items(group, key = { "item.${it.kind}.${it.id}" }) { row ->
-                        GlassCard("", "day.item.${row.id}") {
-                            Text(row.label)
-                            Actions {
-                                if (s.available) Action(if (row.id in s.chosen) "取消选择" else "选作素材",
-                                    "day.choose.${row.id}", !s.busy) { send(DayIntent.Toggle(row.id)) }
-                                if (row.kind == "photo") Action("查看遮挡图", "day.photo.${row.id}", !s.busy) {
-                                    send(DayIntent.Photo(row.id))
-                                }
-                            }
+                        val kind = DayKind.entries.firstOrNull { it.key == row.kind }?.label ?: "记录"
+                        Column {
+                            FluentListRow(kind, tag = "day.item.${row.id}", trailing = {
+                                if (s.available) FluentChip("素材", row.id in s.chosen, { send(DayIntent.Toggle(row.id)) },
+                                    enabled = !s.busy, tag = "day.choose.${row.id}")
+                                if (row.kind == "photo") FluentMoreMenu(tag = "day.item.${row.id}.menu", items = listOf(
+                                    FluentMenuItem("查看遮挡图", "day.photo.${row.id}", enabled = !s.busy) {
+                                        send(DayIntent.Photo(row.id))
+                                    },
+                                ))
+                            })
+                            Text(row.label, Modifier.padding(horizontal = 12.dp))
                         }
                     }
                 }
@@ -185,19 +196,14 @@ private fun DayFilters(s: DayView, send: (DayIntent) -> Unit): Unit {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Muted("北京时间 · 只看所选年份之前的同月同日。浏览和筛选不调用云端模型。")
         FluentInput("回看日期 YYYY-MM-DD", input, Modifier.testTag("day.date")) { input = it }
-        Actions {
-            if (s.pending.isEmpty()) Action("更换日期", "day.apply", !s.busy && parsed != null) {
-                parsed?.let { send(DayIntent.Date(it)) }
-            }
-            Action(if (s.pending.isEmpty()) "刷新" else "查询生成结果", "day.refresh", !s.busy) { send(DayIntent.Refresh) }
-            if (s.pending.isNotEmpty()) Action("取消未完成请求", "day.cancel", !s.busy) { send(DayIntent.Cancel) }
-        }
+        if (s.pending.isEmpty()) FluentButton("更换日期", ButtonStyle.Ghost, Modifier.testTag("day.apply"),
+            enabled = !s.busy && parsed != null) { parsed?.let { send(DayIntent.Date(it)) } }
         if (parsed == null) Muted("请输入有效日期，年份不能晚于今年")
         Heading("${s.day} 的往年记录")
-        Actions {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             DayKind.entries.forEach { kind ->
-                FluentButton(kind.label, if (s.filter == kind) ButtonStyle.Primary else ButtonStyle.Tonal,
-                    Modifier.testTag("day.filter.$kind"), enabled = !s.busy) { send(DayIntent.Filter(kind)) }
+                FluentChip(kind.label, s.filter == kind, { send(DayIntent.Filter(kind)) },
+                    enabled = !s.busy, tag = "day.filter.$kind")
             }
         }
         if (s.notice.isNotEmpty()) Muted(s.notice, Modifier.testTag("day.notice"))
@@ -219,7 +225,6 @@ private fun DayReview(panel: LifePanel, send: (DayIntent) -> Unit): Unit {
     Text("费用按 Gemini 项目实际用量结算，无法提前确定金额。失败、补试或取消也可能计费。", Modifier.testTag("day.cost"))
     Text(if (panel.remote.testing) "隔离测试仅自己可见，不发到聊天。"
         else "生成后成品会自动发到双人聊天，双方可见。", Modifier.testTag("day.audience"))
-    Action("返回修改", "day.edit") { send(DayIntent.Edit) }
     FluentButton(if (panel.remote.testing) "确认测试生成" else "确认生成并自动发送",
         ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("day.confirm"), enabled = panel.canConfirm) {
         send(DayIntent.Confirm)

@@ -33,13 +33,14 @@ fun ReceiptEditor(
             fun edit(value: ReceiptRow): Unit {
                 if (!busy) rows = rows.mapIndexed { k, old -> if (i == k) value else old }
             }
-            Action(if (row.selected) "跳过这笔" else "恢复这笔", "receipt.toggle.$i", !busy) {
-                edit(row.copy(selected = !row.selected))
-            }
+            FluentChip(if (row.selected) "跳过这笔" else "恢复这笔", !row.selected,
+                onClick = { edit(row.copy(selected = !row.selected)) }, tag = "receipt.toggle.$i", enabled = !busy)
             if (!row.selected) return@GlassCard
-            FluentSegmentedControl(listOf("支出", "收入"), if (row.kind == "income") 1 else 0,
-                Modifier.fillMaxWidth(), listOf("receipt.expense.$i", "receipt.income.$i")) {
-                edit(row.copy(kind = if (it == 0) "expense" else "income"))
+            Actions {
+                FluentChip("支出", row.kind != "income", onClick = { edit(row.copy(kind = "expense")) },
+                    tag = "receipt.expense.$i", enabled = !busy)
+                FluentChip("收入", row.kind == "income", onClick = { edit(row.copy(kind = "income")) },
+                    tag = "receipt.income.$i", enabled = !busy)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FluentInput("金额 · ${row.currency}", row.amount, Modifier.weight(1f).testTag("receipt.amount.$i")) {
@@ -56,9 +57,8 @@ fun ReceiptEditor(
             Actions {
                 choices.forEach { a ->
                     val pool = if (a.poolType == "shared") "共同" else "个人"
-                    FluentButton("$pool · ${a.name}",
-                        if (row.accountId == a.id) ButtonStyle.Primary else ButtonStyle.Tonal,
-                        Modifier.testTag("receipt.account.$i.${a.id}"), enabled = !busy) { edit(row.copy(accountId = a.id)) }
+                    FluentChip("$pool · ${a.name}", row.accountId == a.id,
+                        onClick = { edit(row.copy(accountId = a.id)) }, tag = "receipt.account.$i.${a.id}", enabled = !busy)
                 }
             }
             if (i in review.invalid) Muted("请检查金额、日期时间和账户。分类限 100 字，备注限 2000 字。")
@@ -66,9 +66,8 @@ fun ReceiptEditor(
         }
     }
     if (review.duplicates.isNotEmpty()) {
-        Action(if (acknowledged) "已核对重复项 ✓" else "确认保留疑似重复项", "receipt.duplicates", !busy) {
-            acknowledged = !acknowledged
-        }
+        FluentChip("确认保留疑似重复项", acknowledged, onClick = { acknowledged = !acknowledged },
+            tag = "receipt.duplicates", enabled = !busy)
     }
     FluentButton("确认入账 ${review.entries.size} 笔", ButtonStyle.Primary, Modifier.testTag("receipt.confirm"),
         enabled = !busy && review.entries.isNotEmpty() && (review.duplicates.isEmpty() || acknowledged)) {

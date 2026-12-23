@@ -49,7 +49,6 @@ class JarPanelTest {
             }
         }
         ui.runOnIdle { model.accept(JarIntent.Open(store.member, ledger)) }
-        ui.onNodeWithTag("finance.list").performScrollToNode(hasTestTag("finance.tools"))
         click("finance.tools")
         ui.onNodeWithTag("jar.open").performScrollTo()
         click("jar.open")
@@ -58,15 +57,17 @@ class JarPanelTest {
         ui.onNodeWithTag("jar.amount").performTextInput("12")
         click("jar.save")
         val id = ui.runOnIdle { model.state.value.jars.single().info.id }
+        click("jar.menu.$id")
         click("jar.deposit.$id")
         click("jar.tx.pay")
         ui.runOnIdle { assertEquals(0L, model.state.value.jars.single().balance) }
         click("jar.save")
         ui.runOnIdle { assertEquals(500L, model.state.value.jars.single().balance) }
+        click("jar.menu.$id")
         click("jar.withdraw.$id")
         ui.onNodeWithTag("jar.tx.out").assertIsNotEnabled()
         ui.onNodeWithTag("jar.tx.pay").assertDoesNotExist()
-        click("jar.back")
+        click("sheet.back")
         ui.runOnIdle {
             store.server = JarBook("pair", emptyList(), emptyList())
             model.accept(JarIntent.Open(store.member, ledger))
@@ -90,6 +91,7 @@ class JarPanelTest {
         ui.onNodeWithTag("jar.amount").performTextInput("12")
         click("jar.save")
         val id = ui.runOnIdle { model.state.value.jars.single().info.id }
+        click("jar.menu.$id")
         click("jar.deposit.$id")
         click("jar.tx.pay")
         click("jar.save")
@@ -103,10 +105,11 @@ class JarPanelTest {
                 assertEquals(0, store.posts)
             }
             ui.onNodeWithTag("jar.error").assertExists()
-            click("jar.back")
+            click("sheet.back")
         }
         click("jar.review")
         val transfer = ui.runOnIdle { model.state.value.wallet!!.archive.pending.last().id }
+        click("jar.entry.menu.$transfer")
         click("jar.repair.$transfer")
         click("jar.repairConfirm")
         ui.runOnIdle { assertEquals(0, store.posts) }

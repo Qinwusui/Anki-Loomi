@@ -25,22 +25,28 @@ internal fun StarSheet(view: StarView, send: (Intent) -> Unit, gifEntry: (@Compo
     var limit by remember(folder, filter, group) { mutableIntStateOf(12) }
     val shared = if (view.selected && target != null) target.shared else folder
     val enabled = !view.busy
+    val ready = view.access == StarAccess.Online
+    val checking = view.access == StarAccess.Checking
     FluentSheet(if (gif == null) "聊天收藏" else "GIF 制作与收藏", { submit(StarAction.Close) }, Modifier.testTag("chat.stars.sheet"),
-        sheetGesturesEnabled = enabled) {
+        sheetGesturesEnabled = enabled,
+        onBack = if (target != null && enabled) { { submit(StarAction.Edit(null)) } } else null,
+        headerActions = {
+            FluentMoreMenu(tag = "chat.stars.menu", items = listOf(
+                FluentMenuItem("刷新收藏", "chat.stars.refresh", enabled = enabled && !checking) { submit(StarAction.Refresh) },
+            ))
+        },
+    ) {
         if (gif != null && target == null) gifEntry?.invoke()
-        if (!view.selected) Row {
+        if (!view.selected) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (scope in listOf(false, true)) {
-                FluentButton(if (scope) "共同收藏" else "个人收藏",
-                    if (shared == scope) ButtonStyle.Primary else ButtonStyle.Ghost,
-                    Modifier.weight(1f).testTag("chat.stars.scope.$scope"), enabled = enabled) {
-                    folder = scope
-                    filter = ""
-                }
+                FluentChip(if (scope) "共同收藏" else "个人收藏", shared == scope,
+                    tag = "chat.stars.scope.$scope", enabled = enabled, onClick = {
+                        folder = scope
+                        filter = ""
+                    })
             }
         }
         Text(if (shared) "共同收藏和标签同步后双方可见、可改" else "个人收藏和标签仅你可见")
-        val ready = view.access == StarAccess.Online
-        val checking = view.access == StarAccess.Checking
         if (checking) Text("正在核对撤回与收藏…")
         if (view.access == StarAccess.Local) Text("暂未连接收藏服务。离线时无法核对撤回，新增仅保存在本机，联网后可逐条确认同步。")
         if (view.error.isNotEmpty()) Text(view.error)
@@ -98,16 +104,15 @@ internal fun StarSheet(view: StarView, send: (Intent) -> Unit, gifEntry: (@Compo
                         submit(StarAction.Change(row, old, publish = true, expectedRemote = conflict))
                     }
                 }
-                if (!changed && old != null) FluentButton(when {
-                    old.local -> "移除本机副本"
-                    old.shared -> "为双方移除此收藏"
-                    else -> "取消个人收藏"
-                }, ButtonStyle.Danger, Modifier.testTag("chat.stars.remove"), enabled = editable) {
-                    submit(StarAction.Change(old, old, remove = true))
-                }
-            }
-            FluentButton("返回收藏夹", ButtonStyle.Ghost, Modifier.testTag("chat.stars.back"), enabled = enabled) {
-                submit(StarAction.Edit(null))
+                if (!changed && old != null) FluentMoreMenu(tag = "chat.stars.detail.menu", items = listOf(
+                    FluentMenuItem(when {
+                        old.local -> "移除本机副本"
+                        old.shared -> "为双方移除此收藏"
+                        else -> "取消个人收藏"
+                    }, "chat.stars.remove", destructive = true, enabled = editable) {
+                        submit(StarAction.Change(old, old, remove = true))
+                    },
+                ))
             }
         } else {
             if (gif == null) {
@@ -126,23 +131,22 @@ internal fun StarSheet(view: StarView, send: (Intent) -> Unit, gifEntry: (@Compo
             if (!checking) rows.take(limit).forEach { item ->
                 key(item.star.key) {
                     val row = item.star
-                    if (gif != null) {
-                        item.thumbnail?.let { LoomiImage(it, "GIF 缩略图", Modifier.size(80.dp)) }
-                        Text("GIF · 第 ${row.seq} 条消息")
-                    }
-                    Text(item.preview)
-                    Text((if (row.local) "仅本机" else if (ready) "已同步" else "上次同步") +
-                        row.tags.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty())
-                    Row {
-                        FluentButton("定位原消息", ButtonStyle.Tonal, Modifier.weight(1f)
-                            .testTag("chat.stars.locate.${row.key}"), enabled = !checking) {
-                            submit(StarAction.Close)
-                            send(Intent.JumpToQuote(row.message))
-                        }
-                        FluentButton(if (row.local && ready) "核对与同步" else "管理", ButtonStyle.Ghost,
-                            Modifier.weight(1f).testTag("chat.stars.edit.${row.key}"), enabled = !checking) {
-                            submit(StarAction.Edit(row))
-                        }
+                    if (gif != null) item.thumbnail?.let { LoomiImage(it, "GIF 缩略图", Modifier.size(80.dp)) }
+                    val status = (if (row.local) "仅本机" else if (ready) "已同步" else "上次同步") +
+                        row.tags.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                    FluentListRow(
+                        item.preview.ifBlank { "第 ${row.seq} 条消息" },
+                        subtitle = if (gif == null) status else "GIF · 第 ${row.seq} 条消息 · $status",
+                        tag = "chat.stars.locate.${row.key}", enabled = !checking,
+                        trailing = {
+                            FluentMoreMenu(tag = "chat.stars.menu.${row.key}", items = listOf(
+                                FluentMenuItem(if (row.local && ready) "核对与同步" else "管理",
+                                    "chat.stars.edit.${row.key}", enabled = !checking) { submit(StarAction.Edit(row)) },
+                            ))
+                        },
+                    ) {
+                        submit(StarAction.Close)
+                        send(Intent.JumpToQuote(row.message))
                     }
                 }
             }
@@ -150,8 +154,6 @@ internal fun StarSheet(view: StarView, send: (Intent) -> Unit, gifEntry: (@Compo
                 limit += 12
             }
         }
-        FluentButton("刷新收藏", ButtonStyle.Ghost, Modifier.testTag("chat.stars.refresh"),
-            enabled = enabled && !checking) { submit(StarAction.Refresh) }
     }
 }
 

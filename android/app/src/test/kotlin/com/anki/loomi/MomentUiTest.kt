@@ -61,7 +61,8 @@ class MomentUiTest {
             }
         }
         ui.onNodeWithTag("home.pat").performClick()
-        ui.onNodeWithTag("home.moment").performScrollTo().performClick()
+        ui.onNodeWithTag("home.partner.menu").performScrollTo().performClick()
+        ui.onNodeWithTag("home.moment").performClick()
         ui.onNodeWithTag("moment.mood").performTextInput("开心")
         ui.runOnIdle { assertEquals(listOf(MomentAction.Pat), events) }
         ui.onNodeWithTag("moment.share").performScrollTo().performClick()

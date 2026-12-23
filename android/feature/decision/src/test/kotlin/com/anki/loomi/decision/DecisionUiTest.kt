@@ -24,21 +24,46 @@ class DecisionUiTest {
 
     /** Opening a preset replaces the category grid without sending an invitation. */
     @Test fun foodCategoryOpensEditorWithoutSending(): Unit {
-        var screen by mutableStateOf(Screen(page = Page.Topics, ready = true))
+        var screen by mutableStateOf(Screen(ready = true))
         val sent = mutableListOf<Event.Send>()
         ui.setContent { FluentGlassTheme {
-            Panel(screen) { event ->
-                if (event is Event.Edit) screen = screen.copy(page = Page.Create, topic = event.topic)
-                if (event is Event.Send) sent.add(event)
+            val dispatch: (Event) -> Unit = { event ->
+                when (event) {
+                    is Event.Show -> screen = screen.copy(page = event.page)
+                    is Event.Edit -> screen = screen.copy(page = Page.Create, topic = event.topic)
+                    is Event.Send -> sent.add(event)
+                    else -> Unit
+                }
             }
+            HomeCard(screen, dispatch)
+            if (screen.page != Page.Closed) Panel(screen, dispatch)
         } }
 
+        ui.onNodeWithTag("decision.topic.0").assertDoesNotExist()
+        ui.onNodeWithTag("decision.topics").performClick()
         tap("decision.topic.0")
 
         ui.onNodeWithTag("decision.title").assertTextContains("今晚吃什么？")
         ui.onNodeWithTag("decision.option.0").assertTextContains("椰子鸡")
         ui.onNodeWithTag("decision.send").assertIsDisplayed()
+        ui.onNodeWithTag("sheet.back").performClick()
+        ui.onNodeWithTag("decision.topic.0").assertIsDisplayed()
         ui.runOnIdle { assertEquals(0, sent.size) }
+    }
+
+    /** 决定历史与新邀请从同一菜单进入，整卡打开当前轮次。 */
+    @Test fun activeHomeCardOpensCurrentAndOffersOtherEntriesInMenu(): Unit {
+        val round = DecisionRound("r", 1, "晚餐", listOf("粥", "面"), "invite", -1, false, false, false, "", 0)
+        val events = mutableListOf<Event>()
+        ui.setContent { FluentGlassTheme { HomeCard(Screen(DecisionSnapshot(round), ready = true)) { events.add(it) } } }
+
+        ui.onNodeWithTag("decision.history").assertDoesNotExist()
+        ui.onNodeWithTag("decision.open").performClick()
+        ui.onNodeWithTag("decision.menu").performClick()
+        ui.onNodeWithTag("decision.history").performClick()
+        ui.onNodeWithTag("decision.menu").performClick()
+        ui.onNodeWithTag("decision.new").performClick()
+        ui.runOnIdle { assertEquals(listOf(Event.Show(Page.Current), Event.Show(Page.History), Event.Show(Page.Topics)), events) }
     }
 
     @Test fun demoChangesWithoutSending() {

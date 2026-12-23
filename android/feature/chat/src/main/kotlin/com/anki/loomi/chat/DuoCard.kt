@@ -1,6 +1,5 @@
 package com.anki.loomi.chat
 
-import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -33,50 +32,50 @@ internal fun DuoCard(panel: DuoPanel, uid: String, send: (Intent) -> Unit): Unit
     val done = state.finished
     fun act(action: FocusAction): Unit = send(Intent.Duo(action))
     if (state.mode != DuoMode.Choice && invite == null && state.mine.isNotBlank()) return
+    val mine = invite?.sender == uid
+    val title = when {
+        invite != null -> if (mine) "等待对方接受" else "一起专注吗？"
+        state.mode == DuoMode.Choice -> "对方已退出专注"
+        done != null -> "专注完成"
+        else -> "一起专注"
+    }
+    val actions = buildList {
+        when {
+            invite != null && mine -> add(FluentMenuItem("撤回邀请", "duo.cancel", enabled = enabled) {
+                act(FocusAction.Act(DuoAction.Cancel, state.key))
+            })
+            invite != null -> add(FluentMenuItem("拒绝", "duo.decline", enabled = enabled) {
+                act(FocusAction.Act(DuoAction.Decline, state.key))
+            })
+            state.mode == DuoMode.Choice -> add(FluentMenuItem("结束", "duo.end", enabled = enabled) {
+                act(FocusAction.Act(DuoAction.Stop, state.mine))
+            })
+            done != null -> add(FluentMenuItem("收起", "duo.hide") { act(FocusAction.Hide) })
+        }
+        if (!panel.view.online || panel.error.isNotEmpty()) {
+            add(FluentMenuItem("刷新", "duo.refresh", enabled = !panel.busy) { act(FocusAction.Refresh) })
+        }
+    }
     GlassCard("", "duo.card") {
+        FluentListRow(title, subtitle = when {
+            invite != null -> "${invite.title} · ${invite.minutes} 分钟 · 接受后同步开始"
+            state.mode == DuoMode.Choice -> "继续将保留原结束时间"
+            else -> null
+        }, trailing = if (actions.isEmpty()) null else { { FluentMoreMenu(actions, tag = "duo.menu") } })
         when {
             invite != null -> {
-                val mine = invite.sender == uid
-                Heading(if (mine) "等待对方接受" else "一起专注吗？")
-                Muted("${invite.title} · ${invite.minutes} 分钟 · 接受后同步开始")
                 FocusCountdown(panel.view, invite.expires)
-                Actions {
-                    if (mine) FluentButton("撤回邀请", ButtonStyle.Ghost, Modifier.testTag("duo.cancel"), enabled = enabled) {
-                        act(FocusAction.Act(DuoAction.Cancel, state.key))
-                    } else {
-                        FluentButton("接受并开始", ButtonStyle.Primary, Modifier.testTag("duo.accept"), enabled = enabled) {
-                            act(FocusAction.Act(DuoAction.Accept, state.key))
-                        }
-                        FluentButton("拒绝", ButtonStyle.Ghost, Modifier.testTag("duo.decline"), enabled = enabled) {
-                            act(FocusAction.Act(DuoAction.Decline, state.key))
-                        }
-                    }
+                if (!mine) FluentListRow("接受并开始", tag = "duo.accept", enabled = enabled) {
+                    act(FocusAction.Act(DuoAction.Accept, state.key))
                 }
             }
-            state.mode == DuoMode.Choice -> {
-                Heading("对方已退出专注")
-                Muted("继续将保留原结束时间")
-                Actions {
-                    FluentButton("继续个人专注", ButtonStyle.Primary, Modifier.testTag("duo.continue"), enabled = enabled) {
-                        act(FocusAction.Act(DuoAction.Continue, state.mine))
-                    }
-                    FluentButton("结束", ButtonStyle.Ghost, Modifier.testTag("duo.end"), enabled = enabled) {
-                        act(FocusAction.Act(DuoAction.Stop, state.mine))
-                    }
-                }
+            state.mode == DuoMode.Choice -> FluentListRow("继续个人专注", tag = "duo.continue", enabled = enabled) {
+                act(FocusAction.Act(DuoAction.Continue, state.mine))
             }
-            done != null -> {
-                Heading("专注完成")
-                Actions {
-                    FluentButton(if (done.local.isEmpty()) "记入习惯" else "核对本机打卡", ButtonStyle.Primary,
-                        Modifier.testTag("duo.preview"), enabled = enabled) { act(FocusAction.Preview(done.id)) }
-                    FluentButton("收起", ButtonStyle.Ghost, Modifier.testTag("duo.hide")) { act(FocusAction.Hide) }
-                }
-            }
+            done != null -> FluentListRow(if (done.local.isEmpty()) "记入习惯" else "核对本机打卡",
+                tag = "duo.preview", showChevron = true, enabled = enabled) { act(FocusAction.Preview(done.id)) }
         }
         if (panel.error.isNotEmpty()) Muted(panel.error)
-        if (!panel.view.online || panel.error.isNotEmpty()) FluentButton("刷新", ButtonStyle.Ghost,
-            Modifier.testTag("duo.refresh"), enabled = !panel.busy) { act(FocusAction.Refresh) }
     }
 }
 
@@ -95,9 +94,9 @@ internal fun FocusTargets(panel: DuoPanel, send: (Intent) -> Unit): Unit {
                 target.enabled -> "确认打卡"
                 else -> "不可打卡"
             }
-            Muted("$scope · ${target.date} · ${target.habit.rule.zone}")
-            FluentButton("${target.habit.rule.title} · $status", ButtonStyle.Ghost,
-                Modifier.fillMaxWidth().testTag("duo.target.${target.habit.id}"),
+            FluentListRow("${target.habit.rule.title} · $status",
+                subtitle = "$scope · ${target.date} · ${target.habit.rule.zone}",
+                tag = "duo.target.${target.habit.id}",
                 enabled = target.enabled && panel.view.online && !panel.busy) {
                 send(Intent.Duo(FocusAction.Mark(target)))
             }

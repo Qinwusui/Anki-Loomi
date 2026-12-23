@@ -55,6 +55,8 @@ data class State(
     val loaded: Boolean = false,
     val failures: Set<PlazaTab> = emptySet(),
     val failedAlbum: String? = null,
+    /** 页面刷新请求仍在读取分区或当前相册。 */
+    val refreshing: Boolean = false,
 )
 
 sealed interface Intent {
@@ -233,9 +235,9 @@ class PlazaViewModel(
         if (updateAlbums) loadAlbumSummaries(request)
     }
 
-    private fun refreshPhotos(aid: String?) {
+    private fun refreshPhotos(aid: String?): Job? {
         photosJob?.cancel()
-        if (aid == null) return
+        if (aid == null) return null
         photosJob = perform {
             try {
                 loadPhotos(aid, updateAlbums = false)
@@ -247,47 +249,61 @@ class PlazaViewModel(
                 reduce { copy(failedAlbum = aid) }
             }
         }
+        return photosJob
     }
 
-    private fun reload() {
+    private var refreshRequest: Any? = null
+
+    /** 新一轮刷新替换前一次读取，过期任务结束时不能清除新的加载状态。 */
+    private fun reload(): Unit {
+        val request = Any()
+        refreshRequest = request
         loading?.cancel()
-        refreshPhotos(state.value.selectedAlbumId)
+        val photos = refreshPhotos(state.value.selectedAlbumId)
         loading = perform {
-            launch {
-                section(PlazaTab.Albums) {
-                    val request = Any()
-                    albumSummaryRequest = request
-                    loadAlbumSummaries(request)
+            reduce { copy(refreshing = true) }
+            try {
+                coroutineScope {
+                    launch {
+                        section(PlazaTab.Albums) {
+                            val request = Any()
+                            albumSummaryRequest = request
+                            loadAlbumSummaries(request)
+                        }
+                    }
+                    launch {
+                        section(PlazaTab.Guestbook) {
+                            val entries = api.guestbook()
+                            reduce { copy(guestbook = entries) }
+                        }
+                    }
+                    section(PlazaTab.Feed) {
+                        val key = owner.key
+                        if (sync.member.value.key != key) return@section
+                        val archive = sync.archive()
+                        val revision = archive.plazaRevision(key)
+                        // 本机快照只用于首次恢复。首次联网失败时也不重复覆盖页面上的删除结果。
+                        if (restoreFeed) {
+                            val saved = archive.posts(key).orEmpty()
+                            val replies = archive.reactions(key).orEmpty()
+                            currentCoroutineContext().ensureActive()
+                            render(saved, replies)
+                            restoreFeed = false
+                        }
+                        val posts = api.posts()
+                        val replies = posts.chunked(4).flatMap { batch ->
+                            coroutineScope { batch.map { async { api.reactions(it.id) } }.awaitAll().flatten() }
+                        }
+                        currentCoroutineContext().ensureActive()
+                        if (sync.member.value.key != key || !sync.savePlaza(key, revision, posts, replies)) return@section
+                        currentCoroutineContext().ensureActive()
+                        render(posts, replies)
+                        reduce { copy(loaded = true) }
+                    }
+                    photos?.join()
                 }
-            }
-            launch {
-                section(PlazaTab.Guestbook) {
-                    val entries = api.guestbook()
-                    reduce { copy(guestbook = entries) }
-                }
-            }
-            section(PlazaTab.Feed) {
-                val key = owner.key
-                if (sync.member.value.key != key) return@section
-                val archive = sync.archive()
-                val revision = archive.plazaRevision(key)
-                // 本机快照只用于首次恢复。首次联网失败时也不重复覆盖页面上的删除结果。
-                if (restoreFeed) {
-                    val saved = archive.posts(key).orEmpty()
-                    val replies = archive.reactions(key).orEmpty()
-                    currentCoroutineContext().ensureActive()
-                    render(saved, replies)
-                    restoreFeed = false
-                }
-                val posts = api.posts()
-                val replies = posts.chunked(4).flatMap { batch ->
-                    coroutineScope { batch.map { async { api.reactions(it.id) } }.awaitAll().flatten() }
-                }
-                currentCoroutineContext().ensureActive()
-                if (sync.member.value.key != key || !sync.savePlaza(key, revision, posts, replies)) return@section
-                currentCoroutineContext().ensureActive()
-                render(posts, replies)
-                reduce { copy(loaded = true) }
+            } finally {
+                if (refreshRequest === request) reduce { copy(refreshing = false) }
             }
         }
     }

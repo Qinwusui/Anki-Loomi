@@ -24,7 +24,10 @@ internal data class MovieState(
     val playing: Boolean = false,
     val busy: Boolean = false,
     val message: String = "",
-)
+) {
+    /** 候选列表和单张预览共用标题栏返回。 */
+    val selecting: Boolean get() = frame != null || page != null || albums != null
+}
 
 /** 只有这三种用户手势能够启动系统选择器。 */
 internal enum class MoviePicker { Clips, Music, Save }

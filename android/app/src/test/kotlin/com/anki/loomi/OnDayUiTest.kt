@@ -33,9 +33,11 @@ class OnDayUiTest {
             }
         }
         ui.onNodeWithTag("day.generate").assertDoesNotExist()
-        ui.onNodeWithTag("day.refresh").performScrollTo().performClick()
+        ui.onNodeWithTag("day.menu").performClick()
+        ui.onNodeWithTag("day.refresh").performClick()
         ui.runOnIdle { assertEquals(listOf(DayIntent.Refresh), actions) }
-        ui.onNodeWithTag("day.cancel").performScrollTo().performClick()
+        ui.onNodeWithTag("day.menu").performClick()
+        ui.onNodeWithTag("day.cancel").performClick()
         ui.runOnIdle { assertEquals(listOf(DayIntent.Refresh, DayIntent.Cancel), actions) }
     }
 
@@ -62,6 +64,7 @@ class OnDayUiTest {
                 }
             }
         }
+        ui.onNodeWithTag("plaza.more").performClick()
         ui.onNodeWithTag("plaza.onDay").performClick()
         ui.onNodeWithTag("day.year.2020").assertExists()
         ui.onNodeWithTag("day.choose.chat").performScrollTo().performClick()
@@ -69,7 +72,7 @@ class OnDayUiTest {
         ui.onNodeWithTag("day.cost").assertTextContains("费用", substring = true)
         ui.onNodeWithTag("day.audience").assertTextContains("自动发到双人聊天，双方可见", substring = true)
         ui.onNodeWithTag("day.confirm").assertIsEnabled()
-        ui.onNodeWithTag("day.edit").performScrollTo().performClick()
+        ui.onNodeWithTag("day.edit").performClick()
         ui.runOnIdle { assertEquals(listOf(DayIntent.Toggle("chat"),DayIntent.Preview,DayIntent.Edit),actions) }
     }
 }

@@ -9,8 +9,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -79,32 +77,67 @@ internal fun AnalysisPanel(s: AnalysisState, live: List<LiveBill>?, onClose: () 
         s.report != null -> "账单报告"
         else -> "AI 账单分析"
     }
+    val reviewing = s.sharing != null || s.deletion != null || s.pending != null
+    val back: (() -> Unit)? = when {
+        s.busy -> null
+        reviewing -> { { send(AnalysisIntent.Cancel) } }
+        s.report != null -> { { send(AnalysisIntent.Read("")) } }
+        else -> null
+    }
     key(s.reportId, s.deletion, s.pending != null, s.sharing) {
-        FluentSheet(title, onClose, Modifier.testTag("bill.sheet")) {
+        FluentSheet(title, onClose, Modifier.testTag("bill.sheet"), onBack = back, headerActions = {
+            if (!reviewing) {
+                FluentIconButton(Icons.Rounded.Refresh, "刷新报告", "bill.refresh", enabled = !s.busy) {
+                    send(AnalysisIntent.Refresh)
+                }
+                val report = s.report
+                if (report != null && !s.busy) {
+                    val actions = buildList {
+                        if (s.share() != null) add(FluentMenuItem("分享这份解读", "bill.share") { send(AnalysisIntent.Share) })
+                        if (!s.combined && !report.requestedByMe) {
+                            val label = when {
+                                report.pendingDelete -> "确认伴侣的删除申请"
+                                report.shared && !report.privateReview && !s.data.testing -> "申请共同删除"
+                                else -> "删除报告"
+                            }
+                            add(FluentMenuItem(label, "bill.delete", destructive = true) { send(AnalysisIntent.Delete()) })
+                        }
+                    }
+                    if (actions.isNotEmpty()) FluentMoreMenu(actions, tag = "bill.report.menu", label = "报告操作")
+                }
+            }
+        }) {
             if (s.sharing == null) s.data.tasks.forEach { task ->
                 val target = task.parts.firstOrNull { part -> s.data.reports.any { it.id == part.resultId } }?.resultId
                 if (task.succeeded && target != null) {
                     if (s.reportId != target && s.pending == null && s.deletion == null) {
-                        Action("${task.month} ${task.summary} · 查看结果", "bill.result.${task.requestId}", !s.busy) {
+                        FluentListRow("${task.month} ${task.summary}", tag = "bill.result.${task.requestId}",
+                            enabled = !s.busy, showChevron = true) {
                             send(AnalysisIntent.Read(target))
                         }
                     }
                 } else {
-                    Muted("${task.month} ${task.summary}".trim(), Modifier.testTag("bill.task.${task.requestId}"))
-                    if (task.pending) {
-                        Action("取消处理", "bill.stop.${task.requestId}", !s.busy || s.confirming == task.requestId) {
-                            send(AnalysisIntent.CancelTask(task.requestId))
-                        }
-                    } else if (!s.busy && s.pending == null && s.deletion == null) {
-                        Actions {
+                    val options = buildList {
+                        if (task.pending) {
+                            add(FluentMenuItem("取消处理", "bill.stop.${task.requestId}",
+                                enabled = !s.busy || s.confirming == task.requestId) {
+                                send(AnalysisIntent.CancelTask(task.requestId))
+                            })
+                        } else if (!s.busy && s.pending == null && s.deletion == null) {
                             if (s.canRetry(task) && s.retryId != task.requestId) {
-                                Action("选择未完成的账户", "bill.retry.${task.requestId}") {
+                                add(FluentMenuItem("选择未完成的账户", "bill.retry.${task.requestId}") {
                                     send(AnalysisIntent.Retry(task.requestId))
-                                }
+                                })
                             }
-                            Action("知道了", "bill.ack.${task.requestId}") { send(AnalysisIntent.Acknowledge(task.requestId)) }
+                            add(FluentMenuItem("知道了", "bill.ack.${task.requestId}") { send(AnalysisIntent.Acknowledge(task.requestId)) })
                         }
                     }
+                    FluentListRow("${task.month} ${task.summary}".trim(), tag = "bill.task.${task.requestId}",
+                        trailing = if (options.isEmpty()) null else {
+                            {
+                                FluentMoreMenu(options, tag = "bill.task.menu.${task.requestId}", label = "分析任务操作")
+                            }
+                        })
                 }
             }
             if (s.notice.isNotBlank()) Text(s.notice, Modifier.testTag("bill.notice"))
@@ -127,18 +160,11 @@ internal fun AnalysisPanel(s: AnalysisState, live: List<LiveBill>?, onClose: () 
                         s.pending.action == BillAction.PrivatePreview -> "报告仅本人可见。查看后可单独分享一份解读。"
                         else -> "确认后会将 AI 解读或追问答案自动发到两人聊天。删除报告不会撤回已发卡片。"
                     })
-                    Actions {
-                        Action("返回修改", "bill.cancel") { send(AnalysisIntent.Cancel) }
-                        FluentButton(if (s.pending.details) "含明细，确认发送" else "确认发送",
-                            ButtonStyle.Primary, Modifier.testTag("bill.confirm")) { send(AnalysisIntent.Confirm) }
-                    }
+                    FluentButton(if (s.pending.details) "含明细，确认发送" else "确认发送",
+                        ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("bill.confirm")) { send(AnalysisIntent.Confirm) }
                 }
                 else -> {
-                    Actions {
-                        if (s.report != null) Action("返回列表", "bill.list") { send(AnalysisIntent.Read("")) }
-                        Action("刷新", "bill.refresh") { send(AnalysisIntent.Refresh) }
-                        if (s.data.testing) PillBadge("隔离测试 · 仅自己可见", Tone.Warning)
-                    }
+                    if (s.data.testing) PillBadge("隔离测试 · 仅自己可见", Tone.Warning)
                     if (!s.ready && !s.localAllowed) return@FluentSheet
                     if (s.data.enabled && !s.data.autoChat) Muted("升级服务端后可继续生成报告。")
                     if (s.ready && !s.data.enabled) Muted("账单 AI 暂未启用，仍可查看已有报告。")
@@ -156,18 +182,20 @@ internal fun AnalysisPanel(s: AnalysisState, live: List<LiveBill>?, onClose: () 
 private fun AnalysisPicker(s: AnalysisState, local: LocalAnalysis?, send: (AnalysisIntent) -> Unit): Unit {
     val data = s.data
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        IconPill(Icons.Rounded.ChevronLeft, "上月", "bill.previous") {
+        FluentIconButton(Icons.Rounded.ChevronLeft, "上月", "bill.previous") {
             send(AnalysisIntent.Month(s.month.minusMonths(1)))
         }
         Heading(s.month.toString())
         if (s.month < s.lastSelectable) {
-            IconPill(Icons.Rounded.ChevronRight, "下月", "bill.next") {
+            FluentIconButton(Icons.Rounded.ChevronRight, "下月", "bill.next") {
                 send(AnalysisIntent.Month(s.month.plusMonths(1)))
             }
         } else Muted(if (s.month > s.localLatest) "北京本月" else "本月")
     }
-    FluentSegmentedControl(scopes, s.scope.ordinal, tags = scopeTags) {
-        send(AnalysisIntent.Scope(BillScope.entries[it]))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        BillScope.entries.forEachIndexed { i, scope ->
+            FluentChip(scopes[i], s.scope == scope, onClick = { send(AnalysisIntent.Scope(scope)) }, tag = scopeTags[i])
+        }
     }
     if (s.scope == BillScope.Combined) Muted("个人与共同账户各选至少一个，分开出报告。")
     val candidates = remember(s.accounts, s.scope) { s.accounts.filter(s.scope::includes) }
@@ -175,11 +203,9 @@ private fun AnalysisPicker(s: AnalysisState, local: LocalAnalysis?, send: (Analy
     candidates.forEach { account ->
         val active = account.id in s.selected
         val kind = if (account.poolType == "shared") "共同" else "个人"
-        FluentButton("$kind · ${account.name} · ${account.currency}", if (active) ButtonStyle.Tonal else ButtonStyle.Ghost,
-            Modifier.fillMaxWidth().testTag("bill.account.${account.id}").semantics { selected = active },
-            if (active) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked) {
-            send(AnalysisIntent.Toggle(account.id))
-        }
+        FluentChip("$kind · ${account.name} · ${account.currency}", active, onClick = { send(AnalysisIntent.Toggle(account.id)) },
+            icon = if (active) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+            tag = "bill.account.${account.id}")
     }
     HorizontalDivider()
     if (s.month <= s.localLatest) LocalPanel(local, s.selected.isEmpty())
@@ -187,7 +213,7 @@ private fun AnalysisPicker(s: AnalysisState, local: LocalAnalysis?, send: (Analy
         Modifier.testTag("bill.month.cloudOnly"))
     if (s.legacyRetry) {
         Muted("正在补做旧版报告。正式结果会自动发送到两人聊天。")
-        Action("改用新的私密分析", "bill.retry.reset") { send(AnalysisIntent.Scope(s.scope)) }
+        FluentListRow("改用新的私密分析", tag = "bill.retry.reset", showChevron = true) { send(AnalysisIntent.Scope(s.scope)) }
     }
     if (s.month > s.cloudLatest) {
         Muted("北京尚在 ${s.cloudLatest}，暂不能生成 ${s.month} 云端月报。北京时间跨月后重新打开即可。",
@@ -210,12 +236,9 @@ private fun AnalysisPicker(s: AnalysisState, local: LocalAnalysis?, send: (Analy
             else -> ""
         }
         val kind = if (item.shared) "共同" else "个人"
-        Column {
-            Action("${item.month}  $kind  ·  ${item.audience(data.testing)}$status", "bill.read.${item.id}") {
-                send(AnalysisIntent.Read(item.id))
-            }
-            Muted("生成于 ${billTime.format(Instant.ofEpochSecond(item.createdAt))}")
-        }
+        FluentListRow("${item.month} · $kind · ${item.audience(data.testing)}$status",
+            subtitle = "生成于 ${billTime.format(Instant.ofEpochSecond(item.createdAt))}", tag = "bill.read.${item.id}",
+            showChevron = true) { send(AnalysisIntent.Read(item.id)) }
     }
 }
 
@@ -227,7 +250,7 @@ private fun ConsentPicker(s: AnalysisState, send: (AnalysisIntent) -> Unit) {
         s.reportId.isNotBlank() -> "汇总与报告 · 不含明细"
         else -> "仅发送汇总"
     }
-    Action(selection, "bill.details") { send(AnalysisIntent.Details) }
+    FluentChip(selection, s.details, onClick = { send(AnalysisIntent.Details) }, tag = "bill.details")
     Muted(if (s.details) "每部分最多 200 笔，含日期、类型、分类、币种和金额。"
         else "点上方可附所选月份明细。汇总与明细均排除账户名、备注和凭证。")
     val valid = remember(s) { s.preview() != null }
@@ -266,12 +289,10 @@ private fun ReportPanel(s: AnalysisState, report: BillReport, live: List<LiveBil
     Muted("快照 · ${billTime.format(Instant.ofEpochSecond(report.createdAt))} 北京时间")
     if (sibling != null) {
         Actions {
-            Action(if (sibling.shared) "查看共同" else "查看个人与合计", "bill.sibling") {
-                send(AnalysisIntent.Read(sibling.id))
-            }
-            if (!report.shared) Action(if (s.combined) "仅看个人" else "合并查看", "bill.combine") {
-                send(AnalysisIntent.Combine)
-            }
+            FluentChip(if (sibling.shared) "查看共同" else "查看个人与合计", false,
+                onClick = { send(AnalysisIntent.Read(sibling.id)) }, tag = "bill.sibling")
+            if (!report.shared) FluentChip("合并查看", s.combined,
+                onClick = { send(AnalysisIntent.Combine) }, tag = "bill.combine")
         }
     }
     val totals = remember(report, sibling, s.combined) { s.aggregate() }
@@ -284,7 +305,6 @@ private fun ReportPanel(s: AnalysisState, report: BillReport, live: List<LiveBil
     }
     if (report.privateReview) {
         if (report.published) Muted("这份解读已分享，报告仍仅本人可见。")
-        else if (s.share() != null) Action("分享这份解读", "bill.share") { send(AnalysisIntent.Share) }
         HorizontalDivider()
         if (report.month <= s.localLatest.toString()) LocalPanel(local)
         else Muted("设备尚在 ${s.localLatest}，本机分析将在当地跨月后可用。")
@@ -299,7 +319,7 @@ private fun ReportPanel(s: AnalysisState, report: BillReport, live: List<LiveBil
             if (stat.large.isNotEmpty()) Muted("大额支出超过同币种支出中位数的 3 倍，点击查看流水。")
             stat.large.forEach { tx ->
                 val date = billTime.format(Instant.ofEpochSecond(tx.occurredAt))
-                Action("大额支出 · ${money(tx.amountCents)} · $date", "bill.tx.${tx.id}") { onTransaction(tx.id) }
+                FluentListRow("大额支出 · ${money(tx.amountCents)}", subtitle = date, tag = "bill.tx.${tx.id}", showChevron = true) { onTransaction(tx.id) }
             }
         }
     }
@@ -307,17 +327,21 @@ private fun ReportPanel(s: AnalysisState, report: BillReport, live: List<LiveBil
     if (!report.privateReview) Heading(if (report.shared) "共同问答 · $visibility" else "个人及合并问答 · $visibility")
     report.questions.forEach { item ->
         val who = if (item.mine) "我" else "伴侣"
-        Text("$who · ${item.question}")
+        FluentListRow(who, tag = "bill.question.row.${item.id}", trailing = if (!item.mine) null else {
+            {
+                FluentMoreMenu(listOf(FluentMenuItem("删除这组问答", "bill.question.delete.${item.id}", destructive = true) {
+                    send(AnalysisIntent.Delete(item.id))
+                }), tag = "bill.question.menu.${item.id}", label = "问答操作")
+            }
+        })
+        Text(item.question)
         Text(item.answer)
-        if (item.mine) Action("删除这组问答", "bill.question.delete.${item.id}") {
-            send(AnalysisIntent.Delete(item.id))
-        }
     }
     if (s.data.enabled && s.writable && !report.privateReview) {
         if (report.shared && !s.data.testing) {
             PillBadge("问题和回答均对伴侣可见", Tone.Warning)
             Muted("切换到个人报告后，追问原文保存在个人报告中，答案仍将发给双方。")
-            if (sibling != null) Action("转到个人报告", "bill.ask.private") {
+            if (sibling != null) FluentListRow("转到个人报告", tag = "bill.ask.private", showChevron = true) {
                 send(AnalysisIntent.Read(sibling.id))
             }
         }
@@ -327,17 +351,7 @@ private fun ReportPanel(s: AnalysisState, report: BillReport, live: List<LiveBil
         }
         ConsentPicker(s, send)
     }
-    if (!s.combined) {
-        if (report.requestedByMe) Muted("已申请删除，等待伴侣确认。")
-        else {
-            val label = when {
-                report.pendingDelete -> "确认伴侣的删除申请"
-                report.shared && !report.privateReview && !s.data.testing -> "申请共同删除"
-                else -> "删除报告"
-            }
-            FluentButton(label, ButtonStyle.Danger, Modifier.testTag("bill.delete")) { send(AnalysisIntent.Delete()) }
-        }
-    }
+    if (!s.combined && report.requestedByMe) Muted("已申请删除，等待伴侣确认。")
 }
 
 /** 展示服务端计算的分币种明细和环比原因，转账等独立列示。 */
@@ -371,9 +385,8 @@ private fun DeletePanel(s: AnalysisState, send: (AnalysisIntent) -> Unit) {
         report.shared && !report.privateReview && !s.data.testing -> "申请删除共同报告和问答？待伴侣确认后才会删除。"
         else -> "删除本报告及其问答？"
     })
-    Actions {
-        Action("取消", "bill.cancel") { send(AnalysisIntent.Cancel) }
-        FluentButton("确认", ButtonStyle.Danger, Modifier.testTag("bill.delete.confirm")) { send(AnalysisIntent.Confirm) }
+    FluentButton("确认", ButtonStyle.Danger, Modifier.fillMaxWidth().testTag("bill.delete.confirm")) {
+        send(AnalysisIntent.Confirm)
     }
 }
 
@@ -395,11 +408,8 @@ private fun SharePanel(s: AnalysisState, send: (AnalysisIntent) -> Unit): Unit {
     Text("将向两人聊天发送 ${report.month} · ${ledger}账单分析和下方解读全文。", Modifier.testTag("bill.share.scope"))
     Muted("解读可能包含金额。不会附带明细、本机预算或其他报告。删除报告不会撤回聊天卡片。")
     Text(report.answer, Modifier.testTag("bill.share.answer"))
-    Actions {
-        Action("取消", "bill.share.cancel") { send(AnalysisIntent.Cancel) }
-        FluentButton("确认分享", ButtonStyle.Primary, Modifier.testTag("bill.share.confirm"),
-            enabled = s.sharing != null && s.sharing == s.share()) { send(AnalysisIntent.Confirm) }
-    }
+    FluentButton("确认分享", ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("bill.share.confirm"),
+        enabled = s.sharing != null && s.sharing == s.share()) { send(AnalysisIntent.Confirm) }
 }
 
 /** 同时展示期间和净消费，避免把自然月支出与发薪日起算的预算直接比较。 */

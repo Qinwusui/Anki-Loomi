@@ -2,7 +2,6 @@ package com.anki.loomi.anniversary
 
 import android.Manifest
 import android.content.pm.PackageManager
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -22,7 +21,7 @@ import java.time.YearMonth
 
 /** 仅在主动预览时请求权限。系统权限弹窗可暂停宿主，等本机日历恢复就绪后再读取。 */
 @Composable
-internal fun DeviceCalendarPanel(s: CalendarState, date: LocalDate, send: (CalendarIntent) -> Unit,
+internal fun DeviceCalendarPanel(s: CalendarState, date: LocalDate, close: () -> Unit, send: (CalendarIntent) -> Unit,
     back: () -> Unit): Unit {
     val permissions = remember { arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR) }
     val context = LocalContext.current
@@ -39,30 +38,30 @@ internal fun DeviceCalendarPanel(s: CalendarState, date: LocalDate, send: (Calen
             send(CalendarIntent.Device(date))
         }
     }
-    BackHandler(onBack = back)
-    LazyColumn(Modifier.fillMaxWidth().testTag("device.body"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
-            LifeButton("返回日历", "device.back", click = back)
-            Heading("系统日历 · ${YearMonth.from(date)}")
-            Text("仅手动同步。系统会请求全部日历读写权限，恋屿只创建和访问当前配对的本机「恋屿」日历。")
-            Muted("逐项确认标题、时间和时区。获日历权限的应用也能看到系统副本。退出、解绑或关闭权限后，副本仍留在系统日历，可自行删除。")
-            Muted("重复安排按次处理。仅同步本人可编辑的安排，跳过经期、邀请和系统全天或重复事件。新导入仅本机，不带备注和提醒。")
-            if (denied) Text("未授权，仍可用恋屿日历。可在系统设置中开启日历权限。")
-            if (s.deviceIssue.isNotEmpty()) Text(s.deviceIssue)
-            LifeButton(if (s.device == null) "授权并预览差异" else "重新预览", "device.preview", enabled = enabled) {
-                if (permissions.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) {
-                    denied = false
-                    send(CalendarIntent.Device(date))
-                } else request.launch(permissions)
+    FluentSheet("系统日历 · ${YearMonth.from(date)}", close, Modifier.testTag("life.device.sheet"),
+        sheetGesturesEnabled = false, onBack = back, backTag = "device.back") {
+        LazyColumn(Modifier.fillMaxWidth().testTag("device.body"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                Text("仅手动同步。系统会请求全部日历读写权限，恋屿只创建和访问当前配对的本机「恋屿」日历。")
+                Muted("逐项确认标题、时间和时区。获日历权限的应用也能看到系统副本。退出、解绑或关闭权限后，副本仍留在系统日历，可自行删除。")
+                Muted("重复安排按次处理。仅同步本人可编辑的安排，跳过经期、邀请和系统全天或重复事件。新导入仅本机，不带备注和提醒。")
+                if (denied) Text("未授权，仍可用恋屿日历。可在系统设置中开启日历权限。")
+                if (s.deviceIssue.isNotEmpty()) Text(s.deviceIssue)
+                FluentButton(if (s.device == null) "授权并预览差异" else "重新预览", ButtonStyle.Primary, Modifier.testTag("device.preview"), enabled = enabled) {
+                    if (permissions.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) {
+                        denied = false
+                        send(CalendarIntent.Device(date))
+                    } else request.launch(permissions)
+                }
+                if (s.device != null && s.deviceUnsupported > 0) {
+                    Text("专用日历共 ${s.deviceUnsupported} 项保持原样。全天、系统重复、起止时区不同或无法完整转换的事件不参与同步。",
+                        Modifier.testTag("device.unsupported"))
+                }
+                if (s.device?.isEmpty() == true) Muted("所选月份暂无可处理的差异")
             }
-            if (s.device != null && s.deviceUnsupported > 0) {
-                Text("专用日历共 ${s.deviceUnsupported} 项保持原样。全天、系统重复、起止时区不同或无法完整转换的事件不参与同步。",
-                    Modifier.testTag("device.unsupported"))
+            items(s.device.orEmpty(), key = { it.token }) { change ->
+                DeviceDifferenceCard(change, enabled, s.online) { send(CalendarIntent.Device(date, it)) }
             }
-            if (s.device?.isEmpty() == true) Muted("所选月份暂无可处理的差异")
-        }
-        items(s.device.orEmpty(), key = { it.token }) { change ->
-            DeviceDifferenceCard(change, enabled, s.online) { send(CalendarIntent.Device(date, it)) }
         }
     }
 }
@@ -81,7 +80,8 @@ private fun DeviceDifferenceCard(change: DeviceChange, enabled: Boolean, online:
         if (deleting || direction == DeviceDirection.ToApp && remote) confirm = choice
         else apply(choice)
     }
-    GlassCard(change.difference.label, "device.row.$token") {
+    GlassCard("", "device.row.$token") {
+        FluentListRow(change.difference.label)
         if (change.difference == DeviceDifference.Conflict) Muted("上次 · ${change.link?.base?.summary() ?: "未关联"}")
         Text("恋屿 · ${change.app?.summary() ?: if (change.link == null) "尚未导入" else "已删除或取消"}")
         Text("系统 · ${change.event?.slot?.summary() ?: if (change.link == null) "尚未写入" else "已删除"}")
@@ -90,16 +90,16 @@ private fun DeviceDifferenceCard(change: DeviceChange, enabled: Boolean, online:
             val destination = if (!toApp) "系统日历" else if (remote) "恋屿及本人云端" else "恋屿本机"
             val action = if (toApp && change.event != null) "更新" else "删除"
             Text("确认$action${destination}中的这一次安排？")
-            LifeButton("确认$action", "device.confirm.$token", enabled = enabled) { confirm = null; apply(pending) }
-            LifeButton("取消", "device.cancel.$token") { confirm = null }
+            FluentButton("确认$action", ButtonStyle.Danger, Modifier.testTag("device.confirm.$token"), enabled = enabled) { confirm = null; apply(pending) }
+            FluentButton("取消本次同步", ButtonStyle.Ghost, Modifier.testTag("device.cancel.$token")) { confirm = null }
         } else if (change.difference == DeviceDifference.Recover) {
-            LifeButton("确认两边一致", "device.recover.$token", enabled = enabled) {
+            FluentListRow("确认两边一致", tag = "device.recover.$token", enabled = enabled) {
                 apply(DeviceChoice(change, DeviceDirection.ToSystem))
             }
         } else {
             if (change.app != null || change.link != null) {
-                LifeButton(if (change.app == null) "删除系统这次" else "以恋屿为准，写入系统",
-                    "device.toSystem.$token", enabled = enabled) { choose(DeviceDirection.ToSystem) }
+                FluentListRow(if (change.app == null) "删除系统这次" else "以恋屿为准，写入系统", tag = "device.toSystem.$token",
+                    enabled = enabled) { choose(DeviceDirection.ToSystem) }
             }
             if (change.event != null || change.link != null) {
                 if (change.importable) {
@@ -109,7 +109,7 @@ private fun DeviceDifferenceCard(change: DeviceChange, enabled: Boolean, online:
                         else -> "以系统为准，更新恋屿"
                     }
                     if (remote && !online) Muted("更新已上传的恋屿日程需联网")
-                    LifeButton(label, "device.toApp.$token", enabled = enabled && (!remote || online)) {
+                    FluentListRow(label, tag = "device.toApp.$token", enabled = enabled && (!remote || online)) {
                         choose(DeviceDirection.ToApp)
                     }
                 } else if (change.app == null && change.before != null) {
@@ -123,5 +123,5 @@ private fun DeviceDifferenceCard(change: DeviceChange, enabled: Boolean, online:
 @Preview
 @Composable
 private fun DeviceCalendarPreview(): Unit {
-    FluentGlassTheme { DeviceCalendarPanel(CalendarState(ready = true), LocalDate.of(2026, 12, 18), {}, {}) }
+    FluentGlassTheme { DeviceCalendarPanel(CalendarState(ready = true), LocalDate.of(2026, 12, 18), {}, {}, {}) }
 }

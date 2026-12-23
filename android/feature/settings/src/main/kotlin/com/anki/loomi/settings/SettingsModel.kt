@@ -14,7 +14,8 @@ import java.io.File
 data class State(val theme: ThemeConfig = ThemeConfig(), val privacy: Privacy = Privacy(),
     val devices: List<Device> = emptyList(), val sid: String = "", val confirm: Boolean = false,
     val nickname: String = "", val email: String = "", val avatarUrl: String = "", val avatarFile: File? = null,
-    val myCity: String = "", val sources: Sources? = null, val locationNotice: String = "")
+    val myCity: String = "", val sources: Sources? = null, val locationNotice: String = "",
+    val refreshing: Boolean = false)
 
 sealed interface Intent {
     data class Style(val config: ThemeConfig) : Intent
@@ -36,6 +37,7 @@ class SettingsViewModel(private val api: Api, private val sync: Sync, private va
     private val reporter: Reporter, private val context: Application, private val io: CoroutineDispatcher) : ScreenModel<State, Intent>(State()) {
     private val styles = Channel<ThemeConfig>(Channel.CONFLATED)
     private val sharing = Channel<Privacy>(Channel.CONFLATED)
+    private var reload: Job? = null
     init {
         perform {
             val theme = prefs.theme.first()
@@ -87,7 +89,8 @@ class SettingsViewModel(private val api: Api, private val sync: Sync, private va
         accept(Intent.Reload)
     }
 
-    override fun accept(intent: Intent) {
+    /** 处理设置交互，下载和刷新由页面作用域管理。 */
+    override fun accept(intent: Intent): Unit {
         when (intent) {
             is Intent.LocationMode -> reporter.selectSharing(intent.mode)
             is Intent.Style -> {
@@ -98,7 +101,11 @@ class SettingsViewModel(private val api: Api, private val sync: Sync, private va
                 reduce { copy(privacy = intent.privacy) }
                 sharing.trySend(intent.privacy)
             }
-            is Intent.Kick -> perform { api.kick(intent.id); accept(Intent.Reload) }
+            is Intent.Kick -> perform {
+                api.kick(intent.id)
+                reload?.join()
+                accept(Intent.Reload)
+            }
             is Intent.Profile -> perform {
                 val updated = api.updateProfile(ProfileInput(intent.nickname.trim(), state.value.avatarUrl))
                 reduce { copy(nickname = updated.nickname, avatarUrl = updated.avatarUrl) }
@@ -122,14 +129,7 @@ class SettingsViewModel(private val api: Api, private val sync: Sync, private va
                     emit("头像已更新")
                 } finally { tmp.delete() }
             }
-            Intent.Reload -> perform {
-                val list = api.devices()
-                reduce { copy(devices = list) }
-                safely {
-                    val sources = api.sources()
-                    reduce { copy(sources = sources) }
-                }
-            }
+            Intent.Reload -> reloadSettings()
             Intent.Fence -> perform {
                 if (state.value.privacy.sharing != SharingMode.Precise) return@perform
                 val point = reporter.location() ?: throw RequestFailure(400, "暂时没有近期定位")
@@ -145,6 +145,24 @@ class SettingsViewModel(private val api: Api, private val sync: Sync, private va
             }
             Intent.Cancel -> perform { api.unbind(true); sync.refresh() }
             Intent.Dismiss -> reduce { copy(confirm = false) }
+        }
+    }
+
+    /** 合并滑动与无障碍重复刷新，完成或失败后都收起指示器。 */
+    private fun reloadSettings(): Unit {
+        if (reload?.isActive == true) return
+        reload = perform {
+            reduce { copy(refreshing = true) }
+            try {
+                val list = api.devices()
+                reduce { copy(devices = list) }
+                safely {
+                    val sources = api.sources()
+                    reduce { copy(sources = sources) }
+                }
+            } finally {
+                reduce { copy(refreshing = false) }
+            }
         }
     }
 

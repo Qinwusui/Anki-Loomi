@@ -45,10 +45,10 @@ private fun Browse(s: FavoriteState, go: (FavoritePage) -> Unit): Unit {
     }
     if (matches.isEmpty()) Muted("没有匹配的收藏")
     matches.take(limit).forEach { row ->
-        LifeButton(row.title, "favorite.view.${row.id}", enabled = !s.busy) { go(FavoritePage.View(row.id)) }
-        if (row.tags.isNotBlank()) Muted(row.tags)
+        FluentListRow(row.title, subtitle = row.tags.takeIf { it.isNotBlank() }, showChevron = true,
+            tag = "favorite.view.${row.id}", enabled = !s.busy) { go(FavoritePage.View(row.id)) }
     }
-    if (matches.size > limit) LifeButton("更多", "favorite.more") { limit += 12 }
+    if (matches.size > limit) FluentButton("更多", ButtonStyle.Ghost, Modifier.testTag("favorite.more")) { limit += 12 }
 }
 
 /** 系统单选，不持有原图 URI 权限。去重后由本人选择已有收藏或继续修改。 */
@@ -86,10 +86,10 @@ private fun FavoriteEditor(page: FavoritePage.Edit, s: FavoriteState, go: (Favor
         LoomiImage(shown.bytes, "本人所选图片", Modifier.height(160.dp).fillMaxWidth().testTag("favorite.picture"))
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        LifeButton(if (draft.photo == null) "选图片" else "更换图片", "favorite.pick", enabled = enabled) {
+        FluentButton(if (draft.photo == null) "选图片" else "更换图片", ButtonStyle.Ghost, Modifier.testTag("favorite.pick"), enabled = enabled) {
             try { picker.launch("image/*") } catch (_: ActivityNotFoundException) { unavailable = true }
         }
-        if (draft.photo != null) LifeButton("移除图片", "favorite.clear", enabled = enabled) {
+        if (draft.photo != null) FluentButton("移除图片", ButtonStyle.Ghost, Modifier.testTag("favorite.clear"), enabled = enabled) {
             send(FavoriteIntent.ClearPhoto)
             go(page.copy(draft = draft.copy(photo = null), picked = null))
         }
@@ -100,7 +100,7 @@ private fun FavoriteEditor(page: FavoritePage.Edit, s: FavoriteState, go: (Favor
     val match = remember(next, s.rows) { s.rows.find { it.id != next.id && it.sameSource(next) } }
     if (match != null) {
         Text("已收藏「${match.title}」。使用已有收藏不会覆盖原备注。")
-        LifeButton("查看并使用已有收藏", "favorite.duplicate", enabled = enabled) { go(FavoritePage.View(match.id)) }
+        FluentListRow("查看并使用已有收藏", tag = "favorite.duplicate", showChevron = true, enabled = enabled) { go(FavoritePage.View(match.id)) }
     } else {
         if (!next.valid()) Muted("请填写名称。链接限 HTTP 或 HTTPS，地点最多 100 字，标签 160 字，备注 2000 字。")
         FluentButton("保存到本机", ButtonStyle.Love, Modifier.heightIn(min = 48.dp).testTag("favorite.save"),
@@ -118,8 +118,7 @@ private fun Favorite.tripTitle(): String = when {
 
 /** 只展示当前会话中仍有效的目标，不持久化另一份目标摘要。 */
 @Composable
-private fun FavoriteDetail(row: Favorite, s: FavoriteState, travel: TravelState, tasks: TodoState, day: LocalDate,
-    go: (FavoritePage) -> Unit, openTrip: () -> Unit, openShop: () -> Unit, send: (FavoriteIntent) -> Unit): Unit {
+private fun FavoriteDetail(row: Favorite, s: FavoriteState, send: (FavoriteIntent) -> Unit): Unit {
     val enabled = s.ready && !s.busy
     Heading(row.title)
     if (row.place.isNotBlank()) Text("地点 · ${row.place}")
@@ -137,34 +136,7 @@ private fun FavoriteDetail(row: Favorite, s: FavoriteState, travel: TravelState,
         LoomiImage(image.bytes, "本人收藏的图片", Modifier.height(200.dp).fillMaxWidth().testTag("favorite.picture"))
     }
     Muted("转入前可修改。图片、链接、标签和备注仅保留在收藏中。")
-    val stop = travel.rows.find { it.id == row.trip }
-    val item = tasks.rows.find { it.revision == 0L && it.id == row.product }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (row.trip == null) LifeButton("转入行程", "favorite.trip", enabled = enabled && travel.ready && !travel.busy) {
-            go(FavoritePage.Trip(row, TravelPage.Edit(null, travelPreview(row.tripTitle(), day))))
-        } else {
-            if (stop != null) LifeButton("查看行程 · ${stop.title}", "favorite.open.trip", enabled = enabled, click = openTrip)
-            LifeButton("解除行程关联", "favorite.detach.trip", enabled = enabled) {
-                send(FavoriteIntent.Apply(FavoriteChange.Detach(row, true)))
-            }
-        }
-        if (row.product == null) LifeButton("转入购物", "favorite.shop", enabled = enabled && tasks.ready && !tasks.busy) {
-            go(FavoritePage.Shop(row, ProductForm(title = row.title)))
-        } else {
-            if (item != null) LifeButton("查看购物 · ${item.task.title}", "favorite.open.shop", enabled = enabled, click = openShop)
-            LifeButton("解除购物关联", "favorite.detach.shop", enabled = enabled) {
-                send(FavoriteIntent.Apply(FavoriteChange.Detach(row, false)))
-            }
-        }
-        LifeButton("一起决定", "favorite.decision", enabled = enabled && LocalFavoriteDecision.current != null) {
-            go(FavoritePage.Decide(row, row.option))
-        }
-    }
     if (row.trip != null || row.product != null) Muted("解绑保留目标。商品发布后本机草稿关联自动解除。")
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        LifeButton("编辑", "favorite.edit", enabled = enabled) { go(FavoritePage.Edit(row, row)) }
-        LifeButton("删除", "favorite.delete", enabled = enabled) { go(FavoritePage.Remove(row)) }
-    }
 }
 
 /** 复用行程、商品编辑器，确认后仅将所见内容写入本机。已有目标可直接关联。 */
@@ -187,98 +159,161 @@ internal fun FavoritePanel(s: FavoriteState, source: String?, travel: TravelStat
         page = target
     }
     fun back(row: Favorite) { go(FavoritePage.View(row.id)) }
-    Muted("仅本机 · 仅本人可见 · 解除配对后清除")
-    if (!member.writable) {
-        Muted("当前配对暂不可用")
-        return
+    val show = page
+    val visible = (show as? FavoritePage.View)?.id
+    val current = s.rows.find { it.id == visible }
+    val problem = s.problem.takeIf { it.isNotBlank() && (s.failedPhotoFor == null || s.failedPhotoFor == visible) }
+    val back: (() -> Unit)? = when (show) {
+        FavoritePage.Browse -> null
+        is FavoritePage.View -> ({ go(FavoritePage.Browse) })
+        is FavoritePage.Edit -> ({
+            send(FavoriteIntent.ClearPhoto)
+            page = show.before?.let { FavoritePage.View(it.id) } ?: FavoritePage.Browse
+        })
+        is FavoritePage.Trip -> ({ back(show.row) })
+        is FavoritePage.Shop -> ({ back(show.row) })
+        is FavoritePage.Decide -> ({ back(show.row) })
+        is FavoritePage.Remove -> ({ back(show.row) })
     }
-    val visible = (page as? FavoritePage.View)?.id
-    if (s.problem.isNotBlank() && (s.failedPhotoFor == null || s.failedPhotoFor == visible)) {
-        Text(s.problem)
-        val missing = s.rows.find { it.id == s.failedPhotoFor && it.photo != null && it.photo != s.photo?.id }
-        if (missing != null && s.ready) {
-            LifeButton("重新读取图片", "favorite.retry", enabled = !s.busy) { send(FavoriteIntent.Read(missing)) }
-        } else LifeButton("重新读取", "favorite.retry", enabled = !s.busy) { applyChange(FavoriteChange.Load) }
+    val title = when (show) {
+        FavoritePage.Browse -> "生活收藏"
+        is FavoritePage.View -> "收藏详情"
+        is FavoritePage.Edit -> if (show.before == null) "添加收藏" else "编辑收藏"
+        is FavoritePage.Trip -> "转入行程"
+        is FavoritePage.Shop -> "转入购物"
+        is FavoritePage.Decide -> "一起决定"
+        is FavoritePage.Remove -> "删除收藏"
     }
-    if (s.busy) Muted("正在处理…")
-    when (val show = page) {
-        FavoritePage.Browse -> Browse(s, ::go)
-        is FavoritePage.View -> {
-            LifeButton("返回收藏", "favorite.back", enabled = !s.busy) { go(FavoritePage.Browse) }
-            val row = s.rows.find { it.id == show.id }
-            if (row != null) FavoriteDetail(row, s, travel, tasks, day, ::go, openTrip, openShop, send)
-            else if (s.ready) Muted("原收藏已删除，返回后可查看其他收藏。")
-        }
-        is FavoritePage.Edit -> {
-            LifeButton("取消", "favorite.cancel", enabled = !s.busy) {
-                send(FavoriteIntent.ClearPhoto)
-                page = show.before?.let { FavoritePage.View(it.id) } ?: FavoritePage.Browse
+    FluentSheet(title, close, Modifier.imePadding().testTag("life.collection"),
+        sheetGesturesEnabled = !s.writing, onBack = back, backTag = when (show) {
+            is FavoritePage.View -> "favorite.back"
+            is FavoritePage.Shop -> "shop.cancel"
+            else -> "favorite.cancel"
+        }, backEnabled = if (show is FavoritePage.Shop) {
+            enabled && tasks.ready && !tasks.busy && show.row in s.rows
+        } else !s.busy, headerActions = {
+            if (member.writable) {
+                val menu = buildList {
+                    if (problem != null) {
+                        val missing = s.rows.find { it.id == s.failedPhotoFor && it.photo != null && it.photo != s.photo?.id }
+                        if (missing != null && s.ready) {
+                            add(FluentMenuItem("重新读取图片", "favorite.retry", enabled = !s.busy) { send(FavoriteIntent.Read(missing)) })
+                        } else {
+                            add(FluentMenuItem("重新读取", "favorite.retry", enabled = !s.busy) { applyChange(FavoriteChange.Load) })
+                        }
+                    }
+                    if (current != null) {
+                        val stop = travel.rows.find { it.id == current.trip }
+                        val item = tasks.rows.find { it.revision == 0L && it.id == current.product }
+                        if (current.trip == null) {
+                            add(FluentMenuItem("转入行程", "favorite.trip", enabled = enabled && travel.ready && !travel.busy) {
+                                go(FavoritePage.Trip(current, TravelPage.Edit(null, travelPreview(current.tripTitle(), day))))
+                            })
+                        } else {
+                            if (stop != null) add(FluentMenuItem("查看行程 · ${stop.title}", "favorite.open.trip",
+                                enabled = enabled, onClick = openTrip))
+                            add(FluentMenuItem("解除行程关联", "favorite.detach.trip", enabled = enabled) {
+                                applyChange(FavoriteChange.Detach(current, true))
+                            })
+                        }
+                        if (current.product == null) {
+                            add(FluentMenuItem("转入购物", "favorite.shop", enabled = enabled && tasks.ready && !tasks.busy) {
+                                go(FavoritePage.Shop(current, ProductForm(title = current.title)))
+                            })
+                        } else {
+                            if (item != null) add(FluentMenuItem("查看购物 · ${item.task.title}", "favorite.open.shop",
+                                enabled = enabled, onClick = openShop))
+                            add(FluentMenuItem("解除购物关联", "favorite.detach.shop", enabled = enabled) {
+                                applyChange(FavoriteChange.Detach(current, false))
+                            })
+                        }
+                        add(FluentMenuItem("一起决定", "favorite.decision", enabled = enabled && decide != null) {
+                            go(FavoritePage.Decide(current, current.option))
+                        })
+                        add(FluentMenuItem("编辑", "favorite.edit", enabled = enabled) { go(FavoritePage.Edit(current, current)) })
+                        add(FluentMenuItem("删除", "favorite.delete", enabled = enabled, destructive = true) {
+                            go(FavoritePage.Remove(current))
+                        })
+                    }
+                }
+                if (menu.isNotEmpty()) FluentMoreMenu(menu, tag = "favorite.menu")
             }
-            FavoriteEditor(show, s, ::go, send)
+        }) {
+        Muted("仅本机 · 仅本人可见 · 解除配对后清除")
+        if (!member.writable) {
+            Muted("当前配对暂不可用")
+            return@FluentSheet
         }
-        is FavoritePage.Trip -> {
-            val draft = show.draft.draft
-            val options = remember(travel.rows, draft.title, show.row) {
-                travel.rows.filter { it.title.equals(draft.title.trim(), true) || it.title == show.row.title ||
-                    it.title == show.row.place || it.title == show.row.tripTitle() }
+        if (problem != null) Text(problem)
+        if (s.busy) Muted("正在处理…")
+        when (show) {
+            FavoritePage.Browse -> Browse(s, ::go)
+            is FavoritePage.View -> {
+                if (current != null) FavoriteDetail(current, s, send)
+                else if (s.ready) Muted("原收藏已删除，返回后可查看其他收藏。")
             }
-            val valid = enabled && travel.ready && !travel.busy && show.row in s.rows
-            LifeButton("取消", "favorite.cancel", enabled = !s.busy) { back(show.row) }
-            Heading("行程预览 · 仅本机")
-            options.forEach { stop ->
-                Text("${stop.title} · ${stop.kind.label} · ${stop.localStart} 至 ${stop.localEnd} · ${stop.zone}")
-                LifeButton("关联这段已有行程", "favorite.link.${stop.id}", enabled = valid) {
-                    applyChange(FavoriteChange.Trip(show.row, stop, true))
+            is FavoritePage.Edit -> FavoriteEditor(show, s, ::go, send)
+            is FavoritePage.Trip -> {
+                val draft = show.draft.draft
+                val options = remember(travel.rows, draft.title, show.row) {
+                    travel.rows.filter { it.title.equals(draft.title.trim(), true) || it.title == show.row.title ||
+                        it.title == show.row.place || it.title == show.row.tripTitle() }
+                }
+                val valid = enabled && travel.ready && !travel.busy && show.row in s.rows
+                Heading("行程预览 · 仅本机")
+                options.forEach { stop ->
+                    Text("${stop.title} · ${stop.kind.label} · ${stop.localStart} 至 ${stop.localEnd} · ${stop.zone}")
+                    FluentListRow("关联这段已有行程", tag = "favorite.link.${stop.id}", enabled = valid) {
+                        applyChange(FavoriteChange.Trip(show.row, stop, true))
+                    }
+                }
+                val duplicate = remember(options, draft) { options.any { it.title.equals(draft.title.trim(), true) &&
+                    it.start == draft.stop()?.start } }
+                if (duplicate) Muted("已有同名同时的行程，可直接关联或调整时间。")
+                TravelEditor(show.draft, valid, { go(show.copy(draft = it)) }, allowSave = !duplicate) {
+                    if (it is TravelIntent.Save) it.draft.stop()?.let { stop ->
+                        applyChange(FavoriteChange.Trip(show.row, stop, false))
+                    }
                 }
             }
-            val duplicate = remember(options, draft) { options.any { it.title.equals(draft.title.trim(), true) &&
-                it.start == draft.stop()?.start } }
-            if (duplicate) Muted("已有同名同时的行程，可直接关联或调整时间。")
-            TravelEditor(show.draft, valid, { go(show.copy(draft = it)) }, allowSave = !duplicate) {
-                if (it is TravelIntent.Save) it.draft.stop()?.let { stop ->
-                    applyChange(FavoriteChange.Trip(show.row, stop, false))
+            is FavoritePage.Shop -> {
+                Heading("购物预览 · 本人本机草稿")
+                val options = remember(tasks.rows, show.draft.title) {
+                    tasks.rows.filter { it.task.shopping != null && !it.task.done &&
+                        it.task.title.equals(show.draft.title.trim(), true) }
+                }
+                val valid = enabled && tasks.ready && !tasks.busy && show.row in s.rows
+                options.forEach { item ->
+                    Text("${item.task.title} · ${item.task.shopping?.summary()}")
+                    if (item.revision == 0L) FluentListRow("关联已有商品", tag = "favorite.link.${item.id}", enabled = valid) {
+                        applyChange(FavoriteChange.Shop(show.row, item.task, item.id))
+                    } else Muted("双方清单已有同名商品。收藏仅关联本机草稿。")
+                }
+                val sameList = options.filter { it.task.shopping?.list == show.draft.list.trim() }
+                val duplicate = sameList.any { it.revision == 0L }
+                val shared = sameList.any { it.revision > 0L }
+                if (duplicate) Muted("同一清单已有同名商品，请核对后关联或修改。")
+                ProductEditor(show.draft, valid, { go(show.copy(draft = it)) },
+                    allowSave = !duplicate, saveLabel = if (shared && !duplicate) "仍另存本机草稿" else "保存到本机") {
+                    applyChange(FavoriteChange.Shop(show.row, it))
                 }
             }
-        }
-        is FavoritePage.Shop -> {
-            Heading("购物预览 · 本人本机草稿")
-            val options = remember(tasks.rows, show.draft.title) {
-                tasks.rows.filter { it.task.shopping != null && !it.task.done &&
-                    it.task.title.equals(show.draft.title.trim(), true) }
+            is FavoritePage.Decide -> {
+                Heading("分享预览 · 一起决定")
+                Muted("只把下方文字带到邀请编辑页。发送邀请后，问题和选项双方可见。")
+                FluentInput("候选 · 最多 24 字", show.option, Modifier.testTag("favorite.option")) {
+                    if (it.length <= 24) go(show.copy(option = it))
+                }
+                FluentButton("继续编辑邀请", ButtonStyle.Primary, Modifier.testTag("favorite.confirm"),
+                    enabled = enabled && show.option.isNotBlank() && show.row in s.rows && decide != null) {
+                    close()
+                    decide?.invoke(show.option.trim())
+                }
             }
-            val valid = enabled && tasks.ready && !tasks.busy && show.row in s.rows
-            options.forEach { item ->
-                Text("${item.task.title} · ${item.task.shopping?.summary()}")
-                if (item.revision == 0L) LifeButton("关联已有商品", "favorite.link.${item.id}", enabled = valid) {
-                    applyChange(FavoriteChange.Shop(show.row, item.task, item.id))
-                } else Muted("双方清单已有同名商品。收藏仅关联本机草稿。")
+            is FavoritePage.Remove -> {
+                Text("删除「${show.row.title}」及本机图片和关联？已转入的内容会保留。")
+                FluentButton("确认删除", ButtonStyle.Danger, Modifier.testTag("favorite.confirm"), enabled = enabled) { applyChange(FavoriteChange.Delete(show.row)) }
             }
-            val sameList = options.filter { it.task.shopping?.list == show.draft.list.trim() }
-            val duplicate = sameList.any { it.revision == 0L }
-            val shared = sameList.any { it.revision > 0L }
-            if (duplicate) Muted("同一清单已有同名商品，请核对后关联或修改。")
-            ProductEditor(show.draft, valid, { go(show.copy(draft = it)) }, { back(show.row) },
-                allowSave = !duplicate, saveLabel = if (shared && !duplicate) "仍另存本机草稿" else "保存到本机") {
-                applyChange(FavoriteChange.Shop(show.row, it))
-            }
-        }
-        is FavoritePage.Decide -> {
-            Heading("分享预览 · 一起决定")
-            Muted("只把下方文字带到邀请编辑页。发送邀请后，问题和选项双方可见。")
-            FluentInput("候选 · 最多 24 字", show.option, Modifier.testTag("favorite.option")) {
-                if (it.length <= 24) go(show.copy(option = it))
-            }
-            LifeButton("继续编辑邀请", "favorite.confirm",
-                enabled = enabled && show.option.isNotBlank() && show.row in s.rows && decide != null) {
-                close()
-                decide?.invoke(show.option.trim())
-            }
-            LifeButton("取消", "favorite.cancel", enabled = !s.busy) { back(show.row) }
-        }
-        is FavoritePage.Remove -> {
-            Text("删除「${show.row.title}」及本机图片和关联？已转入的内容会保留。")
-            LifeButton("确认删除", "favorite.confirm", enabled = enabled) { applyChange(FavoriteChange.Delete(show.row)) }
-            LifeButton("取消", "favorite.cancel", enabled = !s.busy) { back(show.row) }
         }
     }
 }
@@ -291,7 +326,7 @@ internal fun FavoriteSources(s: FavoriteState, id: String, trip: Boolean, open: 
         s.rows.filter { (if (trip) it.trip else it.product) == id }
     }
     matches.forEach { row ->
-        LifeButton("查看本机收藏 · ${row.title}", "favorite.source.${row.id}") { open(row.id) }
+        FluentListRow(row.title, subtitle = "查看本机收藏", showChevron = true, tag = "favorite.source.${row.id}") { open(row.id) }
     }
 }
 

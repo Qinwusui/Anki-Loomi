@@ -1,5 +1,7 @@
 package com.anki.loomi.chat
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -15,8 +17,14 @@ import com.anki.loomi.sync.ImageText
 internal fun ImageTextSheet(view: ImageTextView, send: (Intent) -> Unit): Unit {
     fun act(action: ImageAction): Unit = send(Intent.Image(action))
     val target = view.target
-    FluentSheet("图片文字 · 仅本机", { act(ImageAction.Close) }, Modifier.testTag("imageText.sheet")) {
-        val result = view.result
+    val result = view.result
+    FluentSheet("图片文字 · 仅本机", { act(ImageAction.Close) }, Modifier.testTag("imageText.sheet"),
+        headerActions = {
+            if (result is ImageText.Found) FluentIconButton(Icons.Rounded.ContentCopy, "复制文字", "imageText.copy") {
+                act(ImageAction.Copy(target))
+            }
+        },
+    ) {
         if (view.note.isNotBlank()) Muted(view.note)
         when (result) {
             null -> if (view.note.isBlank()) {
@@ -27,25 +35,22 @@ internal fun ImageTextSheet(view: ImageTextView, send: (Intent) -> Unit): Unit {
             ImageText.Decode -> Text("图片解码失败，请检查原图是否完整")
             ImageText.Model -> Text("本机文字识别模型暂不可用，可以重试或手填账单")
             is ImageText.Found -> {
-                FluentButton("复制文字", ButtonStyle.Primary, Modifier.testTag("imageText.copy")) {
-                    act(ImageAction.Copy(target))
-                }
                 if (result.payments.size > 1) Muted("请选择一笔核对。每条消息可关联一笔账单。")
                 for ((index, row) in result.payments.withIndex()) {
                     val direction = if (row.kind(null) == "income") "收入" else "支出"
                     val prefix = if (result.payments.size > 1) "第${index + 1}笔 · " else ""
-                    FluentButton("${prefix}转入账单草稿 · $direction ¥${formatMoneyCents(row.cents)}",
-                        ButtonStyle.Tonal, Modifier.testTag("imageText.bill.$index")) {
+                    FluentListRow("${prefix}转入账单草稿", subtitle = "$direction ¥${formatMoneyCents(row.cents)}",
+                        tag = "imageText.bill.$index", showChevron = true) {
                         act(ImageAction.Bill(target, index))
                     }
                 }
             }
         }
         if (result !is ImageText.Found) {
-            Action("重试", "imageText.retry") { act(ImageAction.Read(target)) }
+            FluentListRow("重试", tag = "imageText.retry") { act(ImageAction.Read(target)) }
         }
         if (result !is ImageText.Found || result.payments.isEmpty()) {
-            Action("手填账单草稿", "imageText.manual") { act(ImageAction.Bill(target, null)) }
+            FluentListRow("手填账单草稿", tag = "imageText.manual", showChevron = true) { act(ImageAction.Bill(target, null)) }
         }
         if (result is ImageText.Found) Text(result.text, Modifier.testTag("imageText.result"))
     }

@@ -3,9 +3,9 @@ package com.anki.loomi.anniversary
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.*
 import androidx.compose.ui.tooling.preview.Preview
-import com.anki.loomi.designsystem.FluentGlassTheme
-import com.anki.loomi.designsystem.Heading
-import com.anki.loomi.designsystem.Muted
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.*
 import com.anki.loomi.sync.*
 
@@ -21,7 +21,7 @@ internal fun EditReview(row: LifeEdit, calendar: CalendarState, tasks: TodoState
         EditState.Removed -> "已删除 · 不会重新发布"
         EditState.Expired -> "已过期 · 需要本人确认"
     }
-    Heading("$kind · $status")
+    FluentListRow(kind, subtitle = status, tag = "edit.row.${row.token}")
     when (val edit = row.body) {
         is EventEdit -> {
             if (row.state == EditState.Conflict && calendar.online) {
@@ -29,7 +29,7 @@ internal fun EditReview(row: LifeEdit, calendar: CalendarState, tasks: TodoState
             }
             Muted("我的修改")
             PlanPreview(edit.plan)
-            if (row.state != EditState.Queued) LifeButton("另存为本机副本并结束同步", "edit.copy.${row.token}", enabled = enabled) {
+            if (row.state != EditState.Queued) FluentButton("另存为本机副本并结束同步", ButtonStyle.Ghost, Modifier.testTag("edit.copy.${row.token}"), enabled = enabled) {
                 send(LifeAction.Resolve(row, EditChoice.Copy))
             }
         }
@@ -60,10 +60,10 @@ internal fun EditReview(row: LifeEdit, calendar: CalendarState, tasks: TodoState
     }
     if (row.state == EditState.Failed || row.state == EditState.Expired) {
         val label = if (row.state == EditState.Expired) "确认仍要同步" else "核对并重试"
-        LifeButton(label, "edit.retry.${row.token}", enabled = enabled) { send(LifeAction.Resolve(row, EditChoice.Retry)) }
+        FluentButton(label, ButtonStyle.Primary, Modifier.testTag("edit.retry.${row.token}"), enabled = enabled) { send(LifeAction.Resolve(row, EditChoice.Retry)) }
     }
     var discard by remember(row.token, row.state) { mutableStateOf(false) }
-    LifeButton(if (discard) "确认放弃本机修改" else "保留线上结果，放弃修改", "edit.discard.${row.token}", enabled = enabled) {
+    FluentButton(if (discard) "确认放弃本机修改" else "保留线上结果，放弃修改", if (discard) ButtonStyle.Danger else ButtonStyle.Ghost, Modifier.testTag("edit.discard.${row.token}"), enabled = enabled) {
         if (discard) send(LifeAction.Resolve(row, EditChoice.Discard)) else discard = true
     }
 }

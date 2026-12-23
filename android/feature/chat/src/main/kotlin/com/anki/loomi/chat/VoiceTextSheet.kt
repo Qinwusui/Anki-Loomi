@@ -41,10 +41,8 @@ internal fun VoiceTextSheet(view: VoiceTextView, send: (Intent) -> Unit): Unit {
             }
         }
         if (result is VoiceText.Failure) {
-            Action("重试", "voiceText.retry") { send(Intent.Voice(VoiceAction.Read(view.target))) }
+            FluentListRow("重试", tag = "voiceText.retry") { send(Intent.Voice(VoiceAction.Read(view.target))) }
         }
-        val busy = result == VoiceText.Checking || result == VoiceText.Downloading || result == VoiceText.Recognizing
-        Action(if (busy) "取消" else "关闭", "voiceText.cancel", onClick = ::close)
     }
 }
 

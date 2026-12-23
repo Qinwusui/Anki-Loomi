@@ -118,9 +118,11 @@ class LifeUiTest {
         tap("life.tool.date")
         tap("life.preview")
         tap("life.confirm")
-        tap("life.share")
-        tap("life.cancel")
-        tap("life.result.back")
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("life.result.menu").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("life.result.menu").performClick()
+        ui.onNodeWithTag("life.share").performClick()
+        ui.onNodeWithTag("life.cancel").performClick()
+        ui.onNodeWithTag("life.result.back").performClick()
         ui.onNodeWithTag("life.history.new").assertExists()
         ui.runOnIdle { assertEquals(listOf("load", "preview", "confirm", "ack"), calls) }
     }

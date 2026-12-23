@@ -64,18 +64,26 @@ internal fun DeskSheet(view: DeskView, uid: String, close: () -> Unit, openBoard
     var expanded by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<String?>(null) }
     val enabled = view.ready && !view.busy
-    FluentSheet("传情", close, Modifier.testTag("desk.sheet"), sheetGesturesEnabled = false) {
+    FluentSheet("传情", close, Modifier.testTag("desk.sheet"), sheetGesturesEnabled = false, headerActions = {
+        if (view.ready) FluentMoreMenu(tag = "desk.menu", items = buildList {
+            add(FluentMenuItem("添加到桌面", "desk.pin") { send(DeskAction.Pin) })
+            add(FluentMenuItem("桌面设置", "desk.settings") { expanded = !expanded })
+            add(FluentMenuItem(if (view.older) "返回最新" else "刷新便签", "desk.latest", enabled = enabled) {
+                send(DeskAction.Newest)
+            })
+        })
+    }) {
         Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Muted(view.status)
             if (view.ready) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DeskMode.entries.forEach { mode ->
-                        FluentButton(mode.title, if (mode == view.mode) ButtonStyle.Primary else ButtonStyle.Ghost,
-                            Modifier.testTag("desk.mode.${mode.name}"), enabled = enabled) { send(DeskAction.Mode(mode)) }
+                        FluentChip(mode.title, mode == view.mode, { send(DeskAction.Mode(mode)) },
+                            enabled = enabled, tag = "desk.mode.${mode.name}")
                     }
                 }
-                if (openBoard != null) Action("双人白板", "desk.board", enabled, openBoard)
+                if (openBoard != null) FluentListRow("双人白板", showChevron = true, enabled = enabled, tag = "desk.board", onClick = openBoard)
                 when (view.mode) {
                     DeskMode.Text -> FluentInput("给对方的便签 · 最多 240 字", view.draft.text,
                         Modifier.testTag("desk.text"), lines = 3) {
@@ -109,32 +117,30 @@ internal fun DeskSheet(view: DeskView, uid: String, close: () -> Unit, openBoard
                         send(DeskAction.Settings(view.settings.copy(example = false)))
                     }
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FluentButton("添加到桌面", ButtonStyle.Ghost, Modifier.testTag("desk.pin")) { send(DeskAction.Pin) }
-                    FluentButton("桌面设置", ButtonStyle.Ghost, Modifier.testTag("desk.settings")) { expanded = !expanded }
-                }
                 if (expanded) DeskOptions(view.settings, enabled, send)
-                FluentButton(if (view.older) "返回最新" else "刷新便签", ButtonStyle.Ghost,
-                    Modifier.testTag("desk.latest"), enabled = enabled) { send(DeskAction.Newest) }
                 view.rows.forEach { row ->
                     key(row.id) {
                         val date = remember(row.created) {
                             Instant.ofEpochSecond(row.created).atZone(ZoneId.systemDefault()).toLocalDate()
                         }
-                        Heading("${if (row.sender == uid) "我" else "对方"} · $date · ${if (row.active) "轮换中" else "已移出"}")
+                        val status = "${if (row.sender == uid) "我" else "对方"} · $date · ${if (row.active) "轮换中" else "已移出"}"
+                        FluentListRow(status, tag = "desk.row.${row.id}", trailing = {
+                                if (confirm != row.id && (row.active || row.sender == uid)) {
+                                    FluentMoreMenu(tag = "desk.note.${row.id}.menu", items = buildList {
+                                        if (row.active) add(FluentMenuItem("移出双方轮换", "desk.remove.${row.id}", enabled = enabled) {
+                                            send(DeskAction.Change(row.id, DeskOp.Remove))
+                                        })
+                                        if (row.sender == uid) add(FluentMenuItem("撤回", "desk.withdraw.${row.id}",
+                                            destructive = true, enabled = enabled) { confirm = row.id })
+                                    })
+                                }
+                            })
                         if (row.ink.isEmpty()) Text(row.text, Modifier.testTag("desk.note.${row.id}"))
                         else InkPad(row.ink, "desk.note.${row.id}", false) {}
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (row.active) FluentButton("移出双方轮换", ButtonStyle.Ghost,
-                                Modifier.testTag("desk.remove.${row.id}"), enabled = enabled) {
-                                send(DeskAction.Change(row.id, DeskOp.Remove))
-                            }
-                            if (row.sender == uid) FluentButton(if (confirm == row.id) "确认双方删除" else "撤回",
-                                ButtonStyle.Danger, Modifier.testTag("desk.withdraw.${row.id}"), enabled = enabled) {
-                                if (confirm == row.id) {
-                                    confirm = null
-                                    send(DeskAction.Change(row.id, DeskOp.Withdraw))
-                                } else confirm = row.id
+                        if (confirm == row.id && row.sender == uid) {
+                            FluentListRow("确认双方删除", destructive = true, tag = "desk.withdraw.${row.id}", enabled = enabled) {
+                                confirm = null
+                                send(DeskAction.Change(row.id, DeskOp.Withdraw))
                             }
                         }
                     }
@@ -152,14 +158,12 @@ private fun DeskOptions(settings: DeskSettings, enabled: Boolean, send: (DeskAct
     val hours = settings.hours
     fun update(next: MarkerSettings): Unit = send(DeskAction.Settings(settings.copy(hours = next)))
     Muted("约半小时轮换一次，系统可能延迟。仅影响本机桌面，聊天提醒不变。开启正文后，使用此设备的人可能看到文字和手绘。")
-    FluentButton(if (hours.enabled) "关闭桌面传情" else "开启桌面传情", ButtonStyle.Ghost,
-        Modifier.testTag("desk.toggle"), enabled = enabled) { update(hours.copy(enabled = !hours.enabled)) }
-    FluentButton(if (settings.reveal) "隐藏桌面正文" else "显示桌面正文", ButtonStyle.Ghost,
-        Modifier.testTag("desk.reveal"), enabled = enabled && hours.enabled) {
+    FluentListRow(if (hours.enabled) "关闭桌面传情" else "开启桌面传情", tag = "desk.toggle", enabled = enabled) { update(hours.copy(enabled = !hours.enabled)) }
+    FluentListRow(if (settings.reveal) "隐藏桌面正文" else "显示桌面正文", tag = "desk.reveal", enabled = enabled && hours.enabled) {
         send(DeskAction.Settings(settings.copy(reveal = !settings.reveal)))
     }
-    FluentButton(if (hours.quiet) "关闭安静时段" else "启用安静时段（${hours.start} 时至 ${hours.end} 时）",
-        ButtonStyle.Ghost, Modifier.testTag("desk.quiet"), enabled = enabled) { update(hours.copy(quiet = !hours.quiet)) }
+    FluentListRow(if (hours.quiet) "关闭安静时段" else "启用安静时段",
+        subtitle = "${hours.start} 时至 ${hours.end} 时", tag = "desk.quiet", enabled = enabled) { update(hours.copy(quiet = !hours.quiet)) }
     if (hours.quiet) {
         var from by remember(hours.start) { mutableStateOf(hours.start.toString()) }
         var until by remember(hours.end) { mutableStateOf(hours.end.toString()) }

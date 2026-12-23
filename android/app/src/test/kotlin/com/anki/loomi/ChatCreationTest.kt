@@ -97,7 +97,7 @@ class ChatCreationTest {
         ui.onNodeWithTag("create.amount").performTextReplacement("2.55")
         ui.onNodeWithTag("create.save").assertIsEnabled()
         ui.onNodeWithText("银行卡（个人账） · 支出 ¥2.55 · 同步后双方可见").assertExists()
-        ui.onNodeWithTag("create.close").performScrollTo().performClick()
+        ui.onNodeWithTag("sheet.close").performScrollTo().performClick()
         val task = CreationTarget.Task(TodoItem("task", "me", 0, Todo("确认过的标题")))
         ui.runOnIdle {
             assertTrue(actions.none { it is CreationAction.Apply })
@@ -109,7 +109,8 @@ class ChatCreationTest {
         ui.onNodeWithTag("create.save").assertDoesNotExist()
         ui.onNodeWithTag("create.life").performScrollTo().performClick()
         ui.runOnIdle { assertEquals(ChatLifeTarget(member.key, CreationKind.Task, "task"), opened) }
-        ui.onNodeWithTag("create.unlink").performScrollTo().performClick()
+        ui.onNodeWithTag("create.menu").performScrollTo().performClick()
+        ui.onNodeWithTag("create.unlink").performClick()
         ui.runOnIdle { assertEquals(CreationAction.Apply(CreationChange.Unlink(task)), actions.last()) }
     }
 
@@ -131,6 +132,7 @@ class ChatCreationTest {
                 }
             }
         }
+        ui.onNodeWithTag("todo.detail.menu").performClick()
         ui.onNodeWithTag("todo.edit").assertExists()
         ui.onNodeWithText("保留子项", substring = true).assertExists()
         ui.onNodeWithText("无关内容", substring = true).assertDoesNotExist()
@@ -140,6 +142,7 @@ class ChatCreationTest {
         ui.runOnIdle { target.value = ChatLifeTarget(member.key, CreationKind.Shop, "shop") }
         ui.onNodeWithTag("shop.pick.shop").assertExists()
         ui.runOnIdle { target.value = ChatLifeTarget(member.key, CreationKind.Event, "event") }
+        ui.onNodeWithTag("cal.detail.menu").performClick()
         ui.onNodeWithTag("cal.edit").assertExists()
         ui.onNodeWithText("本机提前 10 分钟提醒").assertExists()
         ui.runOnIdle { active.value = member.copy(pair = member.pair.copy(id = "new")) }

@@ -12,11 +12,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Color
 import java.time.Instant
 import java.time.ZoneId
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.tooling.preview.Preview
@@ -42,7 +43,7 @@ internal fun dateTopic(options: List<String>): Topic = Topic(
     },
 )
 
-/** One stream drives the home entry, profile history, invitations and modal sheet. */
+/** 共用同一份轮次状态，驱动首页、个人页、聊天邀请和决定抽屉。 */
 @Composable
 fun DecisionHost(session: String, member: Membership, hidden: Boolean, content: @Composable () -> Unit): Unit {
     val active = member.writable && !hidden
@@ -62,9 +63,12 @@ fun DecisionHost(session: String, member: Membership, hidden: Boolean, content: 
         if (!active) null else DecisionSlots(
             home = { DecisionStyle { HomeCard(s, send) } },
             profile = { DecisionStyle { ProfileEntry(send) } },
-            launch = { IconPill(Icons.Rounded.Casino, "一起决定", "decision.chat.new") {
-                send(Event.Show(Page.Topics))
-            } },
+            launch = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    FluentIconButton(Icons.Rounded.Casino, "一起决定", "decision.chat.new") { send(Event.Show(Page.Topics)) }
+                    Muted("一起决定")
+                }
+            },
             invitations = cards.keys,
             pendingAction = current?.pendingAction(),
             openDecision = { send(Event.Show(if (current == null || current.done) Page.Topics else Page.Current)) },
@@ -90,18 +94,13 @@ fun DecisionHost(session: String, member: Membership, hidden: Boolean, content: 
     if (active && state.page != Page.Closed) DecisionStyle { Panel(state, send) }
 }
 
-/** Apply the approved glass parameters only inside the decision feature, respecting custom themes. */
+/** 保留决定模块的玻璃材质，交互色从当前主题继承。 */
 @Composable
-private fun DecisionStyle(content: @Composable () -> Unit) {
+private fun DecisionStyle(content: @Composable () -> Unit): Unit {
     val theme = LocalTheme.current
-    val palette = LocalFluentPalette.current
-    val accent = if (theme.primary == null && theme.preset == Preset.Sakura) {
-        if (palette.dark) Color(0xFFFF91BB) else Color(0xFFB63E7A)
-    } else palette.primary
-    CompositionLocalProvider(
-        LocalTheme provides theme.copy(tint = .68f, blur = 26f, card = 15f, font = 1f),
-        LocalFluentPalette provides palette.copy(primary = accent),
-    ) { GlassPillButtons(content) }
+    CompositionLocalProvider(LocalTheme provides theme.copy(tint = .68f, blur = 26f, card = 15f, font = 1f)) {
+        GlassPillButtons(content)
+    }
 }
 
 /** 已确认、等待另一方或已完成的轮次不打扰用户。 */
@@ -116,54 +115,60 @@ internal fun DecisionRound.actionLabel(): String = when {
     else -> "填写我的偏好"
 }
 
+/** 首页只展示当前轮次的摘要，空态统一进入主题选择。 */
 @Composable
-private fun EntryTitle(send: (Event) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-        Icon(Icons.Rounded.Casino, null, tint = LocalFluentPalette.current.primary)
-        Heading("一起决定", Modifier.weight(1f))
-        Action("历史", "decision.history") { send(Event.Show(Page.History)) }
+internal fun HomeCard(s: Screen, send: (Event) -> Unit): Unit {
+    val round = s.current
+    val summary = when {
+        !s.ready -> if (s.error.isBlank()) "同步中…" else s.error
+        round == null -> "今天想一起决定什么？"
+        round.done -> "已选定 · " + round.selected
+        round.ready && round.choice < 0 -> "暂无共同选项"
+        round.ready -> "待确认 · " + round.selected
+        else -> "${round.options.size} 个候选 · ${listOfNotNull(round.mine, true.takeIf { round.other_submitted }).size} / 2 已填写"
     }
-}
-
-@Composable
-private fun HomeCard(s: Screen, send: (Event) -> Unit) {
-    HeroGlassCard("decision.home") {
-        EntryTitle(send)
-        val r = s.current
-        if (s.error.isNotBlank()) Retry(s, send)
-        when {
-            !s.ready -> if (s.error.isBlank()) Muted("同步中…")
-            r == null -> {
-                Muted("今天想一起决定什么？")
-                Categories(send)
-            }
-            else -> {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Heading(r.title)
-                        Muted(when {
-                            r.done -> "已选定 · " + r.selected
-                            r.ready && r.choice < 0 -> "暂无共同选项"
-                            r.ready -> "待确认 · " + r.selected
-                            else -> "${r.options.size} 个候选 · ${listOfNotNull(r.mine, true.takeIf { r.other_submitted }).size} / 2 已填写"
+    val openPage = if (round == null) Page.Topics else Page.Current
+    val enabled = s.ready && !s.busy
+    Box(Modifier.testTag("decision.home")) {
+        HeroGlassCard(
+            tag = if (round == null) "decision.topics" else "decision.open",
+            modifier = Modifier.clickable(enabled = enabled, role = Role.Button) { send(Event.Show(openPage)) },
+        ) {
+            FluentListRow(
+                title = round?.title ?: "一起决定",
+                subtitle = if (s.ready && round != null) "$summary\n${round.actionLabel()}" else summary,
+                leadingIcon = Icons.Rounded.Casino,
+                tag = "decision.summary",
+                enabled = enabled,
+                trailing = {
+                    FluentMoreMenu(tag = "decision.menu", items = buildList {
+                        if (round != null) add(FluentMenuItem("发起新决定", "decision.new", Icons.Rounded.Add) {
+                            send(Event.Show(Page.Topics))
                         })
-                    }
-                    DiceArt()
-                }
-                Primary(r.actionLabel(), "decision.open", !s.busy) { send(Event.Show(Page.Current)) }
-                Action("发起新决定", "decision.new") { send(Event.Show(Page.Topics)) }
-            }
+                        add(FluentMenuItem("决策历史", "decision.history", Icons.Rounded.History) {
+                            send(Event.Show(Page.History))
+                        })
+                        if (s.error.isNotBlank()) add(FluentMenuItem("重试", "decision.retry", enabled = !s.busy) {
+                            send(Event.Refresh)
+                        })
+                    })
+                },
+            )
+            if (s.ready && s.error.isNotBlank()) Muted(s.error)
         }
     }
 }
 
+/** 决策历史作为行主操作，隐私说明从同一行的菜单打开。 */
 @Composable
-private fun ProfileEntry(send: (Event) -> Unit) {
-    GlassCard("共同决定", "decision.profile") {
-        Actions {
-            Action("决策历史", "decision.me.history") { send(Event.Show(Page.History)) }
-            Action("本轮偏好与隐私", "decision.privacy") { send(Event.Show(Page.Privacy)) }
-        }
+private fun ProfileEntry(send: (Event) -> Unit): Unit {
+    Box(Modifier.testTag("decision.profile")) {
+        FluentListRow("共同决定", subtitle = "决策历史",
+            leadingIcon = Icons.Rounded.Casino, showChevron = true, tag = "decision.me.history", trailing = {
+                FluentMoreMenu(tag = "decision.profile.menu", items = listOf(
+                    FluentMenuItem("本轮偏好与隐私", "decision.privacy", Icons.Rounded.Lock) { send(Event.Show(Page.Privacy)) },
+                ))
+            }) { send(Event.Show(Page.History)) }
     }
 }
 
@@ -214,7 +219,7 @@ private fun Retry(s: Screen, send: (Event) -> Unit) {
     }
 }
 
-/** Keep each sheet page's layout nodes and scroll state in the same composition group. */
+/** 决定抽屉按子页保留独立滚动状态，返回与关闭由标题栏统一处理。 */
 @Composable
 internal fun Panel(s: Screen, send: (Event) -> Unit): Unit {
     val r = s.current
@@ -225,7 +230,24 @@ internal fun Panel(s: Screen, send: (Event) -> Unit): Unit {
         r.mine == null -> "填写我的偏好"
         else -> "等待另一半"
     }
-    FluentSheet(title, { send(Event.Show(Page.Closed)) }, Modifier.testTag("decision.panel"), sheetGesturesEnabled = false) {
+    val backPage = when (s.page) {
+        Page.Create -> Page.Topics
+        Page.Detail -> Page.History
+        Page.Replace -> Page.Create
+        Page.Revise -> Page.Current
+        Page.Closed, Page.Demo, Page.Topics, Page.Current, Page.History, Page.Privacy -> null
+    }
+    FluentSheet(
+        title, { send(Event.Show(Page.Closed)) }, Modifier.testTag("decision.panel"), sheetGesturesEnabled = false,
+        onBack = backPage?.takeUnless { s.busy }?.let { page -> { send(Event.Show(page)) } },
+        headerActions = {
+            if (s.page == Page.History || s.page == Page.Privacy) {
+                FluentIconButton(Icons.Rounded.Add, "发起新决定", "decision.new", enabled = !s.busy) {
+                    send(Event.Show(Page.Topics))
+                }
+            }
+        },
+    ) {
         key(s.page, r?.id, r?.ready, r?.mine != null, r?.done) {
             val scroll = rememberScrollState()
             Column(Modifier.weight(1f, fill = false).verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -257,11 +279,11 @@ internal fun Panel(s: Screen, send: (Event) -> Unit): Unit {
                     Page.History -> {
                         Muted(if (s.snap.history.isEmpty()) "还没有共同确认的决定" else "最近确认的共同决定")
                         s.snap.history.forEach { record ->
-                            GlassCard("", "decision.record." + record.id, Modifier.clickable { send(Event.Show(Page.Detail, record)) }) {
-                                Muted(record.title + " · " + Instant.ofEpochSecond(record.created)
-                                    .atZone(ZoneId.systemDefault()).toLocalDate())
-                                Heading(record.selected)
-                            }
+                            FluentListRow(record.selected,
+                                subtitle = record.title + " · " + Instant.ofEpochSecond(record.created)
+                                    .atZone(ZoneId.systemDefault()).toLocalDate(),
+                                tag = "decision.record." + record.id, showChevron = true,
+                            ) { send(Event.Show(Page.Detail, record)) }
                         }
                     }
                     Page.Detail -> s.record?.let { Heading(it.title); Summary(it, false, send) }
@@ -283,10 +305,7 @@ private fun Footer(s: Screen, send: (Event) -> Unit) {
     val r = s.current
     when (s.page) {
         Page.Create -> Primary("发送聊天邀请", "decision.send", s.ready) { send(Event.Send("create")) }
-        Page.Replace -> Actions {
-            Action("返回编辑", "decision.back") { send(Event.Show(Page.Create)) }
-            Action("替换并发送", "decision.replace") { send(Event.Send("create")) }
-        }
+        Page.Replace -> Primary("替换并发送", "decision.replace", true) { send(Event.Send("create")) }
         Page.Current -> when {
             r == null -> Unit
             r.done -> Muted(when {
@@ -306,10 +325,8 @@ private fun Footer(s: Screen, send: (Event) -> Unit) {
             else -> Primary("修改我的选择", "decision.modify", true) { send(Event.Send("revise")) }
         }
         Page.Revise -> Primary("重新填写", "decision.revise", true) { send(Event.Send("revise")) }
-        Page.History, Page.Privacy -> Primary("发起新决定", "decision.new", true) { send(Event.Show(Page.Topics)) }
-        Page.Detail -> Primary("返回历史", "decision.back", true) { send(Event.Show(Page.History)) }
         Page.Demo -> Primary("结束模拟", "decision.demo.close", true) { send(Event.Show(Page.Closed)) }
-        Page.Closed, Page.Topics -> Unit
+        Page.Closed, Page.Topics, Page.History, Page.Privacy, Page.Detail -> Unit
     }
 }
 

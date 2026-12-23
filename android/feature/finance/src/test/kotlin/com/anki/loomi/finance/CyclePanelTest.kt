@@ -50,7 +50,6 @@ class CyclePanelTest {
             }
         }
         ui.runOnIdle { model.accept(CycleAction.Refresh(store.member, ledger)) }
-        ui.onNodeWithTag("finance.list").performScrollToNode(hasTestTag("finance.tools"))
         click("finance.tools")
         click("cycle.open")
         ui.onNodeWithTag("cycle.name").performTextInput("房租")
@@ -67,18 +66,23 @@ class CyclePanelTest {
         click("cycle.save")
         val rule = ui.runOnIdle { model.state.value.rules.single() }
         val suffix = "${rule.id}.0"
+        click("cycle.menu.${rule.id}")
         click("cycle.pause.${rule.id}")
         ui.runOnIdle { assertTrue(model.state.value.rules.single().paused) }
+        click("cycle.menu.${rule.id}")
         click("cycle.pause.${rule.id}")
+        click("cycle.draft.menu.$suffix")
         click("cycle.edit.$suffix")
         ui.onNodeWithTag("cycle.amount").performTextReplacement("21")
         click("cycle.save")
         ui.onNodeWithTag("cycle.preview.$suffix").assertTextContains("USD 21.00", substring = true)
-            .assertTextContains("双方可见", substring = true).assertTextContains("现金", substring = true)
+            .assertTextContains("现金", substring = true)
+        ui.onNodeWithTag("cycle.visibility.$suffix").assertTextContains("双方可见", substring = true)
         ui.runOnIdle {
             assertEquals(1200L, model.state.value.rules.single().template.amount)
             assertTrue(store.submitted.isEmpty())
         }
+        click("cycle.draft.menu.$suffix")
         click("cycle.confirm.$suffix")
         ui.runOnIdle {
             assertEquals(2100L, store.submitted.single().amountCents)
@@ -117,11 +121,13 @@ class CyclePanelTest {
         val rule = ui.runOnIdle { model.state.value.rules.single() }
         val tag = "cycle.confirm." + rule.id + ".0"
         store.clock = store.clock.withZone(ZoneOffset.UTC)
+        click("cycle.draft.menu.${rule.id}.0")
         click(tag)
         ui.runOnIdle {
             assertTrue(store.submitted.isEmpty())
             assertTrue(model.state.value.ready)
         }
+        click("cycle.draft.menu.${rule.id}.0")
         ui.onNodeWithTag(tag).assertIsNotEnabled()
         ui.onNodeWithTag("cycle.preview." + rule.id + ".0").assertTextContains("2024-02-01", substring = true)
         store.clock = store.clock.withZone(ZoneOffset.ofHours(8))

@@ -1,5 +1,9 @@
 package com.anki.loomi.finance
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
@@ -34,42 +38,65 @@ fun CheckoutRoute(rows: List<TodoItem>, session: String, back: () -> Unit, open:
         if (uri != null && !state.busy) vm.accept(CheckoutIntent.Scan(uri))
     }
     if (recoveryOnly && state.held == null && state.result.isEmpty()) {
-        Muted(when {
-            state.busy -> "正在读取未决付款…"
-            state.problem.isNotEmpty() -> state.problem
-            else -> "暂无未决共享付款。仅本机购物请在账本 → 导入 → 本机导入记录核对。"
-        })
-        Action("返回购物清单", "pay.recovery.back", !state.busy, back)
-        return
+        FluentSheet("核对未决付款", back) {
+            Muted(when {
+                state.busy -> "正在读取未决付款…"
+                state.problem.isNotEmpty() -> state.problem
+                else -> "暂无未决共享付款。仅本机购物请在账本工具的导入账单中查看。"
+            })
+        }
+    } else {
+        CheckoutPanel(state, member, rows, camera, { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },
+            back, open, vm::accept)
     }
-    CheckoutPanel(state, member, rows, camera, { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },
-        back, open, vm::accept)
 }
 
 /** 草稿核对入口。修改总价清除先前关联，明确点击后才把通知从待核对区移入批次。 */
 @Composable
 internal fun CheckoutPanel(state: CheckoutState, member: Membership, rows: List<TodoItem>, camera: () -> Unit,
     gallery: () -> Unit, back: () -> Unit, open: (String) -> Unit, send: (CheckoutIntent) -> Unit): Unit {
+    val title = when {
+        state.result.isNotEmpty() -> "结账结果"
+        state.held != null -> "核对未决付款"
+        state.form.link != null -> "关联已有流水"
+        else -> "核对实付"
+    }
+    val onBack: (() -> Unit)? = if (state.form.link != null && state.result.isEmpty() && !state.busy) {
+        { send(CheckoutIntent.Edit(state.form.copy(link = null))) }
+    } else null
+    FluentSheet(title, { if (!state.busy) back() }, Modifier.testTag("pay.sheet"), onBack = onBack, headerActions = {
+        if (state.result.isEmpty() && state.held == null && state.form.link == null) {
+            FluentIconButton(Icons.Rounded.Refresh, "刷新账户和通知", "pay.retry", enabled = !state.busy) {
+                send(CheckoutIntent.Reload)
+            }
+        }
+    }) {
+        CheckoutContents(state, member, rows, camera, gallery, open, send)
+    }
+}
+
+/** 只有经过预览或核对的付款才允许入账或关联。 */
+@Composable
+private fun CheckoutContents(state: CheckoutState, member: Membership, rows: List<TodoItem>, camera: () -> Unit,
+    gallery: () -> Unit, open: (String) -> Unit, send: (CheckoutIntent) -> Unit): Unit {
     if (state.result.isNotEmpty()) {
         val completed = state.result.count { it.stage == Stage.Saved }
         Heading(if (state.busy) "正在记账…" else "已同步 $completed / ${state.result.size} 笔")
         if (state.result.any { it.existing }) Muted("已关联原流水，没有新增支出。")
-        else Muted("未完成的分项请在账本 → 导入 → 本机导入记录核对和重试，也可预览撤销。")
+        else Muted("未完成的分项请在账本工具 → 导入账单 → 本机导入记录核对和重试，也可预览撤销。")
         state.result.forEach { line ->
             line.transaction?.let { tx ->
-                Action("查看 ${tx.category} · ¥${money(tx.amountCents)}", "pay.tx.${line.index}", !state.busy) { open(tx.id) }
+                FluentListRow(tx.category, trailingText = "¥${money(tx.amountCents)}", tag = "pay.tx.${line.index}", enabled = !state.busy, showChevron = true) { open(tx.id) }
             }
         }
-        Action("返回清单", "pay.done", !state.busy, back)
         return
     }
     val held = state.held
     if (held != null) {
         Heading("上次共享购物待核对 · ¥${money(held.request.checkout.total)}")
-        Muted("仅核对原订单，未成交才解除占用，不会重新扣账。也可从账本 → 导入核对。")
+        Muted("仅核对原订单，未成交才解除占用，不会重新扣账。也可从账本工具 → 导入账单核对。")
         if (state.problem.isNotEmpty()) Muted(state.problem)
-        Action("核对原订单", "pay.recover", !state.busy) { send(CheckoutIntent.Recover(held)) }
-        Action("返回清单", "pay.back", !state.busy, back)
+        FluentButton("核对原订单", ButtonStyle.Primary, Modifier.fillMaxWidth().testTag("pay.recover"), enabled = !state.busy) { send(CheckoutIntent.Recover(held)) }
         return
     }
     val form = state.form
@@ -77,7 +104,6 @@ internal fun CheckoutPanel(state: CheckoutState, member: Membership, rows: List<
     val notices = remember(state.notices, form.total) { state.candidates() }
     fun edit(value: CheckoutForm) { send(CheckoutIntent.Edit(value)) }
     fun updateTotal(total: String) { edit(form.copy(total = total, notice = null)) }
-    Action("取消，返回清单", "pay.cancel", !state.busy, back)
     if (rows.isEmpty()) Muted("等待清单刷新。若商品已变更，请返回重新选择。")
     else {
         Heading(rows.first().task.shopping?.list.orEmpty())
@@ -90,7 +116,6 @@ internal fun CheckoutPanel(state: CheckoutState, member: Membership, rows: List<
         Muted("账户 · ${state.accounts.find { it.id == existing.accountId }?.name.orEmpty()} · 保留原分类、时间和备注")
         Muted("使用已有流水关联所选商品，不再拆分，不会获得撤销原流水的权限。")
         if (form.notice != null) Muted("已选择关联本人支付通知")
-        Action("解除流水关联", "pay.unlink.tx", !state.busy) { edit(form.copy(link = null)) }
         if (state.problem.isNotEmpty()) Muted(state.problem)
         FluentButton("确认关联，不新增支出", ButtonStyle.Love, Modifier.heightIn(min = 48.dp).testTag("pay.confirm"),
             enabled = !state.busy && plan != null) { send(CheckoutIntent.Confirm(rows, form)) }
@@ -98,28 +123,34 @@ internal fun CheckoutPanel(state: CheckoutState, member: Membership, rows: List<
     }
     FluentInput("实付总价 · 元", form.total, Modifier.testTag("pay.total")) { updateTotal(it) }
     Actions {
-        Action("拍照扫小票", "pay.scan", !state.busy, camera)
-        Action("选图", "pay.gallery", !state.busy, gallery)
+        FluentIconButton(Icons.Rounded.PhotoCamera, "拍照扫小票", "pay.scan", enabled = !state.busy, onClick = camera)
+        FluentIconButton(Icons.Rounded.Image, "选图", "pay.gallery", enabled = !state.busy, onClick = gallery)
     }
     Muted("ML Kit 在本机读取金额，可能发送性能指标。原图不上传，无法识别可手填。")
-    state.scanned.forEach { value ->
-        Action("使用识别金额 ¥${money(value)}", "pay.ocr.$value", !state.busy) { updateTotal(money(value)) }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        state.scanned.forEach { value ->
+            FluentChip("识别金额 ¥${money(value)}", form.total == money(value),
+                onClick = { updateTotal(money(value)) }, enabled = !state.busy, tag = "pay.ocr.$value")
+        }
     }
     val linked = form.notice
     if (linked != null) {
-        Muted("已选本人通知 · ${linked.merchant} · ${linked.time} · ¥${money(linked.amount)}")
-        Action("解除关联", "pay.unlink", !state.busy) { edit(form.copy(notice = null)) }
+        FluentListRow(linked.merchant, subtitle = "已选本人通知 · ${linked.time} · ¥${money(linked.amount)}",
+            tag = "pay.notice.linked", trailing = {
+                FluentMoreMenu(listOf(FluentMenuItem("解除关联", "pay.unlink") { edit(form.copy(notice = null)) }),
+                    tag = "pay.notice.menu", label = "通知操作", enabled = !state.busy)
+            })
     } else if (notices.isNotEmpty()) {
         var show by remember { mutableStateOf(false) }
-        Action("关联本人支付通知 · ${notices.size} 笔", "pay.notices", !state.busy) { show = !show }
+        FluentListRow("关联本人支付通知 · ${notices.size} 笔", tag = "pay.notices", enabled = !state.busy, showChevron = !show) { show = !show }
         if (show) notices.forEachIndexed { index, bill ->
-            Action("${bill.source} · ${bill.merchant} · ${bill.time} · ¥${money(bill.amount)}",
-                "pay.link.$index", !state.busy) { edit(form.copy(notice = bill, total = money(bill.amount), time = bill.time)) }
+            FluentListRow("${bill.source} · ${bill.merchant}",
+                subtitle = "${bill.time} · ¥${money(bill.amount)}", tag = "pay.link.$index", enabled = !state.busy) { edit(form.copy(notice = bill, total = money(bill.amount), time = bill.time)) }
         }
     }
     if (form.parts.isEmpty()) {
         FluentInput("分类", form.category, Modifier.testTag("pay.category")) { edit(form.copy(category = it)) }
-        Action("按分类拆分", "pay.split", !state.busy) {
+        FluentListRow("按分类拆分", tag = "pay.split", enabled = !state.busy) {
             edit(form.copy(parts = listOf(Part(form.category), Part())))
         }
     } else {
@@ -127,14 +158,16 @@ internal fun CheckoutPanel(state: CheckoutState, member: Membership, rows: List<
             fun replace(value: Part) { edit(form.copy(parts = form.parts.mapIndexed { j, p -> if (j == i) value else p })) }
             FluentInput("分类 ${i + 1}", part.category, Modifier.testTag("pay.category.$i")) { replace(part.copy(category = it)) }
             FluentInput("金额 · 元", part.amount, Modifier.testTag("pay.amount.$i")) { replace(part.copy(amount = it)) }
-            if (form.parts.size > 2) Action("移除第 ${i + 1} 项", "pay.remove.$i", !state.busy) {
-                edit(form.copy(parts = form.parts.filterIndexed { j, _ -> j != i }))
-            }
+            if (form.parts.size > 2) FluentMoreMenu(
+                listOf(FluentMenuItem("移除第 ${i + 1} 项", "pay.remove.$i", destructive = true) {
+                    edit(form.copy(parts = form.parts.filterIndexed { j, _ -> j != i }))
+                }), tag = "pay.part.menu.$i", label = "分项操作", enabled = !state.busy,
+            )
         }
-        Actions {
-            Action("添加分类", "pay.part", !state.busy && form.parts.size < 20) { edit(form.copy(parts = form.parts + Part())) }
-            Action("合为一笔", "pay.single", !state.busy) { edit(form.copy(parts = emptyList())) }
+        FluentListRow("添加分类", tag = "pay.part", enabled = !state.busy && form.parts.size < 20) {
+            edit(form.copy(parts = form.parts + Part()))
         }
+        FluentListRow("合为一笔", tag = "pay.single", enabled = !state.busy) { edit(form.copy(parts = emptyList())) }
         Muted("每项金额须大于零，合计须等于实付总价，精确到分。")
     }
     FluentInput("时间 · 年-月-日 时:分:秒", form.time, Modifier.testTag("pay.time")) { edit(form.copy(time = it)) }
@@ -142,18 +175,24 @@ internal fun CheckoutPanel(state: CheckoutState, member: Membership, rows: List<
     state.accounts.forEach { account ->
         val label = if (account.poolType == "personal") "个人" else "共同"
         val selected = form.account == account.id
-        Action((if (selected) "已选 · " else "") + "$label · ${account.name} · CNY",
-            "pay.account.${account.id}", !selected && !state.busy) { edit(form.copy(account = account.id)) }
+        FluentChip("$label · ${account.name} · CNY", selected, onClick = { edit(form.copy(account = account.id)) },
+            tag = "pay.account.${account.id}", enabled = !selected && !state.busy)
     }
     if (state.problem.isNotEmpty()) Muted(state.problem)
-    Action("刷新账户和通知", "pay.retry", !state.busy) { send(CheckoutIntent.Reload) }
     if (state.duplicates.isNotEmpty()) {
         Heading("附近时间有同额支出，请先核对")
         state.duplicates.forEach { tx ->
-            Action("查看 ${tx.category} · ${tx.occurredAt.ledgerTime()}", "pay.match.${tx.id}") { open(tx.id) }
-            if (tx.operatorId == member.uid && member.writable && tx.coupleId == member.pair.id) {
-                Action("预览关联 ¥${money(tx.amountCents)}", "pay.existing.${tx.id}", !state.busy) { edit(form.copy(link = tx)) }
-            } else Muted("伴侣已记这笔支出，请核对后再决定是否另记。")
+            val canLink = tx.operatorId == member.uid && member.writable && tx.coupleId == member.pair.id
+            FluentListRow(tx.category, subtitle = "${tx.occurredAt.ledgerTime()} · ¥${money(tx.amountCents)}",
+                tag = "pay.match.${tx.id}", onClick = { open(tx.id) }, trailing = if (!canLink) null else {
+                    {
+                        FluentMoreMenu(listOf(FluentMenuItem("预览关联 ¥${money(tx.amountCents)}", "pay.existing.${tx.id}") {
+                            edit(form.copy(link = tx))
+                        }), tag = "pay.match.menu.${tx.id}", label = "流水关联操作", enabled = !state.busy)
+                    }
+                },
+            )
+            if (!canLink) Muted("伴侣已记这笔支出，请核对后再决定是否另记。")
         }
     }
     Muted("双方可见账户、实付、分类、时间和备注「购物」。本机清单和通知内容不分享。")

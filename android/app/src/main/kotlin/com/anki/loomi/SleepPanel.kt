@@ -7,6 +7,10 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -53,7 +57,14 @@ internal fun SleepSheet(
     val partner = LocalPartnerName.current
     val connected = call?.phase == Phase.Connected
     val incoming = call?.phase == Phase.Ringing
-    FluentSheet("睡眠陪伴", if (connected) minimize else end, Modifier.testTag("sleep.sheet")) {
+    FluentSheet("睡眠陪伴", if (connected) minimize else end, Modifier.testTag("sleep.sheet"),
+        onBack = end.takeIf { call == null }, backTag = "sleep.end", headerActions = {
+            if (call != null && connected) {
+                FluentIconButton(if (call.muted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                    if (call.muted) "取消静音" else "静音", "sleep.mute", active = call.muted, onClick = mute)
+                FluentIconButton(Icons.Rounded.PictureInPictureAlt, "最小化", "sleep.minimize", onClick = minimize)
+            }
+        }) {
         when {
             call == null || incoming -> {
                 Heading(if (incoming) "$partner 邀请你一起入睡" else "邀请 $partner 一起入睡")
@@ -66,11 +77,6 @@ internal fun SleepSheet(
             connected -> {
                 Heading("与 $partner 语音中")
                 Text("锁屏或切到后台继续语音 · 不录音")
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FluentButton(if (call.muted) "取消静音" else "静音", ButtonStyle.Tonal,
-                        Modifier.weight(1f).testTag("sleep.mute"), onClick = mute)
-                    FluentButton("最小化", ButtonStyle.Ghost, Modifier.weight(1f).testTag("sleep.minimize"), onClick = minimize)
-                }
                 var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
                 LaunchedEffect(call.endAt) {
                     while (call.endAt > 0) {
@@ -82,21 +88,18 @@ internal fun SleepSheet(
                 Text(if (call.endAt == 0L) "定时挂断 · 未设置" else "约 ${(left + 59999) / 60000} 分钟后双方挂断")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     for (minutes in listOf(15, 30, 60, 120, 0)) {
-                        FluentButton(if (minutes == 0) "取消定时" else "$minutes 分钟", ButtonStyle.Ghost,
-                            Modifier.testTag("sleep.timer.$minutes")) { timer(minutes) }
+                        FluentChip(if (minutes == 0) "取消定时" else "$minutes 分钟", minutes == 0 && call.endAt == 0L,
+                            { timer(minutes) }, tag = "sleep.timer.$minutes")
                     }
                 }
             }
             else -> Text(call.notice)
         }
         if (connected || call == null) {
-            FluentButton("留起床消息", ButtonStyle.Tonal, Modifier.fillMaxWidth().testTag("sleep.wake"), onClick = wake)
+            FluentListRow("留起床消息", showChevron = true, tag = "sleep.wake", onClick = wake)
         }
-        FluentButton(when {
-            incoming -> "拒绝"
-            call == null -> "取消"
-            else -> "挂断"
-        }, ButtonStyle.Danger, Modifier.fillMaxWidth().testTag("sleep.end"), onClick = end)
+        if (call != null) FluentButton(if (incoming) "拒绝" else "挂断", ButtonStyle.Danger,
+            Modifier.fillMaxWidth().testTag("sleep.end"), onClick = end)
     }
 }
 

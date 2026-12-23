@@ -45,7 +45,9 @@ data class State(val accounts: List<Account> = emptyList(), val transactions: Li
     val form: Form = Form(), val loaded: Boolean = false,
     val draftId: Long = 0, val receipt: ReceiptPhase = ReceiptPhase.Empty, val saving: Boolean = false,
     /** 账户与流水归属，空账本也必须有可校验的来源。 */
-    val ledgerKey: String = "") {
+    val ledgerKey: String = "",
+    /** 云端账本刷新中的状态，独立于本地快照是否可读。 */
+    val refreshing: Boolean = false) {
     /** 上传失败也需要主动移除，不能静默丢失凭证。 */
     val canRecord: Boolean get() = !saving && (receipt == ReceiptPhase.Empty || receipt == ReceiptPhase.Ready)
 }
@@ -116,34 +118,44 @@ class FinanceViewModel(private val api: Api, private val sync: Sync,
             ledgerKey = key, loaded = complete) }
     }
 
-    private fun reload() {
+    private var refreshRequest: Any? = null
+
+    /** 仅最新读请求可以收起刷新指示器。 */
+    private fun reload(): Unit {
+        val request = Any()
+        refreshRequest = request
         job?.cancel()
         job = perform {
-            val key = sync.member.value.key
-            val archive = sync.archive()
-            val cachedAccounts = archive.accounts(key).orEmpty()
-            val cachedRows = archive.transactions(key).orEmpty()
-            if (sync.member.value.key != key) return@perform
-            render(cachedAccounts, cachedRows, state.value.month, key, complete = false)
-            val read = sync.beginLedgerRead(key)
-            val receipts = archive.savedReceipts(key)
-            val accounts = api.accounts()
-            val rows = api.transactions()
-            val changes = withContext(io) {
-                val live = rows.mapTo(hashSetOf()) { it.id }
-                // 只重读本次消失的流水，批次期间若已被更正或撤销就跳过。
-                receipts.mapNotNull { receipt ->
-                    if (receipt.transactionId in live) return@mapNotNull null
-                    val raw = archive.read(key, receipt.section) ?: return@mapNotNull null
-                    val line = codec.decodeFromString<BillLine>(raw)
-                    if (line.stage != Stage.Saved || line.transaction?.id != receipt.transactionId ||
-                        line.snapshot(key).section != receipt.section) return@mapNotNull null
-                    line.refreshChange(key, live)
+            reduce { copy(refreshing = true) }
+            try {
+                val key = sync.member.value.key
+                val archive = sync.archive()
+                val cachedAccounts = archive.accounts(key).orEmpty()
+                val cachedRows = archive.transactions(key).orEmpty()
+                if (sync.member.value.key != key) return@perform
+                render(cachedAccounts, cachedRows, state.value.month, key, complete = false)
+                val read = sync.beginLedgerRead(key)
+                val receipts = archive.savedReceipts(key)
+                val accounts = api.accounts()
+                val rows = api.transactions()
+                val changes = withContext(io) {
+                    val live = rows.mapTo(hashSetOf()) { it.id }
+                    // 只重读本次消失的流水，批次期间若已被更正或撤销就跳过。
+                    receipts.mapNotNull { receipt ->
+                        if (receipt.transactionId in live) return@mapNotNull null
+                        val raw = archive.read(key, receipt.section) ?: return@mapNotNull null
+                        val line = codec.decodeFromString<BillLine>(raw)
+                        if (line.stage != Stage.Saved || line.transaction?.id != receipt.transactionId ||
+                            line.snapshot(key).section != receipt.section) return@mapNotNull null
+                        line.refreshChange(key, live)
+                    }
                 }
+                sync.saveFinanceLedger(read, accounts, rows, changes)
+                if (sync.member.value.key != key) return@perform
+                render(accounts, rows, state.value.month, key, complete = true)
+            } finally {
+                if (refreshRequest === request) reduce { copy(refreshing = false) }
             }
-            sync.saveFinanceLedger(read, accounts, rows, changes)
-            if (sync.member.value.key != key) return@perform
-            render(accounts, rows, state.value.month, key, complete = true)
         }
     }
 

@@ -32,12 +32,16 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.anki.loomi.designsystem.Action
+import com.anki.loomi.designsystem.ButtonStyle
+import com.anki.loomi.designsystem.FluentButton
+import com.anki.loomi.designsystem.FluentGlassTheme
+import com.anki.loomi.designsystem.FluentIconButton
+import com.anki.loomi.designsystem.FluentMenuItem
 import com.anki.loomi.designsystem.GlassCard
 import com.anki.loomi.designsystem.Heading
-import com.anki.loomi.designsystem.IconPill
 import com.anki.loomi.designsystem.LocalFluentPalette
 import com.anki.loomi.designsystem.Muted
 import com.anki.loomi.model.CycleBook
@@ -46,6 +50,7 @@ import com.anki.loomi.model.PartnerCycle
 import com.anki.loomi.model.CyclePeriod
 import com.anki.loomi.model.CycleStats
 import com.anki.loomi.model.DayRange
+import com.anki.loomi.model.cycleStats
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
@@ -108,7 +113,7 @@ private fun monthMarks(month: YearMonth, today: LocalDate, book: CycleBook, stat
 internal fun CycleCalendar(
     book: CycleBook, stats: CycleStats, today: LocalDate, selected: LocalDate, partner: Boolean,
     select: (LocalDate) -> Unit, sharedView: PartnerCycle? = null, cards: CycleCardTarget?,
-    actions: @Composable () -> Unit,
+    actions: @Composable (FluentMenuItem?) -> Unit,
 ): Unit {
     val p = LocalFluentPalette.current
     val month = YearMonth.from(selected)
@@ -154,8 +159,7 @@ internal fun CycleCalendar(
                 else -> "当天没有记录"
             })
         }
-        actions()
-        if (cards != null) DayCardEntry(cards, book, selected, today, sharedView)
+        DayCardEntry(cards, book, selected, today, sharedView, content = actions)
     }
 }
 
@@ -184,12 +188,12 @@ private fun CalendarGrid(
     val count = month.lengthOfMonth()
     val prefix = if (marks == null) "cycle.picker" else "cycle"
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-        IconPill(Icons.Rounded.ChevronLeft, "上个月", "$prefix.prev") {
+        FluentIconButton(Icons.Rounded.ChevronLeft, "上个月", "$prefix.prev") {
             if (date.year > 1 || date.monthValue > 1) select(date.minusMonths(1))
         }
         Heading("${date.year}年${date.monthValue}月", Modifier.weight(1f))
-        Action("今天", "$prefix.today") { select(today) }
-        IconPill(Icons.Rounded.ChevronRight, "下个月", "$prefix.next") {
+        FluentButton("今天", ButtonStyle.Ghost, Modifier.testTag("$prefix.today")) { select(today) }
+        FluentIconButton(Icons.Rounded.ChevronRight, "下个月", "$prefix.next") {
             if (date.year < 9999 || date.monthValue < 12) {
                 val next = date.plusMonths(1)
                 select(if (marks == null) minOf(next, today) else next)
@@ -256,4 +260,19 @@ private fun DayCell(
 @Composable
 private fun Dot(color: Color): Unit {
     Spacer(Modifier.size(5.dp).background(color, CircleShape))
+}
+
+/** 预览本人月历、选中日摘要和补录入口。 */
+@Preview(widthDp = 360)
+@Composable
+private fun CycleCalendarPreview(): Unit {
+    val today = LocalDate.of(2026, 5, 10)
+    val book = CycleBook(periods = listOf(CyclePeriod("2026-05-08")))
+    FluentGlassTheme {
+        CycleGlossary {
+            CycleCalendar(book, cycleStats(book.periods, today, book.paused), today, today, false, {}, cards = null) {
+                CycleActions(book, today, today, true, {})
+            }
+        }
+    }
 }

@@ -9,7 +9,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -112,13 +113,42 @@ internal fun MovieRoute(session: String, close: () -> Unit): Unit {
 internal fun MovieSheet(state: MovieState, progress: Int, close: () -> Unit,
     send: (MovieAction) -> Unit): Unit {
     val draft = state.draft
-    val selecting = state.frame != null || state.page != null || state.albums != null
-    fun back() {
+    val selecting = state.selecting
+    fun back(): Unit {
         if (state.busy) send(MovieAction.Cancel)
         else if (selecting) send(MovieAction.Back)
         else close()
     }
-    FluentSheet("年度视频", ::back, Modifier.testTag("movie.sheet"), sheetGesturesEnabled = false) {
+    FluentSheet("年度视频", ::back, Modifier.testTag("movie.sheet"), sheetGesturesEnabled = false,
+        onBack = if (selecting && !state.busy) ({ send(MovieAction.Back) }) else null, backTag = "movie.back",
+        headerActions = {
+            when {
+                state.busy -> FluentIconButton(Icons.Rounded.StopCircle, "中止", "movie.cancel",
+                    tint = LocalFluentPalette.current.danger) { send(MovieAction.Cancel) }
+                state.page != null -> {
+                    val page = state.page
+                    val pages = buildList {
+                        page.older?.let { add(FluentMenuItem("更早", "movie.older") { send(MovieAction.Chat(it)) }) }
+                        page.newer?.let { add(FluentMenuItem("更新", "movie.newer") { send(MovieAction.Chat(it)) }) }
+                    }
+                    if (pages.isNotEmpty()) FluentMoreMenu(pages, tag = "movie.pages.menu")
+                }
+                !selecting && draft.clips.isNotEmpty() -> FluentMoreMenu(tag = "movie.menu", items = buildList {
+                    if (state.preview != null) {
+                        add(FluentMenuItem("导出 MP4", "movie.save") { send(MovieAction.Pick(MoviePicker.Save)) })
+                        add(FluentMenuItem("选择分享对象", "movie.share") { send(MovieAction.Share) })
+                    }
+                    if (draft.clips.isNotEmpty()) {
+                        add(FluentMenuItem(if (draft.music == null) "自备音乐" else "更换音乐", "movie.music") {
+                            send(MovieAction.Pick(MoviePicker.Music))
+                        })
+                        if (draft.music != null) add(FluentMenuItem("恢复静音", "movie.mute") {
+                            send(MovieAction.Edit { it.copy(music = null) })
+                        })
+                    }
+                })
+            }
+        }) {
         key(state.busy, state.frame != null, state.page, state.albums, state.preview) {
             Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -126,7 +156,6 @@ internal fun MovieSheet(state: MovieState, progress: Int, close: () -> Unit,
                 when {
                     state.busy -> {
                         Muted(if (progress > 0) "本机合成 · $progress% · 请留在本页" else "正在处理，请留在本页")
-                        MovieButton("中止", "cancel") { send(MovieAction.Cancel) }
                     }
                     state.frame != null -> {
                         val (clip, bitmap) = state.frame
@@ -134,15 +163,15 @@ internal fun MovieSheet(state: MovieState, progress: Int, close: () -> Unit,
                             Modifier.fillMaxWidth().heightIn(max = 360.dp).testTag("movie.frame"))
                         if (clip.source.video) Muted("视频首帧 · 合成后可预览动态画面")
                         if (draft.clips.none { it.source == clip.source })
-                            MovieButton("选入视频", "add") { send(MovieAction.Edit { it.add(listOf(clip.source)) }) }
-                        MovieButton("返回", "back") { send(MovieAction.Back) }
+                            FluentButton("选入视频", ButtonStyle.Primary, Modifier.testTag("movie.add")) {
+                                send(MovieAction.Edit { it.add(listOf(clip.source)) })
+                            }
                     }
                     state.page != null -> Candidates(state.page, send)
                     state.albums != null -> {
-                        MovieButton("返回编辑", "back") { send(MovieAction.Back) }
                         if (state.albums.isEmpty()) Muted("双人相册里还没有相册")
                         state.albums.forEachIndexed { index, (id, name) ->
-                            MovieButton(name, "album.$index") { send(MovieAction.Photos(id)) }
+                            FluentListRow(name, showChevron = true, tag = "movie.album.$index") { send(MovieAction.Photos(id)) }
                         }
                     }
                     else -> MovieForm(draft, state.preview != null, send)
@@ -156,14 +185,9 @@ internal fun MovieSheet(state: MovieState, progress: Int, close: () -> Unit,
 /** 浏览只显示来源时间，预览才读取原件。 */
 @Composable
 private fun Candidates(page: MoviePage, send: (MovieAction) -> Unit): Unit {
-    FlowRow {
-        MovieButton("返回编辑", "back") { send(MovieAction.Back) }
-        page.older?.let { MovieButton("更早", "older") { send(MovieAction.Chat(it)) } }
-        page.newer?.let { MovieButton("更新", "newer") { send(MovieAction.Chat(it)) } }
-    }
     if (page.items.isEmpty()) Muted("本页没有可用的照片或视频")
     page.items.forEachIndexed { i, (date, source) ->
-        MovieButton("预览 ${i + 1} · $date · ${source.label()}", "source.$i") {
+        FluentListRow(source.label(), subtitle = date, showChevron = true, tag = "movie.source.$i") {
             send(MovieAction.Inspect(MovieClip(source)))
         }
     }
@@ -176,47 +200,37 @@ private fun MovieForm(draft: MovieDraft, ready: Boolean, send: (MovieAction) -> 
     Muted("仅本机 · 最多 30 段 · 关窗清除。共享素材需联网核对原出处，成片不会自动发给对方。")
     if (ready) {
         Muted("只交出本次预览的成片，含画面、字幕和所选音乐。导出或发送后，外部副本无法撤回。")
-        FlowRow {
-            MovieButton("重播", "play") { send(MovieAction.Play) }
-            MovieButton("导出 MP4", "save") { send(MovieAction.Pick(MoviePicker.Save)) }
-            MovieButton("选择分享对象", "share") { send(MovieAction.Share) }
-        }
+        FluentListRow("重播", showChevron = true, tag = "movie.play") { send(MovieAction.Play) }
     } else if (draft.clips.isNotEmpty()) {
-        MovieButton("合成并预览 · ${draft.seconds} 秒", "render", primary = true) { send(MovieAction.Render) }
+        FluentButton("合成并预览 · ${draft.seconds} 秒", ButtonStyle.Love, Modifier.testTag("movie.render")) {
+            send(MovieAction.Render)
+        }
     }
-    FlowRow {
-        MovieButton("手机照片或视频", "phone") { send(MovieAction.Pick(MoviePicker.Clips)) }
-        MovieButton("双人相册", "albums") { send(MovieAction.Albums) }
-        MovieButton("聊天素材", "chat") { send(MovieAction.Chat(null)) }
-    }
+    FluentListRow("手机照片或视频", showChevron = true, tag = "movie.phone") { send(MovieAction.Pick(MoviePicker.Clips)) }
+    FluentListRow("双人相册", showChevron = true, tag = "movie.albums") { send(MovieAction.Albums) }
+    FluentListRow("聊天素材", showChevron = true, tag = "movie.chat") { send(MovieAction.Chat(null)) }
     if (draft.clips.isEmpty()) return
     Muted("片段均分时长，短视频循环、长视频取开头。指定封面占第一秒，默认用第一段首帧。")
     Muted(if (draft.music == null) "静音 · 始终去掉原声" else "仅自备音乐 · 短歌循环，超长截断")
-    FlowRow {
-        for (seconds in listOf(30, 90))
-            MovieButton("$seconds 秒", "seconds.$seconds", enabled = seconds != draft.seconds) {
-                edit { it.copy(seconds = seconds) }
-            }
-        MovieButton(if (draft.music == null) "自备音乐" else "更换音乐", "music") {
-            send(MovieAction.Pick(MoviePicker.Music))
-        }
-        if (draft.music != null) MovieButton("恢复静音", "mute") { edit { it.copy(music = null) } }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (seconds in listOf(30, 90)) FluentChip("$seconds 秒", seconds == draft.seconds,
+            { edit { it.copy(seconds = seconds) } }, enabled = seconds != draft.seconds, tag = "movie.seconds.$seconds")
     }
     draft.clips.forEachIndexed { i, clip ->
         key(clip.source) {
-            val title = "第 ${i + 1} 段 · ${clip.source.label()}"
-            Text(title)
+            FluentListRow("第 ${i + 1} 段 · ${clip.source.label()}", tag = "movie.clip.$i", trailing = {
+                FluentMoreMenu(tag = "movie.clip.$i.menu", items = listOf(
+                    FluentMenuItem("预览", "movie.inspect.$i") { send(MovieAction.Inspect(clip)) },
+                    FluentMenuItem(if (draft.cover == clip.source) "取消封面" else "设为封面", "movie.cover.$i") {
+                        edit { it.copy(cover = if (it.cover == clip.source) null else clip.source) }
+                    },
+                    FluentMenuItem("上移", "movie.up.$i", enabled = i > 0) { edit { it.move(i, i - 1) } },
+                    FluentMenuItem("下移", "movie.down.$i", enabled = i < draft.clips.lastIndex) { edit { it.move(i, i + 1) } },
+                    FluentMenuItem("移除", "movie.remove.$i", destructive = true) { edit { it.remove(i) } },
+                ))
+            })
             FluentInput("字幕（最多 32 字）", clip.caption, Modifier.fillMaxWidth().testTag("movie.caption.$i")) { value ->
                 edit { it.caption(i, value) }
-            }
-            FlowRow {
-                MovieButton("预览", "inspect.$i") { send(MovieAction.Inspect(clip)) }
-                MovieButton(if (draft.cover == clip.source) "取消封面" else "设为封面", "cover.$i") {
-                    edit { it.copy(cover = if (it.cover == clip.source) null else clip.source) }
-                }
-                MovieButton("上移", "up.$i", i > 0) { edit { it.move(i, i - 1) } }
-                MovieButton("下移", "down.$i", i < draft.clips.lastIndex) { edit { it.move(i, i + 1) } }
-                MovieButton("移除", "remove.$i") { edit { it.remove(i) } }
             }
         }
     }
@@ -228,13 +242,6 @@ private fun MovieSource.label(): String {
         is MovieSource.Shared -> if (album.isEmpty()) "聊天" else "相册"
     }
     return source + if (video) "视频" else "照片"
-}
-
-@Composable
-private fun MovieButton(label: String, tag: String, enabled: Boolean = true, primary: Boolean = false,
-    click: () -> Unit): Unit {
-    FluentButton(label, if (primary) ButtonStyle.Love else ButtonStyle.Tonal,
-        Modifier.heightIn(min = 48.dp).testTag("movie.$tag"), enabled = enabled, onClick = click)
 }
 
 /** 展示编辑状态，预览不需要登录、网络或存储权限。 */

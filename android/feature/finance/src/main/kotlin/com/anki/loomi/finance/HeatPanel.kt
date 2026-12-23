@@ -1,5 +1,7 @@
 package com.anki.loomi.finance
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Refresh
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -79,7 +81,7 @@ internal fun HeatRoute(ledger: State, close: () -> Unit): Unit {
 private fun HeatDays(chart: HeatChart, state: HeatState, send: (HeatIntent) -> Unit): Unit {
     val accent = LocalFluentPalette.current.primary
     val shape = remember { RoundedCornerShape(12.dp) }
-    Muted("点日期查看流水 · 数字下方 0–4 级表示当天消费相对本月峰值的高低")
+    Muted("点日期查看流水 · 0–4 级表示当天消费相对本月峰值的高低")
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp)) {
         chart.days.forEachIndexed { index, cents ->
@@ -87,10 +89,9 @@ private fun HeatDays(chart: HeatChart, state: HeatState, send: (HeatIntent) -> U
             val level = if (cents == 0L) 0 else (cents.toDouble() / chart.peak * 4).toInt().coerceAtMost(3) + 1
             val selected = state.day == day
             val description = "${state.month} ${day}日 ${state.unit} ${money(cents)}" + if (selected) " 已选择" else ""
-            FluentButton("$day\n$level 级", if (selected) ButtonStyle.Primary else ButtonStyle.Ghost,
-                Modifier.testTag("heat.day.$day").sizeIn(minWidth = 52.dp, minHeight = 52.dp)
-                    .background(accent.copy(alpha = level * .10f), shape)
-                    .semantics { contentDescription = description }) { send(HeatIntent.Day(if (selected) null else day)) }
+            FluentChip("$day · $level 级", selected, onClick = { send(HeatIntent.Day(if (selected) null else day)) },
+                Modifier.background(accent.copy(alpha = level * .10f), shape).semantics { contentDescription = description },
+                tag = "heat.day.$day")
         }
     }
 }
@@ -113,12 +114,12 @@ private fun PlaceForm(editor: PlaceEditor, state: HeatState, send: (HeatIntent) 
             else FluentInput("手填地点", editor.draft.label, Modifier.testTag("heat.label")) { send(HeatIntent.Label(it)) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("家附近", "公司附近", "商场").forEachIndexed { i, label ->
-                    Action(label, "heat.pick.$i", idle) { send(HeatIntent.Label(label)) }
+                    FluentChip(label, editor.draft.label == label, onClick = { send(HeatIntent.Label(label)) }, enabled = idle, tag = "heat.pick.$i")
                 }
-                if (editor.draft.sampled) Action("改为手填", "heat.manual", idle) { send(HeatIntent.Label("")) }
+                if (editor.draft.sampled) FluentChip("改为手填", false, onClick = { send(HeatIntent.Label("")) }, enabled = idle, tag = "heat.manual")
             }
             Muted("仅为本笔获取一次当前大致位置，坐标保留两位小数。不会开启实时共享。")
-            Action(if (state.locating) "正在定位…" else "本次定位", "heat.locate", idle, locate)
+            FluentListRow(if (state.locating) "正在定位…" else "本次定位", tag = "heat.locate", enabled = idle, onClick = locate)
             Text("将保存 · ${editor.draft.label.trim().ifBlank { "请选择或输入地点" }}")
         }
         PlaceMode.Discard -> Text("只清除本机副本，线上地点保持原样。")
@@ -131,20 +132,40 @@ private fun PlaceForm(editor: PlaceEditor, state: HeatState, send: (HeatIntent) 
     }
     FluentButton(confirm, ButtonStyle.Primary, Modifier.testTag("heat.save"),
         enabled = idle && (editor.mode != PlaceMode.Edit || editor.draft.label.isNotBlank())) { send(HeatIntent.Save) }
-    if (editor.mode == PlaceMode.Edit && idle) {
-        if (migrating) Action("保留线上，清除本机副本", "heat.discard") { send(HeatIntent.Mode(PlaceMode.Discard)) }
-        else if (row.place != null) Action("解除地点", "heat.remove") { send(HeatIntent.Mode(PlaceMode.Remove)) }
-    }
-    Action("取消", "heat.cancel", !state.busy) { send(HeatIntent.Back) }
+
 }
 
 /** 同一面板选择日期、查看所有分类环比、分地点统计和预览地点。 */
 @Composable
 internal fun HeatSheet(state: HeatState, close: () -> Unit, send: (HeatIntent) -> Unit, locate: () -> Unit): Unit {
     val editor = state.editor
-    val back: () -> Unit = { if (editor == null) close() else send(HeatIntent.Back) }
+    val onBack: (() -> Unit)? = if (editor != null && !state.busy) {
+        { send(HeatIntent.Back) }
+    } else null
+    // 地点保存和本机清理完成后才关闭编辑页，避免中途取消回执。
+    val dismiss: () -> Unit = { if (editor == null || !state.busy) close() }
     key(editor?.row?.id) {
-        FluentSheet(if (editor == null) "消费热力图" else "核对地点", back, Modifier.testTag("heat.sheet")) {
+        FluentSheet(if (editor == null) "消费热力图" else "核对地点", dismiss, Modifier.testTag("heat.sheet"),
+            onBack = onBack, headerActions = {
+                if (editor == null && state.wallet != null) {
+                    FluentIconButton(Icons.Rounded.Refresh, "刷新地点", "heat.refresh", enabled = !state.busy) {
+                        send(HeatIntent.Refresh)
+                    }
+                } else if (editor?.mode == PlaceMode.Edit && !state.busy && !state.locating) {
+                    val wallet = state.wallet
+                    val item = when {
+                        wallet?.remote != null && editor.row.id in wallet.pending ->
+                            FluentMenuItem("保留线上，清除本机副本", "heat.discard", destructive = true) {
+                                send(HeatIntent.Mode(PlaceMode.Discard))
+                            }
+                        editor.row.place != null -> FluentMenuItem("解除地点", "heat.remove", destructive = true) {
+                            send(HeatIntent.Mode(PlaceMode.Remove))
+                        }
+                        else -> null
+                    }
+                    if (item != null) FluentMoreMenu(listOf(item), tag = "heat.place.menu", label = "地点操作")
+                }
+            }) {
             if (state.error.isNotBlank()) {
                 Text(state.error, Modifier.testTag("heat.error"))
                 Action("重新加载", "heat.retry") { send(HeatIntent.Refresh) }
@@ -164,7 +185,7 @@ internal fun HeatSheet(state: HeatState, close: () -> Unit, send: (HeatIntent) -
             Muted("按账本选中月份统计，已扣除本机确认的退款和差额。返回账本可切换月份。")
             if (state.charts.size > 1) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 state.charts.keys.forEach { unit ->
-                    Action(unit, "heat.currency.$unit", state.unit != unit) { send(HeatIntent.Currency(unit)) }
+                    FluentChip(unit, state.unit == unit, onClick = { send(HeatIntent.Currency(unit)) }, tag = "heat.currency.$unit")
                 }
             }
             if (wallet != null) {
@@ -176,8 +197,8 @@ internal fun HeatSheet(state: HeatState, close: () -> Unit, send: (HeatIntent) -
                 }
                 Muted(status)
                 if (wallet.remote != null) chart.rows.filter { it.id in wallet.pending }.forEach { row ->
-                    Action("核对 ${row.day}日 ${row.category} ${money(row.net)}", "heat.review.${row.id}",
-                        wallet.editable(row.id)) { send(HeatIntent.Edit(row.id)) }
+                    FluentListRow("核对 ${row.day}日 ${row.category} ${money(row.net)}", tag = "heat.review.${row.id}",
+                        enabled = wallet.editable(row.id), showChevron = true) { send(HeatIntent.Edit(row.id)) }
                 }
             }
             HeatDays(chart, state, send)
@@ -187,12 +208,11 @@ internal fun HeatSheet(state: HeatState, close: () -> Unit, send: (HeatIntent) -
                 val rows = chart.byDay[day].orEmpty()
                 if (rows.isEmpty()) Muted("当天暂无消费")
                 rows.forEach { row ->
-                    Text("${row.time} · ${row.account} · ${row.category} ${money(row.net)} · ${row.place ?: "未标注"}")
-                    if (wallet?.editable(row.id) == true) {
-                        Action(if (row.place == null) "标注地点" else "管理地点", "heat.edit.${row.id}") {
-                            send(HeatIntent.Edit(row.id))
-                        }
-                    }
+                    val canEdit = wallet?.editable(row.id) == true
+                    FluentListRow("${row.category} · ${money(row.net)}",
+                        subtitle = "${row.time} · ${row.account} · ${row.place ?: "未标注"}",
+                        tag = "heat.edit.${row.id}", showChevron = canEdit,
+                        onClick = if (!canEdit) null else { { send(HeatIntent.Edit(row.id)) } })
                 }
             }
             Heading("分类趋势 · ${state.unit}")
@@ -207,7 +227,6 @@ internal fun HeatSheet(state: HeatState, close: () -> Unit, send: (HeatIntent) -
                 Heading("地点分布 · ${state.unit}")
                 if (chart.places.isEmpty()) Muted("本月暂无消费")
                 chart.places.forEach { (label, amount) -> Text("${label ?: "未标注"}  ${money(amount)}") }
-                Action("刷新地点", "heat.refresh", !state.busy) { send(HeatIntent.Refresh) }
             }
         }
     }

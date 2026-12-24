@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 顶星 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,28L56.2,33.1L61.7,33.6L57.5,37.2L58.8,42.6L54,39.7L49.2,42.6L50.5,37.2L46.3,33.6L51.8,33.1Z" />
+    <!-- 三层圣诞树 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,40L43,53L48,53L39,63L45,63L35,73L73,73L63,63L69,63L60,53L65,53Z" />
+    <!-- 右侧飘浮小爱心 -->
+    <path
+        android:fillColor="#CCFFFFFF"
+        android:pathData="M71,44C66,40 68,35 71,38C74,35 76,40 71,44Z" />
+    <!-- 底部双人礼盒 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M39,74h11v6h-11zM58,74h10v6h-10z" />
+</vector>

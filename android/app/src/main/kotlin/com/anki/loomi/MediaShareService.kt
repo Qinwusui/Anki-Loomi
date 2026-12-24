@@ -26,10 +26,11 @@ class MediaShareService : Service() {
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "实时陪伴与屏幕共享", NotificationManager.IMPORTANCE_LOW),
         )
+        val icon = FestivalRuntime.notificationIcon()
         val safe = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_island).setContentTitle("恋屿 · 正在共享").setOngoing(true).build()
+            .setSmallIcon(icon).setContentTitle("恋屿 · 正在共享").setOngoing(true).build()
         val notification: Notification = if (PrivateNotices.visible) NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_island)
+            .setSmallIcon(icon)
             .setContentTitle("恋屿 Loomi · 实时陪伴中")
             .setContentText("正在与伴侣共享手机音频或画面")
             .setPublicVersion(safe).setOngoing(true).build() else safe
@@ -51,6 +52,7 @@ class MediaShareService : Service() {
         private const val CHANNEL_ID = "loomi_media_share"
         private const val NOTIF_ID = 2048
         private val ready = MutableStateFlow(false)
+        val isRunning: Boolean get() = ready.value
 
         suspend fun startAndAwaitReady(context: Context): Boolean {
             ready.value = false

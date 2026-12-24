@@ -110,6 +110,7 @@ class MainActivity : ComponentActivity() {
     private val reporter: Reporter by inject()
     private val api: Api by inject()
     private val calls: Calls by inject()
+    private val festival: FestivalCoordinator by inject()
 
     private val chatAlerts: ChatAlerts by inject()
     private var deskRequest by mutableStateOf<DeskLaunch?>(null)
@@ -229,6 +230,8 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         setContent {
+            val theme by prefs.theme.collectAsStateWithLifecycle(ThemeConfig())
+            val activeFestival by festival.active.collectAsStateWithLifecycle()
             val actual by DeviceLock.state.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.CREATED)
             val state = protection.display(actual)
             val pages = rememberSaveableStateHolder()
@@ -239,7 +242,7 @@ class MainActivity : ComponentActivity() {
                 onDispose { calls.setOnSessionEnded {} }
             }
             if (state.locked) {
-                FluentGlassTheme {
+                FluentGlassTheme(theme, activeFestival) {
                     LockScreen(LockArea.App, protection::unlock, {
                         if (call.phase != Phase.Idle) Action("挂断", "lock.hang") { calls.hangUp() }
                     })
@@ -250,15 +253,16 @@ class MainActivity : ComponentActivity() {
                 LocalPickerScope provides protection::register,
                 LocalConfigureLock provides protection::configure,
             ) {
-                pages.SaveableStateProvider("main") { UnlockedContent(covered = actual != state) }
+                pages.SaveableStateProvider("main") {
+                    UnlockedContent(covered = actual != state, theme = theme, activeFestival = activeFestival)
+                }
             }
         }
     }
 
     @Composable
     /** 选择器被安全窗口遮住时不消费深链、不标记已读，验证完成再处理。 */
-    private fun UnlockedContent(covered: Boolean): Unit {
-            val theme by prefs.theme.collectAsStateWithLifecycle(ThemeConfig())
+    private fun UnlockedContent(covered: Boolean, theme: ThemeConfig, activeFestival: ActiveFestival?): Unit {
             val privacy by prefs.privacy.collectAsStateWithLifecycle(Privacy())
             val member by sync.member.collectAsStateWithLifecycle()
             val call by calls.state.collectAsStateWithLifecycle()
@@ -344,6 +348,7 @@ class MainActivity : ComponentActivity() {
             LifecycleResumeEffect(reporter) {
                 updates.foreground()
                 reporter.foreground(true)
+                scope.launch { festival.refreshFromServer() }
                 onPauseOrDispose { reporter.foreground(false) }
             }
             LifecycleResumeEffect(privacy.keepAlive, member.paired) {
@@ -370,7 +375,7 @@ class MainActivity : ComponentActivity() {
                     Toast.makeText(this@MainActivity, "对方有急事，请查看私语", Toast.LENGTH_SHORT).show()
                 }
             }
-            FluentGlassTheme(theme) {
+            FluentGlassTheme(theme, activeFestival) {
                 var minimizedCall by rememberSaveable(call.sleepId) { mutableStateOf(false) }
                 val reading by sync.reading.collectAsStateWithLifecycle()
                 val target = if (!covered && noticeOwner == member.key && noticeSeq > 0) NoticeJump(noticeSeq) {
@@ -637,7 +642,20 @@ internal enum class Tab(val label: String, val icon: ImageVector) {
     Home("此刻", Icons.Rounded.Home), Chat("聊天", Icons.Rounded.ChatBubble),
     Plaza("广场", Icons.Rounded.AutoAwesome), Finance("账本", Icons.Rounded.AccountBalanceWallet),
     Life("生活", Icons.Rounded.CalendarMonth), Anniversary("纪念", Icons.Rounded.Favorite), Me("我的", Icons.Rounded.Person),
-    Settings("设置", Icons.Rounded.Settings)
+    Settings("设置", Icons.Rounded.Settings);
+
+    fun iconFor(festival: ActiveFestival?): ImageVector = if (festival?.id == FestivalId.Christmas) {
+        when (this) {
+            Home -> ChristmasIcons.SnowCabin
+            Chat -> ChristmasIcons.FestiveChat
+            Plaza -> ChristmasIcons.StarSparkle
+            Finance -> ChristmasIcons.GiftBox
+            Life -> ChristmasIcons.PineTree
+            Anniversary -> ChristmasIcons.HollyHeart
+            Me -> ChristmasIcons.SantaHat
+            Settings -> ChristmasIcons.SnowflakeGear
+        }
+    } else icon
 }
 
 /** 手机底栏与平板侧栏共用五项，聊天和设置仍为独立页面。 */
@@ -922,7 +940,7 @@ private fun Destination(tab: Tab, active: Boolean, modifier: Modifier, click: ()
         .selectable(active, role = Role.Tab, onClick = click),
         Arrangement.spacedBy(2.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
         Box {
-            Icon(tab.icon, null, Modifier.size(21.dp), tint = color)
+            Icon(tab.iconFor(LocalFestival.current), null, Modifier.size(21.dp), tint = color)
             if (tab == Tab.Home && !active && LocalChatUnread.current > 0)
                 Box(Modifier.align(Alignment.TopEnd).offset(x = 4.dp).size(8.dp)
                     .background(p.danger, CircleShape).testTag("nav.home.unread"))

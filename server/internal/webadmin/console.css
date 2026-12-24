@@ -61,3 +61,13 @@ fieldset{border:0;min-width:0;align-content:start;border-radius:15px;background:
 #updates .updateRates,#updateDistribution{font-variant-numeric:tabular-nums}
 #updateDistribution progress{accent-color:var(--secondary);flex:1;min-width:24px}
 @media(max-width:520px){#updateTitle{width:100%}#updates article{padding:12px}#updates button,#updates #updateChannel{font-size:14px}}
+
+#festivalTheme .row{flex-wrap:wrap;gap:10px}
+#festivalTitle{margin:0 auto 0 0}
+#festivalStatus{font-size:14px;margin:6px 0 0}
+#festivalStatus:empty{display:none}
+#festivalList{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+.festivalCard{margin:0;gap:12px}
+.festivalGrid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr))}
+.festivalSummary{font-size:14px;color:var(--secondary)}
+.festivalActions{justify-content:flex-start}

@@ -165,11 +165,14 @@ class DeskWidget : GlanceAppWidget(), KoinComponent {
         provideContent {
             val lock by DeviceLock.state.collectAsState()
             val stored by widgets.frame.collectAsState()
+            val activeFestival by FestivalRuntime.active.collectAsState()
+            val christmas = activeFestival?.id == FestivalId.Christmas
             val frame = if (lock.widgets) stored else DeskFrame(label = "解锁恋屿")
             val row = frame.note
-            val color = ColorProvider(Color(0xFF812E5D))
+            val color = ColorProvider(if (christmas) Color(0xFFC42838) else Color(0xFF812E5D))
+            val surface = if (christmas) Color(0xFFFBF1EC) else Color(0xFFFFF0F6)
             val open = deskIntent(context, frame.target, DeskMode.Text)
-            Column(GlanceModifier.fillMaxSize().background(Color(0xFFFFF0F6)).cornerRadius(20.dp)
+            Column(GlanceModifier.fillMaxSize().background(surface).cornerRadius(20.dp)
                 .padding(10.dp).clickable(actionStartActivity(open)),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (row != null && row.ink.isNotEmpty()) {

@@ -15,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -119,11 +120,12 @@ private fun SettingsContent(s: State, back: () -> Unit, send: (Intent) -> Unit):
         item {
             GlassCard("个人资料", "profile") {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Box(Modifier.size(52.dp).clip(CircleShape).clickable { avatarPicker.launch(arrayOf("image/*")) }) {
-                        val avatarImg = s.avatarFile ?: LocalMyAvatarFile.current
-                        if (avatarImg != null) LoomiImage(avatarImg, "头像", Modifier.fillMaxSize(), androidx.compose.ui.layout.ContentScale.Crop)
-                        else GradientAvatar(s.nickname.ifBlank { "我" }, 52.dp)
-                    }
+                    GradientAvatar(
+                        name = s.nickname.ifBlank { "我" },
+                        size = 52.dp,
+                        onClick = { avatarPicker.launch(arrayOf("image/*")) },
+                        image = s.avatarFile ?: LocalMyAvatarFile.current,
+                    )
                     Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
                         FluentInput("昵称", nickEdit, Modifier.testTag("profile.nick")) { nickEdit = it }
                         if (s.email.isNotBlank()) Muted(s.email)
@@ -273,6 +275,8 @@ private val THEME_SWATCHES = listOf(
 @Composable
 private fun ThemeCustomizerCard(theme: ThemeConfig, onChange: (ThemeConfig) -> Unit) {
     val palette = LocalFluentPalette.current
+    val festival = LocalFestival.current
+    val locked = festival != null
     val currentHex = remember(theme.primary, palette.primary) {
         val argb = theme.primary ?: palette.primary.toArgb().toLong()
         String.format("#%06X", argb and 0xFFFFFFL)
@@ -287,59 +291,97 @@ private fun ThemeCustomizerCard(theme: ThemeConfig, onChange: (ThemeConfig) -> U
     var hue by remember(initialHue) { mutableStateOf(initialHue) }
 
     GlassCard("外观与主题色", "theme.card") {
+        if (festival != null) {
+            val subtitle = festival.restoreDate?.let { date ->
+                "预计 ${date.monthValue} 月 ${date.dayOfMonth} 日自动恢复原主题色，仍可切换浅色/深色模式"
+            } ?: "当前由管理员开启，关闭后自动恢复原主题色，仍可切换浅色/深色模式"
+            Row(
+                Modifier.fillMaxWidth()
+                    .testTag("theme.festival.banner")
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.primary.copy(alpha = 0.12f))
+                    .border(1.dp, palette.primary.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = ChristmasIcons.PineTree,
+                    contentDescription = null,
+                    tint = palette.secondary,
+                    modifier = Modifier.size(22.dp),
+                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "${festival.name}限定主题生效中",
+                        color = palette.primary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Muted(subtitle)
+                }
+            }
+        }
+
         FluentSegmentedControl(
             options = Mode.entries.map { it.label },
             selected = Mode.entries.indexOf(theme.mode),
             tags = Mode.entries.map { "theme.mode.${it.name}" },
         ) { idx -> onChange(theme.copy(mode = Mode.entries[idx])) }
 
-        Muted("精选毛玻璃主题色")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            THEME_SWATCHES.forEach { (label, argb) ->
-                val selected = (theme.primary == null && argb == 0xFFB63E7AL) || theme.primary == argb
-                Column(
-                    Modifier.clickable {
-                        val next = if (argb == 0xFFB63E7AL) theme.copy(preset = Preset.Sakura, primary = null)
-                        else theme.copy(primary = argb)
-                        onChange(next)
-                    },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Box(
-                        Modifier.size(34.dp).clip(CircleShape)
-                            .background(Color(argb))
-                            .border(if (selected) 2.5.dp else 1.dp, if (selected) palette.textPrimary else Color.White.copy(.65f), CircleShape),
-                        contentAlignment = Alignment.Center,
+        Column(
+            Modifier.fillMaxWidth().alpha(if (locked) 0.45f else 1f),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Muted("精选毛玻璃主题色")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                THEME_SWATCHES.forEach { (label, argb) ->
+                    val selected = (theme.primary == null && argb == 0xFFB63E7AL) || theme.primary == argb
+                    Column(
+                        Modifier.testTag("theme.swatch.${String.format("%06X", argb and 0xFFFFFFL)}")
+                            .clickable(enabled = !locked) {
+                                val next = if (argb == 0xFFB63E7AL) theme.copy(preset = Preset.Sakura, primary = null)
+                                else theme.copy(primary = argb)
+                                onChange(next)
+                            },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        if (selected) Icon(Icons.Rounded.Check, label, Modifier.size(16.dp), Color.White)
+                        Box(
+                            Modifier.size(34.dp).clip(CircleShape)
+                                .background(Color(argb))
+                                .border(if (selected) 2.5.dp else 1.dp, if (selected) palette.textPrimary else Color.White.copy(.65f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (selected) Icon(Icons.Rounded.Check, label, Modifier.size(16.dp), Color.White)
+                        }
+                        Text(label, fontSize = 10.5.sp, color = if (selected) palette.primary else palette.textSecondary)
                     }
-                    Text(label, fontSize = 10.5.sp, color = if (selected) palette.primary else palette.textSecondary)
                 }
             }
-        }
 
-        Muted("自定义色相")
-        FluentSlider(hue, 0f..360f, Modifier.testTag("theme.hue")) { h ->
-            hue = h
-            val argb = android.graphics.Color.HSVToColor(floatArrayOf(h, 0.66f, 0.72f)).toLong() and 0xFFFFFFFFL
-            onChange(theme.copy(primary = argb))
-        }
+            Muted("自定义色相")
+            FluentSlider(hue, 0f..360f, Modifier.testTag("theme.hue"), enabled = !locked, onChange = { h ->
+                hue = h
+                val argb = android.graphics.Color.HSVToColor(floatArrayOf(h, 0.66f, 0.72f)).toLong() and 0xFFFFFFFFL
+                onChange(theme.copy(primary = argb))
+            })
 
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FluentInput("#RRGGBB", hexInput, Modifier.weight(1f).testTag("theme.hex")) { hexInput = it }
-            val parsed = remember(hexInput) {
-                val clean = hexInput.trim().removePrefix("#")
-                clean.toLongOrNull(16)?.takeIf { clean.length == 6 && clean.first().isLetterOrDigit() }
-                    ?.let { 0xFF000000L or it }
-            }
-            val changed = parsed != null && !hexInput.trim().removePrefix("#").equals(currentHex.drop(1), ignoreCase = true)
-            FluentButton("应用", if (changed) ButtonStyle.Tonal else ButtonStyle.Ghost,
-                Modifier.testTag("theme.apply"), enabled = changed) {
-                parsed?.let { onChange(theme.copy(primary = it)) }
-            }
-            FluentButton("恢复默认", ButtonStyle.Ghost, Modifier.testTag("theme.reset")) {
-                onChange(ThemeConfig(preset = Preset.Sakura, mode = theme.mode, primary = null))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FluentInput("#RRGGBB", hexInput, Modifier.weight(1f).testTag("theme.hex"), enabled = !locked, onChange = { hexInput = it })
+                val parsed = remember(hexInput) {
+                    val clean = hexInput.trim().removePrefix("#")
+                    clean.toLongOrNull(16)?.takeIf { clean.length == 6 && clean.first().isLetterOrDigit() }
+                        ?.let { 0xFF000000L or it }
+                }
+                val changed = parsed != null && !hexInput.trim().removePrefix("#").equals(currentHex.drop(1), ignoreCase = true)
+                FluentButton("应用", if (changed && !locked) ButtonStyle.Tonal else ButtonStyle.Ghost,
+                    Modifier.testTag("theme.apply"), enabled = !locked && changed) {
+                    parsed?.let { onChange(theme.copy(primary = it)) }
+                }
+                FluentButton("恢复默认", ButtonStyle.Ghost, Modifier.testTag("theme.reset"), enabled = !locked) {
+                    onChange(ThemeConfig(preset = Preset.Sakura, mode = theme.mode, primary = null))
+                }
             }
         }
     }

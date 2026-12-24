@@ -16,6 +16,7 @@ import androidx.glance.appwidget.*
 import androidx.glance.layout.*
 import androidx.glance.text.*
 import androidx.glance.unit.ColorProvider
+import com.anki.loomi.model.FestivalId
 import com.anki.loomi.sync.Sync
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
@@ -31,8 +32,14 @@ class IslandWidget(private val wide: Boolean) : GlanceAppWidget(), KoinComponent
             val current by sync.member.collectAsState()
             val city by sync.widgetCity.collectAsState()
             val lock by DeviceLock.state.collectAsState()
+            val activeFestival by FestivalRuntime.active.collectAsState()
+            val christmas = activeFestival?.id == FestivalId.Christmas
+            val surfaceBg = if (christmas) Color(0xFFFBF1EC) else Color(0xFFFFF0F6)
+            val accentColor = if (christmas) Color(0xFFC42838) else Color(0xFFD9468F)
+            val titleInk = if (christmas) Color(0xFF292E38) else Color(0xFF1B1E24)
+            val subInk = if (christmas) Color(0xFF1E6B4B) else Color(0xFF5A6475)
             if (!lock.widgets) {
-                Box(GlanceModifier.fillMaxSize().background(Color(0xFFFFF0F6))
+                Box(GlanceModifier.fillMaxSize().background(surfaceBg)
                     .clickable(actionStartActivity<MainActivity>()), contentAlignment = Alignment.Center) {
                     Text("解锁恋屿")
                 }
@@ -57,14 +64,14 @@ class IslandWidget(private val wide: Boolean) : GlanceAppWidget(), KoinComponent
             } catch (_: java.time.DateTimeException) { null }
 
             Row(
-                GlanceModifier.fillMaxSize().background(Color(0xFFFFF0F6)).cornerRadius(20.dp).padding(16.dp)
+                GlanceModifier.fillMaxSize().background(surfaceBg).cornerRadius(20.dp).padding(16.dp)
                     .clickable(actionStartActivity<MainActivity>()),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(GlanceModifier.defaultWeight(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "恋屿 · $partnerName",
-                        style = TextStyle(color = ColorProvider(Color(0xFFD9468F)), fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                        if (christmas) "恋屿 · 圣诞 · $partnerName" else "恋屿 · $partnerName",
+                        style = TextStyle(color = ColorProvider(accentColor), fontSize = 13.sp, fontWeight = FontWeight.Bold),
                     )
                     Spacer(GlanceModifier.height(4.dp))
                     Text(
@@ -72,7 +79,7 @@ class IslandWidget(private val wide: Boolean) : GlanceAppWidget(), KoinComponent
                         modifier = if (days == null || owner.isBlank()) GlanceModifier else GlanceModifier.clickable(
                             actionStartActivity(dateIntent(Intent(context, MainActivity::class.java), owner))
                         ),
-                        style = TextStyle(color = ColorProvider(Color(0xFF1B1E24)), fontSize = 22.sp, fontWeight = FontWeight.Bold),
+                        style = TextStyle(color = ColorProvider(titleInk), fontSize = 22.sp, fontWeight = FontWeight.Bold),
                     )
                     Spacer(GlanceModifier.height(4.dp))
                     val sub = when {
@@ -80,17 +87,17 @@ class IslandWidget(private val wide: Boolean) : GlanceAppWidget(), KoinComponent
                         loveStart.isNotBlank() -> "始于 $loveStart"
                         else -> "记录我们的日常"
                     }
-                    Text(sub, style = TextStyle(color = ColorProvider(Color(0xFF5A6475)), fontSize = 11.sp))
+                    Text(sub, style = TextStyle(color = ColorProvider(subInk), fontSize = 11.sp))
                 }
                 if (wide) {
                     Spacer(GlanceModifier.width(12.dp))
                     Column(
-                        GlanceModifier.background(Color(0xFFFFFFFF)).cornerRadius(14.dp).padding(10.dp),
+                        GlanceModifier.background(if (christmas) Color(0xFFFFFBF8) else Color(0xFFFFFFFF)).cornerRadius(14.dp).padding(10.dp),
                         horizontalAlignment = Alignment.End,
                     ) {
                         Text(
                             partnerCity.ifBlank { "城市未共享" },
-                            style = TextStyle(color = ColorProvider(Color(0xFF1B1E24)), fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                            style = TextStyle(color = ColorProvider(titleInk), fontSize = 12.sp, fontWeight = FontWeight.Bold),
                         )
                         if (partnerWeather.isNotBlank()) {
                             Text(
@@ -101,7 +108,7 @@ class IslandWidget(private val wide: Boolean) : GlanceAppWidget(), KoinComponent
                         if (partnerBattery > 0) {
                             Text(
                                 "电量 $partnerBattery%",
-                                style = TextStyle(color = ColorProvider(Color(0xFF107C10)), fontSize = 11.sp, fontWeight = FontWeight.Medium),
+                                style = TextStyle(color = ColorProvider(Color(0xFF1E6B4B)), fontSize = 11.sp, fontWeight = FontWeight.Medium),
                             )
                         }
                     }

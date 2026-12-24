@@ -36,6 +36,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.*
+import com.anki.loomi.model.FestivalId
 import java.io.File
 
 enum class Tone { Primary, Love, Success, Warning, Danger }
@@ -127,7 +128,17 @@ fun FluentTopBar(title: String, subtitle: String, modifier: Modifier = Modifier,
     Row(modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         leading()
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(title, fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.Bold)
+                if (LocalFestival.current?.id == FestivalId.Christmas) {
+                    Icon(
+                        imageVector = ChristmasIcons.HollyEmblem,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = LocalFluentPalette.current.primary.copy(alpha = 0.82f),
+                    )
+                }
+            }
             if (subtitle.isNotBlank()) Muted(subtitle)
         }
         trailing()
@@ -147,15 +158,29 @@ fun GradientAvatar(
     image: File? = null,
 ): Unit {
     val p = LocalFluentPalette.current
-    Box(modifier.size(size).clip(CircleShape)
-        .background(Brush.linearGradient(listOf(p.primary, p.loveAccent)))
-        .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier),
-        contentAlignment = Alignment.Center) {
-        if (image != null && image.exists()) {
-            LoomiImage(image, name, Modifier.fillMaxSize(), ContentScale.Crop)
-        } else if (name.isBlank()) Icon(Icons.Rounded.Favorite, null, tint = Color.White)
-        else Text(name.substring(0, name.offsetByCodePoints(0, 1)), color = Color.White,
-            fontWeight = FontWeight.Bold, fontSize = (size.value * .38f).sp)
+    val christmas = LocalFestival.current?.id == FestivalId.Christmas
+    Box(
+        modifier.size(size)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier),
+    ) {
+        Box(
+            Modifier.matchParentSize().clip(CircleShape)
+                .background(Brush.linearGradient(listOf(p.primary, p.loveAccent))),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (image != null && image.exists()) {
+                LoomiImage(image, name, Modifier.fillMaxSize(), ContentScale.Crop)
+            } else if (name.isBlank()) Icon(Icons.Rounded.Favorite, null, tint = Color.White)
+            else Text(name.substring(0, name.offsetByCodePoints(0, 1)), color = Color.White,
+                fontWeight = FontWeight.Bold, fontSize = (size.value * .38f).sp)
+        }
+        if (christmas) {
+            SantaHatOverlay(
+                Modifier.align(Alignment.TopEnd)
+                    .size(size * 0.48f)
+                    .offset(x = size * 0.12f, y = -(size * 0.18f)),
+            )
+        }
     }
 }
 
@@ -336,26 +361,27 @@ fun FluentSegmentedControl(options: List<String>, selected: Int, modifier: Modif
 /** 受控文本框。密码使用安全输入组件，避免将密码写入可保存状态。 */
 @Composable
 fun FluentInput(label: String, value: String, modifier: Modifier = Modifier, secret: Boolean = false,
-    lines: Int = 1, trailing: (@Composable () -> Unit)? = null, onChange: (String) -> Unit): Unit {
-    InputField(label, value, modifier, secret, lines, trailing, onChange, null, null)
+    lines: Int = 1, trailing: (@Composable () -> Unit)? = null, enabled: Boolean = true,
+    onChange: (String) -> Unit): Unit {
+    InputField(label, value, modifier, secret, lines, trailing, enabled, onChange, null, null)
 }
 
 /** 指令补全需要显式控制光标；纯文本输入仍使用原有 String 重载。 */
 @Composable
 fun FluentInput(label: String, value: TextFieldValue, modifier: Modifier = Modifier, lines: Int = 1,
-    onChange: (TextFieldValue) -> Unit): Unit {
-    InputField(label, value.text, modifier, false, lines, null, {}, value, onChange)
+    enabled: Boolean = true, onChange: (TextFieldValue) -> Unit): Unit {
+    InputField(label, value.text, modifier, false, lines, null, enabled, {}, value, onChange)
 }
 
 @Composable
 private fun InputField(label: String, value: String, modifier: Modifier, secret: Boolean, lines: Int,
-    trailing: (@Composable () -> Unit)?, onChange: (String) -> Unit,
+    trailing: (@Composable () -> Unit)?, enabled: Boolean, onChange: (String) -> Unit,
     editor: TextFieldValue?, onSelectionChange: ((TextFieldValue) -> Unit)?) {
     val p = LocalFluentPalette.current
     val shape = RoundedCornerShape(16.dp)
-    val style = TextStyle(color = p.textPrimary, fontSize = 13.sp, lineHeight = 20.sp)
-    val field = modifier.fillMaxWidth().clip(shape).background(p.cardSurface.copy(.78f))
-        .border(1.dp, p.borderHighlight.copy(.45f), shape)
+    val style = TextStyle(color = if (enabled) p.textPrimary else p.textSecondary.copy(.6f), fontSize = 13.sp, lineHeight = 20.sp)
+    val field = modifier.fillMaxWidth().clip(shape).background(p.cardSurface.copy(if (enabled) .78f else .42f))
+        .border(1.dp, p.borderHighlight.copy(if (enabled) .45f else .22f), shape)
         .semantics { contentDescription = label }.padding(12.dp, 10.dp)
     val decorate: @Composable (@Composable () -> Unit) -> Unit = { inner ->
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -373,13 +399,13 @@ private fun InputField(label: String, value: String, modifier: Modifier, secret:
         LaunchedEffect(value) {
             if (value.isEmpty() && state.text.isNotEmpty()) state.setTextAndPlaceCursorAtEnd("")
         }
-        BasicSecureTextField(state, modifier = field, textStyle = style, cursorBrush = SolidColor(p.primary),
+        BasicSecureTextField(state, modifier = field, enabled = enabled, textStyle = style, cursorBrush = SolidColor(p.primary),
             decorator = { decorate(it) })
     } else if (editor != null && onSelectionChange != null) {
-        BasicTextField(editor, onSelectionChange, field, textStyle = style, singleLine = lines == 1, maxLines = lines,
+        BasicTextField(editor, onSelectionChange, field, enabled = enabled, textStyle = style, singleLine = lines == 1, maxLines = lines,
             cursorBrush = SolidColor(p.primary), decorationBox = decorate)
     } else {
-        BasicTextField(value, onChange, field, textStyle = style, singleLine = lines == 1, maxLines = lines,
+        BasicTextField(value, onChange, field, enabled = enabled, textStyle = style, singleLine = lines == 1, maxLines = lines,
             cursorBrush = SolidColor(p.primary), decorationBox = decorate)
     }
 }
@@ -471,11 +497,22 @@ fun BigMetric(text: String, modifier: Modifier = Modifier, color: Color = LocalF
     Text(text, modifier, style = TextStyle(color = color, fontWeight = FontWeight.Bold, fontSize = 28.sp, lineHeight = 34.sp, platformStyle = safePlatform))
 
 /** 微软 Fluent 细轨圆形滑块，对齐 HTML 原型手感。 */
+/** 微软 Fluent 细轨圆形滑块，兼容既有四参数位置调用。 */
 @Composable
 fun FluentSlider(
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     modifier: Modifier = Modifier,
+    onChange: (Float) -> Unit,
+): Unit = FluentSlider(value, range, modifier, enabled = true, onChange = onChange)
+
+/** 支持禁用状态的 Fluent 细轨圆形滑块。 */
+@Composable
+fun FluentSlider(
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    modifier: Modifier,
+    enabled: Boolean,
     onChange: (Float) -> Unit,
 ): Unit {
     val p = LocalFluentPalette.current
@@ -485,35 +522,39 @@ fun FluentSlider(
     val latestOnChange by rememberUpdatedState(onChange)
 
     fun updateByX(x: Float) {
+        if (!enabled) return
         val ratio = (x / widthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
         latestOnChange(range.start + span * ratio)
     }
 
+    val gestures = if (enabled) {
+        Modifier.pointerInput(range) {
+            detectTapGestures { offset -> updateByX(offset.x) }
+        }.pointerInput(range) {
+            detectHorizontalDragGestures { change, _ ->
+                change.consume()
+                updateByX(change.position.x)
+            }
+        }
+    } else Modifier
+
     Box(
         modifier.fillMaxWidth().height(32.dp)
             .onSizeChanged { widthPx = it.width.toFloat() }
-            .pointerInput(range) {
-                detectTapGestures { offset -> updateByX(offset.x) }
-            }
-            .pointerInput(range) {
-                detectHorizontalDragGestures { change, _ ->
-                    change.consume()
-                    updateByX(change.position.x)
-                }
-            },
+            .then(gestures),
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(p.textPrimary.copy(.10f)))
         Box(Modifier.fillMaxWidth(fraction).height(6.dp).clip(CircleShape)
-            .background(Brush.horizontalGradient(listOf(p.primary, p.loveAccent))))
+            .background(Brush.horizontalGradient(listOf(p.primary.copy(if (enabled) 1f else .38f), p.loveAccent.copy(if (enabled) 1f else .38f)))))
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val thumbSize = 20.dp
             val travel = (maxWidth - thumbSize).coerceAtLeast(0.dp)
             Box(
                 Modifier.offset(x = travel * fraction).size(thumbSize)
-                    .shadow(4.dp, CircleShape, false, Color.Black.copy(.2f), Color.Black.copy(.2f))
-                    .clip(CircleShape).background(Color.White)
-                    .border(2.dp, p.primary, CircleShape),
+                    .shadow(if (enabled) 4.dp else 0.dp, CircleShape, false, Color.Black.copy(.2f), Color.Black.copy(.2f))
+                    .clip(CircleShape).background(if (enabled) Color.White else p.cardSurface)
+                    .border(2.dp, p.primary.copy(if (enabled) 1f else .4f), CircleShape),
             )
         }
     }

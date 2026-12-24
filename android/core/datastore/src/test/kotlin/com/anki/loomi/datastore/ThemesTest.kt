@@ -32,4 +32,29 @@ class ThemesTest {
         second.save(ThemeConfig())
         assertEquals(ThemeConfig(), second.values.first())
     }
+
+    @Test fun savesFestivalConfigIndependentlyFromPersonalTheme() = runTest {
+        val file = folder.root.resolve("festival.preferences_pb")
+        fun storage() = OkioStorage(FileSystem.SYSTEM, PreferencesSerializer, producePath = { file.toOkioPath() })
+        val firstJob = SupervisorJob(coroutineContext.job)
+        val ds = PreferenceDataStoreFactory.create(storage(), scope = CoroutineScope(coroutineContext + firstJob))
+        val themes = Themes(ds)
+        val festivals = FestivalPreferences(ds)
+
+        val personal = ThemeConfig(Preset.Sky, Mode.Dark, primary = 0xFF0078D4L)
+        themes.save(personal)
+        assertEquals(defaultFestivalConfig(), festivals.values.first())
+
+        val override = FestivalConfig(
+            version = 1,
+            updatedAt = 1798080000L,
+            festivals = listOf(defaultChristmasRule().copy(mode = FestivalMode.ForceOn, daysBefore = 5)),
+        )
+        festivals.save(override)
+        firstJob.cancelAndJoin()
+
+        val reopened = PreferenceDataStoreFactory.create(storage(), scope = backgroundScope)
+        assertEquals(personal, Themes(reopened).values.first())
+        assertEquals(override, FestivalPreferences(reopened).values.first())
+    }
 }

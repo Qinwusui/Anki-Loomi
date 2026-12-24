@@ -144,6 +144,11 @@ class Api(private val vault: Vault, private val io: CoroutineDispatcher,
     suspend fun register(value: Credentials): Accepted = rawAuth("register", value)
     suspend fun reset(value: Credentials): Accepted = rawAuth("reset-password", value)
 
+    /** 公开只读拉取节日主题窗口配置，供登录页及后台调度任务免登录调用。 */
+    suspend fun festivalTheme(): FestivalConfig = withContext(io) {
+        decode(client.get("$base/api/v1/theme/festival"))
+    }
+
     suspend fun login(email: String, password: String) {
         val credentials = Credentials(email, password, deviceId = vault.deviceId(),
             deviceName = Build.MODEL, deviceOs = "Android " + Build.VERSION.RELEASE)

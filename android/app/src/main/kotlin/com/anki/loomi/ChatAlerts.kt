@@ -178,7 +178,7 @@ internal class ChatAlerts(private val context: Context) {
         val preview = if (card != null) generic else if (nudge) "对方想你了" else summarizeQuote(message).first
         // 公开版与解锁版必须使用独立实例，避免系统复制通知时递归引用自身。
         fun builder(): Notification.Builder = Notification.Builder(context, channel)
-            .setSmallIcon(R.drawable.ic_island)
+            .setSmallIcon(FestivalRuntime.notificationIcon())
             .setOnlyAlertOnce(quiet)
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setContentIntent(tap)

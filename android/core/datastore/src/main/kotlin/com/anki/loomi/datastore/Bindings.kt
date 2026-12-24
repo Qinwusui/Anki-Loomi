@@ -10,5 +10,6 @@ class DatastoreBindings : KoinModuleProvider {
         single { SecureStore(get()) }
         single<Vault> { get<SecureStore>() }
         single<PreferencesStore> { get<SecureStore>() }
+        single<FestivalStore> { get<SecureStore>() }
     }
 }

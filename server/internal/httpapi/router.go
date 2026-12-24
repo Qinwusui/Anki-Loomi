@@ -147,6 +147,7 @@ func (a *API) Router() *gin.Engine {
 	r.GET("/console.css", func(c *gin.Context) { c.Data(200, "text/css", webadmin.CSS) })
 	r.GET("/health", route(a.health))
 	v := r.Group("/api/v1")
+	v.GET("/theme/festival", route(a.publicFestivalTheme))
 	for _, name := range []string{"login", "refresh", "register", "reset-password", "send-code"} {
 		v.POST("/auth/"+name, route(func(c *gin.Context) (any, error) { return a.auth(c, name) }))
 	}
@@ -210,6 +211,8 @@ func (a *API) Router() *gin.Engine {
 	admin.GET("/health", route(a.health))
 	admin.GET("/settings", route(a.settings))
 	admin.PUT("/settings", route(a.settings))
+	admin.GET("/festival-theme", route(a.adminFestivalTheme))
+	admin.PUT("/festival-theme", route(a.adminFestivalTheme))
 	admin.GET("/life-ai", route(a.lifeAdmin))
 	admin.PUT("/life-ai", route(a.lifeAdmin))
 	admin.GET("/finance-ai", route(a.financeAIAdmin))

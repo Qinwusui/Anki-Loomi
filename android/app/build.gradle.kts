@@ -105,6 +105,7 @@ dependencies {
     implementation(libs.nav)
     implementation(libs.navvm)
     implementation(libs.glance)
+    implementation(libs.work)
     debugImplementation(libs.tooling)
     testImplementation(libs.junit)
     testImplementation(libs.mockito)

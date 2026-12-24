@@ -50,6 +50,7 @@ import java.io.File
 import kotlin.random.Random
 
 val LocalTheme: ProvidableCompositionLocal<ThemeConfig> = compositionLocalOf { ThemeConfig() }
+val LocalFestival: ProvidableCompositionLocal<ActiveFestival?> = compositionLocalOf { null }
 val LocalMember: ProvidableCompositionLocal<Membership> = compositionLocalOf { Membership() }
 val LocalMediaLoader: ProvidableCompositionLocal<(String) -> File?> = compositionLocalOf { { null } }
 /** 聊天图片列表只取缩略图，点击时交给消息宿主按原始 ID 加载大图。 */
@@ -84,7 +85,44 @@ data class FluentPalette(
 )
 
 /** 根据主色与明暗模式推导出和谐的微软云母毛玻璃色板。默认 Sakura 未自定义时精确匹配核准色板。 */
-fun fluentPalette(config: ThemeConfig, dark: Boolean): FluentPalette {
+fun fluentPalette(config: ThemeConfig, dark: Boolean): FluentPalette =
+    fluentPalette(config, dark, festival = null)
+
+/** 叠加节日限定主题色板，不篡改用户已保存的个人 [ThemeConfig]。 */
+fun fluentPalette(config: ThemeConfig, dark: Boolean, festival: ActiveFestival?): FluentPalette {
+    if (festival?.id == FestivalId.Christmas) {
+        return if (dark) FluentPalette(
+            primary = Color(0xFFFF6B78),
+            secondary = Color(0xFF3E9E75),
+            loveAccent = Color(0xFFF5C469),
+            micaStart = Color(0xFF1D1016),
+            micaEnd = Color(0xFF0E1D18),
+            acrylicSurface = Color(0xFF1E242B),
+            cardSurface = Color(0xFF262D35),
+            textPrimary = Color(0xFFF4F6FA),
+            textSecondary = Color(0xFFB4BECB),
+            success = Color(0xFF54B054),
+            warning = Color(0xFFFAA06B),
+            danger = Color(0xFFFF6B78),
+            borderHighlight = Color.White,
+            dark = true,
+        ) else FluentPalette(
+            primary = Color(0xFFC42838),
+            secondary = Color(0xFF1E6B4B),
+            loveAccent = Color(0xFFC88A2B),
+            micaStart = Color(0xFFFBF1EC),
+            micaEnd = Color(0xFFEEF4EE),
+            acrylicSurface = Color(0xFFFAF6F3),
+            cardSurface = Color(0xFFFFFBF8),
+            textPrimary = Color(0xFF292E38),
+            textSecondary = Color(0xFF5A6475),
+            success = Color(0xFF1E6B4B),
+            warning = Color(0xFFC87A19),
+            danger = Color(0xFFC50F1F),
+            borderHighlight = Color.White,
+            dark = false,
+        )
+    }
     if (config.primary == null && config.preset == Preset.Sakura) {
         return if (dark) FluentPalette(
             primary = Color(0xFFEE5899),
@@ -170,15 +208,21 @@ val LocalFluentPalette: ProvidableCompositionLocal<FluentPalette> = compositionL
     fluentPalette(ThemeConfig(), false)
 }
 
-/** 保留系统字体倍率，页面与弹层共享同一套颜色，支持设置页自定义主题色与明暗模式。 */
+/** 保留系统字体倍率，页面与弹层共享同一套颜色，支持设置页自定义主题色、明暗模式与节日限定主题覆盖。 */
 @Composable
-fun FluentGlassTheme(config: ThemeConfig = ThemeConfig(), content: @Composable () -> Unit): Unit {
+fun FluentGlassTheme(
+    config: ThemeConfig = ThemeConfig(),
+    festival: ActiveFestival? = null,
+    content: @Composable () -> Unit,
+): Unit {
     val dark = when (config.mode) {
         Mode.Light -> false
         Mode.Dark -> true
         Mode.System -> isSystemInDarkTheme()
     }
-    val p = remember(config.preset, config.primary, config.accent, dark) { fluentPalette(config, dark) }
+    val p = remember(config.preset, config.primary, config.accent, dark, festival?.id) {
+        fluentPalette(config, dark, festival)
+    }
     val scheme = remember(p) {
         val base = if (dark) darkColorScheme() else lightColorScheme()
         base.copy(primary = p.primary, secondary = p.secondary, tertiary = p.loveAccent,
@@ -189,6 +233,7 @@ fun FluentGlassTheme(config: ThemeConfig = ThemeConfig(), content: @Composable (
     }
     val density = LocalDensity.current
     CompositionLocalProvider(LocalTheme provides config,
+        LocalFestival provides festival,
         LocalFluentPalette provides p, LocalContentColor provides p.textPrimary,
         LocalDensity provides Density(density.density, density.fontScale * config.font)) {
         MaterialTheme(colorScheme = scheme, shapes = Shapes(extraLarge = RoundedCornerShape(23.dp)),
@@ -203,19 +248,25 @@ fun FluentGlassTheme(config: ThemeConfig = ThemeConfig(), content: @Composable (
 @Composable
 fun MicaBackdrop(modifier: Modifier = Modifier, content: @Composable () -> Unit): Unit {
     val p = LocalFluentPalette.current
+    val festival = LocalFestival.current
     val haze = rememberHazeState()
     CompositionLocalProvider(LocalGlass provides haze) {
         Box(modifier) {
-            Canvas(Modifier.matchParentSize().hazeSource(haze)) {
-                drawRect(Brush.linearGradient(listOf(p.micaStart, p.micaEnd),
-                    end = Offset(size.width * .58f, size.height)))
-                fun glow(color: Color, x: Float, y: Float, radius: Float) {
-                    drawRect(Brush.radialGradient(listOf(color, color.copy(alpha = 0f)),
-                        Offset(size.width * x, size.height * y), size.maxDimension * radius))
+            Box(Modifier.matchParentSize().hazeSource(haze)) {
+                Canvas(Modifier.fillMaxSize()) {
+                    drawRect(Brush.linearGradient(listOf(p.micaStart, p.micaEnd),
+                        end = Offset(size.width * .58f, size.height)))
+                    fun glow(color: Color, x: Float, y: Float, radius: Float) {
+                        drawRect(Brush.radialGradient(listOf(color, color.copy(alpha = 0f)),
+                            Offset(size.width * x, size.height * y), size.maxDimension * radius))
+                    }
+                    glow(p.primary.copy(.26f), .18f, .15f, .48f)
+                    glow(p.loveAccent.copy(.24f), .86f, .22f, .44f)
+                    glow(p.secondary.copy(.22f), .60f, .82f, .50f)
                 }
-                glow(p.primary.copy(.26f), .18f, .15f, .48f)
-                glow(p.loveAccent.copy(.24f), .86f, .22f, .44f)
-                glow(p.secondary.copy(.22f), .60f, .82f, .50f)
+                if (festival?.id == FestivalId.Christmas) {
+                    ChristmasBackdropLayer(dark = p.dark, animate = true, modifier = Modifier.fillMaxSize())
+                }
             }
             content()
         }
@@ -279,7 +330,23 @@ fun GlassCard(title: String, tag: String, modifier: Modifier = Modifier, overlay
 @Composable
 fun HeroGlassCard(tag: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit): Unit {
     val p = LocalFluentPalette.current
-    GlassCard("", tag, modifier, overlay = Brush.linearGradient(listOf(p.primary.copy(.22f), p.loveAccent.copy(.20f))), content = content)
+    val christmas = LocalFestival.current?.id == FestivalId.Christmas
+    GlassSurface(
+        modifier.fillMaxWidth().testTag(tag),
+        overlay = Brush.linearGradient(listOf(p.primary.copy(if (christmas) .24f else .22f), p.loveAccent.copy(if (christmas) .22f else .20f))),
+    ) {
+        Box(Modifier.fillMaxWidth()) {
+            if (christmas) {
+                Icon(
+                    imageVector = ChristmasIcons.HollyEmblem,
+                    contentDescription = null,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(10.dp).size(22.dp),
+                    tint = p.loveAccent.copy(alpha = 0.55f),
+                )
+            }
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp), content = content)
+        }
+    }
 }
 
 @Composable

@@ -48,6 +48,14 @@ async function login(t, role = 'admin') {
     if (url.endsWith('/devices')) return route.fulfill({json:[]});
     if (url.endsWith('/admin/finance-ai')) return route.fulfill({json:{accounts:[]}});
     if (url.endsWith('/admin/life-ai')) return route.fulfill({json:{features:[]}});
+    if (url.endsWith('/admin/festival-theme')) {
+      calls.push(req);
+      if (req.method() === 'PUT') {
+        const saved = {...req.postDataJSON(), updated_at: 1798080000};
+        return route.fulfill({json: saved});
+      }
+      return route.fulfill({json:{version:1,updated_at:0,festivals:[{id:'christmas',name:'圣诞节',mode:'auto',month:12,day:25,days_before:3,days_after:3}]}});
+    }
     if (url.startsWith(prefix)) {
       calls.push(req);
       if (!req.headers().authorization) return route.fulfill({status:401,json:{}});
@@ -78,7 +86,22 @@ async function login(t, role = 'admin') {
 test('regular accounts never see or request release data', async t => {
   const {page,calls} = await login(t,'user');
   assert.equal(await page.isVisible('#updates'), false);
+  assert.equal(await page.isVisible('#festivalTheme'), false);
   assert.equal(calls.length,0);
+});
+
+test('festival theme card displays default window and submits admin updates', async t => {
+  const {page,calls} = await login(t);
+  await page.waitForSelector('#festivalTheme:not([hidden])');
+  assert.match(await page.textContent('.festivalSummary'), /12 月 22 日 ～ 12 月 28 日/);
+  await page.selectOption('#festivalList [name=mode]', 'force_on');
+  await page.fill('#festivalList [name=days_before]', '4');
+  await page.click('#festivalSave');
+  await page.waitForFunction(() => document.querySelector('#festivalStatus').textContent.includes('已保存'));
+  const putReq = calls.find(r => r.url().endsWith('/admin/festival-theme') && r.method() === 'PUT');
+  assert.deepEqual(putReq.postDataJSON().festivals[0], {
+    id:'christmas',name:'圣诞节',mode:'force_on',month:12,day:25,days_before:4,days_after:3
+  });
 });
 
 test('channel switches isolate reports, failure counts and version distribution', async t => {

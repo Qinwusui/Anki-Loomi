@@ -23,7 +23,7 @@ for(const [title,...items] of groups){
 }
 function notice(text='',error=false){$('notice').textContent=text;$('notice').classList.toggle('error',error)}
 function reset(){
- clearUpdates();clearFinance();session=null;$('panel').hidden=$('logout').hidden=true;$('login').hidden=false;
+ clearUpdates();clearFinance();clearFestival();session=null;$('panel').hidden=$('logout').hidden=true;$('login').hidden=false;
  $('settings').reset();$('devices').replaceChildren();$('signin').reset();
 }
 async function api(path,method='GET',data,signal){
@@ -44,6 +44,7 @@ async function api(path,method='GET',data,signal){
   throw Error(({400:invalid,403:'仅管理员可操作',404:'版本不存在，请刷新',409:'版本号重复或状态已变化，请刷新后检查',
    413:'文件超出上传限制',429:'尝试频繁，请稍后重试',503:'更新服务不可用，请检查渠道签名证书和存储配置'})[r.status]||'版本服务暂不可用');
  }
+ if(!r.ok&&path==='/admin/festival-theme'&&r.status===400)throw Error('请检查节日日期、天数范围或自定义起止日期');
  if(!r.ok&&path==='/admin/life-ai'&&r.status===400)throw Error('请检查功能开关');
  if(!r.ok&&path.startsWith('/admin/finance-ai')&&r.status===404)throw Error('账号不存在，请刷新后重试');
  if(!r.ok)throw Error(({400:'请检查填写内容及端口',403:'无权执行此操作',404:'设备已离线，请刷新',429:'尝试频繁，请稍后重试'})[r.status]||'服务暂不可用');
@@ -75,7 +76,132 @@ async function refresh(){
   const cell=document.createElement('div'),val=document.createElement('b');cell.textContent=k;val.textContent=v;cell.append(val);$('metrics').append(cell);
  }
  await refreshFinance();
+ await refreshFestival();
 }
+/** @typedef {{id:string,name:string,mode:'auto'|'force_on'|'off',month:number,day:number,days_before:number,days_after:number,start_date?:string,end_date?:string}} FestivalRule */
+/** @type {{version:number,updated_at:number,festivals:FestivalRule[]}|null} */
+let festivalState=null;
+let festivalRequest;
+/** Reset festival controls and abort in-flight admin requests on logout. */
+function clearFestival(){
+ festivalRequest?.abort();
+ festivalRequest=null;
+ festivalState=null;
+ $('festivalTheme').hidden=true;
+ $('festivalStatus').textContent='';
+ $('festivalList').replaceChildren();
+}
+/** Format a concise preview of the effective window for one rule.
+ * @param {HTMLFieldSetElement} card
+ * @param {FestivalRule} rule
+ */
+function updateFestivalSummary(card,rule){
+ const mode=card.elements?.mode?.value??card.querySelector('[name=mode]').value;
+ const start=card.querySelector('[name=start_date]').value.trim();
+ const end=card.querySelector('[name=end_date]').value.trim();
+ const month=Number(card.querySelector('[name=month]').value)||rule.month;
+ const day=Number(card.querySelector('[name=day]').value)||rule.day;
+ const before=Math.max(0,Number(card.querySelector('[name=days_before]').value)||0);
+ const after=Math.max(0,Number(card.querySelector('[name=days_after]').value)||0);
+ const summary=card.querySelector('.festivalSummary');
+ if(mode==='force_on'){summary.textContent='当前为强制开启模式，将持续展示节日主题直至管理员改回。';return}
+ if(mode==='off'){summary.textContent='当前为强制关闭模式，所有客户端将恢复个人主题色。';return}
+ if(start&&end){summary.textContent=`自定义窗口：${start} ～ ${end} 生效（含首尾两天）。`;return}
+ const anchor=new Date(Date.UTC(2026,month-1,day));
+ const first=new Date(anchor.getTime()-before*86400000);
+ const last=new Date(anchor.getTime()+after*86400000);
+ const restore=new Date(anchor.getTime()+(after+1)*86400000);
+ const fmt=d=>`${d.getUTCMonth()+1} 月 ${d.getUTCDate()} 日`;
+ summary.textContent=`自动窗口：每年 ${fmt(first)} ～ ${fmt(last)} 生效，${fmt(restore)} 自动恢复。`;
+}
+/** Populate festival rule cards from authoritative server state.
+ * @param {{version:number,updated_at:number,festivals:FestivalRule[]}} data
+ */
+function renderFestival(data){
+ festivalState=data;
+ const list=$('festivalList');
+ list.replaceChildren();
+ for(const rule of data.festivals||[]){
+  const card=$('festivalRuleCard').content.querySelector('fieldset').cloneNode(true);
+  card.dataset.festivalId=rule.id;
+  card.querySelector('legend').textContent=`${rule.name} · ${rule.id}`;
+  card.querySelector('[name=mode]').value=rule.mode;
+  card.querySelector('[name=month]').value=String(rule.month);
+  card.querySelector('[name=day]').value=String(rule.day);
+  card.querySelector('[name=days_before]').value=String(rule.days_before);
+  card.querySelector('[name=days_after]').value=String(rule.days_after);
+  card.querySelector('[name=start_date]').value=rule.start_date||'';
+  card.querySelector('[name=end_date]').value=rule.end_date||'';
+  for(const input of card.querySelectorAll('input,select')){
+   input.addEventListener('input',()=>updateFestivalSummary(card,rule));
+   input.addEventListener('change',()=>updateFestivalSummary(card,rule));
+  }
+  updateFestivalSummary(card,rule);
+  list.append(card);
+ }
+ $('festivalTheme').hidden=false;
+}
+/** Load the current festival theme rules for administrators.
+ * @returns {Promise<void>}
+ */
+async function refreshFestival(){
+ if(!admin||!session)return;
+ festivalRequest?.abort();
+ festivalRequest=new AbortController();
+ const {signal}=festivalRequest;
+ $('festivalTheme').hidden=false;
+ $('festivalStatus').textContent='正在加载…';
+ try{
+  const data=await api('/admin/festival-theme','GET',undefined,signal);
+  if(signal.aborted)return;
+  renderFestival(data);
+  $('festivalStatus').textContent=data.updated_at?`上次更新：${new Date(data.updated_at*1000).toLocaleString('zh-CN')}`:'当前使用默认配置';
+ }catch(err){
+  if(!signal.aborted&&err.name!=='AbortError')$('festivalStatus').textContent=err.message;
+ }
+}
+/** Collect edited rules from DOM without mutating unknown IDs.
+ * @returns {{version:number,updated_at:number,festivals:FestivalRule[]}}
+ */
+function readFestivalForm(){
+ const base=festivalState?.festivals||[];
+ const cards=Array.from($('festivalList').querySelectorAll('fieldset.festivalCard'));
+ return {
+  version:1,
+  updated_at:festivalState?.updated_at||0,
+  festivals:cards.map((card,idx)=>{
+   const rule=base[idx];
+   const item={
+    id:rule.id,
+    name:rule.name,
+    mode:card.querySelector('[name=mode]').value,
+    month:Number(card.querySelector('[name=month]').value),
+    day:Number(card.querySelector('[name=day]').value),
+    days_before:Number(card.querySelector('[name=days_before]').value),
+    days_after:Number(card.querySelector('[name=days_after]').value)
+   };
+   const start=card.querySelector('[name=start_date]').value.trim();
+   const end=card.querySelector('[name=end_date]').value.trim();
+   if(start||end){item.start_date=start;item.end_date=end}
+   return item;
+  })
+ };
+}
+bind('festivalReload',refreshFestival);
+bind('festivalForm',async()=>{
+ const payload=readFestivalForm();
+ const saved=await api('/admin/festival-theme','PUT',payload,festivalRequest?.signal);
+ renderFestival(saved);
+ $('festivalStatus').textContent=`已保存：${new Date(saved.updated_at*1000).toLocaleString('zh-CN')}`;
+ notice('节日主题配置已保存');
+});
+bind('festivalReset',async()=>{
+ const payload={version:1,updated_at:festivalState?.updated_at||0,festivals:[{id:'christmas',name:'圣诞节',mode:'auto',month:12,day:25,days_before:3,days_after:3}]};
+ const saved=await api('/admin/festival-theme','PUT',payload,festivalRequest?.signal);
+ renderFestival(saved);
+ $('festivalStatus').textContent='已恢复默认（每年 12/22 ～ 12/28）';
+ notice('已恢复圣诞主题默认窗口');
+});
 /** @type {{enabled:boolean,key_configured:boolean,accounts:{user_id:string,email:string,test_mode:boolean}[]}|null} */
 let financeState=null;
 let financeRequest;

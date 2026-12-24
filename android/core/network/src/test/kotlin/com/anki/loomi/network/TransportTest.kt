@@ -14,6 +14,25 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 
 class TransportTest {
+    /** 节日主题接口无需鉴权即可拉取并解析多节日窗口。 */
+    @Test fun festivalThemeIsPublicAndUnauthenticated(): Unit = runTest {
+        val engine = MockEngine { request ->
+            assertEquals("/api/v1/theme/festival", request.url.encodedPath)
+            assertEquals(HttpMethod.Get, request.method)
+            assertNull(request.headers[HttpHeaders.Authorization])
+            respondOk("""{"version":1,"updated_at":1798080000,"festivals":[{"id":"christmas","name":"圣诞节","mode":"force_on","month":12,"day":25,"days_before":4,"days_after":3}]}""")
+        }
+        HttpClient(engine).use { client ->
+            val api = Api(storage, StandardTestDispatcher(testScheduler), client)
+            val cfg = api.festivalTheme()
+            val rule = cfg.festivals.single()
+            assertEquals("christmas", rule.id)
+            assertEquals(FestivalMode.ForceOn, rule.mode)
+            assertEquals(4, rule.daysBefore)
+            assertEquals(3, rule.daysAfter)
+        }
+    }
+
     /** 草稿核验只能带模块和编号，不允许旧会话、错配响应或夹带其他编号。 */
     @Test fun draftHistoryOnlyEchoesUnpublishedCandidates(): Unit = runTest {
         val who = Membership("u", Couple("pair", status = "active"))

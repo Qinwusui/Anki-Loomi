@@ -110,7 +110,7 @@ class SleepVoiceService : Service() {
             // 两个版本各自拥有系统挂断入口，锁定时不能把通话通知降级为普通提醒。
             fun notice(details: Boolean): Notification.Builder {
                 val name = if (details) "睡眠陪伴" else "恋屿"
-                val builder = Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_island)
+                val builder = Notification.Builder(this, CHANNEL).setSmallIcon(FestivalRuntime.notificationIcon())
                     .setContentTitle(name).setOnlyAlertOnce(true)
                     .setContentIntent(open).setOngoing(true).setVisibility(Notification.VISIBILITY_PRIVATE)
                 if (details) builder.setContentText("锁屏与后台语音中 · 不录音")

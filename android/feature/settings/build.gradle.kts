@@ -10,6 +10,7 @@ android {
         minSdk = 26
     }
     buildFeatures { compose = true }
+    testOptions.unitTests.isIncludeAndroidResources = true
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -25,4 +26,7 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.cortest)
     testImplementation(libs.mockito)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.uitest)
+    debugImplementation(libs.uitestmanifest)
 }

@@ -48,6 +48,7 @@ class LoomiDelegate(
     private val api: Api by inject()
     private val calls: Calls by inject()
     private val prefs: PreferencesStore by inject()
+    private val festivals: FestivalCoordinator by inject()
 
     override fun onCreate(): Unit {
         super.onCreate()
@@ -67,6 +68,8 @@ class LoomiDelegate(
                 single<CoroutineScope> { scope }
                 single { ChatAlerts(application) }
                 single { createDeskWidgets(application, get(), get()) }
+                single { LauncherIconController(application) }
+                single { FestivalCoordinator(application, get(), get(), get(), get(), scope, Dispatchers.IO) }
                 // 每个登录和配对组合使用独立的助手状态。
                 viewModel {
                     val transport = get<Api>()
@@ -103,6 +106,7 @@ class LoomiDelegate(
             }
         }
         scope.launch { receivePats(application, api) { sync.member.value } }
+        festivals.start()
         scope.launch(Dispatchers.IO) { sync.run() }
         scope.launch(Dispatchers.IO) { transfers.run() }
         scope.launch { sync.cache.observe() }
@@ -167,9 +171,10 @@ class KeepAliveService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("sync", "消息同步", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val safe = Notification.Builder(this, "sync").setSmallIcon(R.drawable.ic_island)
+        val icon = FestivalRuntime.notificationIcon()
+        val safe = Notification.Builder(this, "sync").setSmallIcon(icon)
             .setContentTitle("恋屿").setContentIntent(open).setOngoing(true).build()
-        val notice = if (PrivateNotices.visible) Notification.Builder(this, "sync").setSmallIcon(R.drawable.ic_island)
+        val notice = if (PrivateNotices.visible) Notification.Builder(this, "sync").setSmallIcon(icon)
             .setContentTitle("恋屿正在同步消息").setContentIntent(open).setOngoing(true)
             .setPublicVersion(safe).build() else safe
         if (Build.VERSION.SDK_INT >= 34)

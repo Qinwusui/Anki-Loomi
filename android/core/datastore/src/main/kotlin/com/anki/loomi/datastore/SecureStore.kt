@@ -59,10 +59,25 @@ class Themes(private val store: androidx.datastore.core.DataStore<Preferences>) 
     }
 }
 
+/** 独立的 DataStore 编辑入口，便于在 JVM 上用真实磁盘验证节日主题缓存。 */
+class FestivalPreferences(private val store: androidx.datastore.core.DataStore<Preferences>) {
+    private val key = stringPreferencesKey("festival_theme")
+    val values: Flow<FestivalConfig> = store.data.map { p ->
+        p[key]?.let { encoded ->
+            runCatching { codec.decodeFromString<FestivalConfig>(encoded) }.getOrNull()
+        } ?: defaultFestivalConfig()
+    }.distinctUntilChanged()
+
+    suspend fun save(config: FestivalConfig) {
+        store.edit { it[key] = codec.encodeToString(config) }
+    }
+}
+
 /** 会话整体原子替换，防止新旧令牌混用。 */
-class SecureStore(context: Context) : Vault, PreferencesStore {
+class SecureStore(context: Context) : Vault, PreferencesStore, FestivalStore {
     private val store = context.applicationContext.storage
     private val themes = Themes(store)
+    private val festivals = FestivalPreferences(store)
     private val cipher = Sealer()
     private val auth = stringPreferencesKey("auth")
     private val identity = stringPreferencesKey("installation")
@@ -79,11 +94,13 @@ class SecureStore(context: Context) : Vault, PreferencesStore {
         encoded?.let { codec.decodeFromString<Session>(it) }
     }
     override val theme: Flow<ThemeConfig> = themes.values
+    override val festivalConfig: Flow<FestivalConfig> = festivals.values
     override val privacy: Flow<Privacy> = decrypted(sharing).map { encoded ->
         encoded?.let { codec.decodeFromString<Privacy>(it) } ?: Privacy()
     }
 
     override suspend fun changeTheme(value: ThemeConfig): Unit = themes.save(value)
+    override suspend fun saveFestivalConfig(value: FestivalConfig): Unit = festivals.save(value)
     override suspend fun changePrivacy(value: Privacy) {
         store.edit { it[sharing] = cipher.seal(sharing.name, codec.encodeToString(value).toByteArray()) }
     }

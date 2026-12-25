@@ -33,11 +33,41 @@ class IslandWidget(private val wide: Boolean) : GlanceAppWidget(), KoinComponent
             val city by sync.widgetCity.collectAsState()
             val lock by DeviceLock.state.collectAsState()
             val activeFestival by FestivalRuntime.active.collectAsState()
-            val christmas = activeFestival?.id == FestivalId.Christmas
-            val surfaceBg = if (christmas) Color(0xFFFBF1EC) else Color(0xFFFFF0F6)
-            val accentColor = if (christmas) Color(0xFFC42838) else Color(0xFFD9468F)
-            val titleInk = if (christmas) Color(0xFF292E38) else Color(0xFF1B1E24)
-            val subInk = if (christmas) Color(0xFF1E6B4B) else Color(0xFF5A6475)
+            val surfaceBg = when (activeFestival?.id) {
+                FestivalId.Christmas -> Color(0xFFFBF1EC)
+                FestivalId.NewYear -> Color(0xFFFFF5E8)
+                FestivalId.Valentines -> Color(0xFFFFF0F5)
+                FestivalId.SpringFestival -> Color(0xFFFFF4E6)
+                null -> Color(0xFFFFF0F6)
+            }
+            val accentColor = when (activeFestival?.id) {
+                FestivalId.Christmas -> Color(0xFFC42838)
+                FestivalId.NewYear -> Color(0xFFC8284B)
+                FestivalId.Valentines -> Color(0xFFD6296C)
+                FestivalId.SpringFestival -> Color(0xFFC81D25)
+                null -> Color(0xFFD9468F)
+            }
+            val titleInk = when (activeFestival?.id) {
+                FestivalId.Christmas -> Color(0xFF292E38)
+                FestivalId.NewYear -> Color(0xFF282530)
+                FestivalId.Valentines -> Color(0xFF2D2028)
+                FestivalId.SpringFestival -> Color(0xFF2B2120)
+                null -> Color(0xFF1B1E24)
+            }
+            val subInk = when (activeFestival?.id) {
+                FestivalId.Christmas -> Color(0xFF1E6B4B)
+                FestivalId.NewYear -> Color(0xFFB57C18)
+                FestivalId.Valentines -> Color(0xFFC27488)
+                FestivalId.SpringFestival -> Color(0xFFC98A16)
+                null -> Color(0xFF5A6475)
+            }
+            val cardSurface = when (activeFestival?.id) {
+                FestivalId.Christmas -> Color(0xFFFFFBF8)
+                FestivalId.NewYear -> Color(0xFFFFFCF7)
+                FestivalId.Valentines -> Color(0xFFFFFAFC)
+                FestivalId.SpringFestival -> Color(0xFFFFFBF5)
+                null -> Color(0xFFFFFFFF)
+            }
             if (!lock.widgets) {
                 Box(GlanceModifier.fillMaxSize().background(surfaceBg)
                     .clickable(actionStartActivity<MainActivity>()), contentAlignment = Alignment.Center) {
@@ -51,6 +81,13 @@ class IslandWidget(private val wide: Boolean) : GlanceAppWidget(), KoinComponent
             val loveStart = pair?.loveStartDate.orEmpty()
             val nextMeet = pair?.nextMeetingDate.orEmpty()
             val partnerName = member?.partnerName ?: "伴侣"
+            val headerText = when (activeFestival?.id) {
+                FestivalId.Christmas -> "恋屿 · 圣诞 · $partnerName"
+                FestivalId.NewYear -> "恋屿 · 元旦 · $partnerName"
+                FestivalId.Valentines -> "恋屿 · 情人节 · $partnerName"
+                FestivalId.SpringFestival -> "恋屿 · 春节 · $partnerName"
+                null -> "恋屿 · $partnerName"
+            }
             val status = city?.takeIf { it.coupleId == pair?.id }
             val partnerCity = status?.city.orEmpty()
             val partnerWeather = status?.weatherSummary.orEmpty()
@@ -70,7 +107,7 @@ class IslandWidget(private val wide: Boolean) : GlanceAppWidget(), KoinComponent
             ) {
                 Column(GlanceModifier.defaultWeight(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        if (christmas) "恋屿 · 圣诞 · $partnerName" else "恋屿 · $partnerName",
+                        headerText,
                         style = TextStyle(color = ColorProvider(accentColor), fontSize = 13.sp, fontWeight = FontWeight.Bold),
                     )
                     Spacer(GlanceModifier.height(4.dp))
@@ -92,7 +129,7 @@ class IslandWidget(private val wide: Boolean) : GlanceAppWidget(), KoinComponent
                 if (wide) {
                     Spacer(GlanceModifier.width(12.dp))
                     Column(
-                        GlanceModifier.background(if (christmas) Color(0xFFFFFBF8) else Color(0xFFFFFFFF)).cornerRadius(14.dp).padding(10.dp),
+                        GlanceModifier.background(cardSurface).cornerRadius(14.dp).padding(10.dp),
                         horizontalAlignment = Alignment.End,
                     ) {
                         Text(

@@ -7,6 +7,7 @@ import com.anki.loomi.model.FestivalSchedule
 import com.anki.loomi.model.FestivalStore
 import com.anki.loomi.model.LoomiLogger
 import com.anki.loomi.model.defaultFestivalConfig
+import com.anki.loomi.model.withBuiltInDefaults
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import org.koin.core.component.KoinComponent
@@ -24,7 +25,7 @@ class FestivalSyncWorker(
     override suspend fun doWork(): Result {
         return try {
             coordinator.refreshFromServer(force = true)
-            val cfg = runCatching { store.festivalConfig.first() }.getOrDefault(defaultFestivalConfig())
+            val cfg = runCatching { store.festivalConfig.first() }.getOrDefault(defaultFestivalConfig()).withBuiltInDefaults()
             val active = FestivalSchedule.resolve(cfg, LocalDate.now())
             FestivalRuntime.set(active)
             coordinator.refreshWidgets()

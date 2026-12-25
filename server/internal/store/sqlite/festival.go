@@ -15,7 +15,7 @@ import (
 
 const festivalThemeKey = "festival_theme"
 
-// LoadFestivalTheme 读取并解密节日主题配置；未持久化时返回默认圣诞节规则。
+// LoadFestivalTheme 读取并解密节日主题配置；未持久化时返回默认规则，并补齐缺失的内置节日。
 func (d *DB) LoadFestivalTheme(ctx context.Context) (config.FestivalConfig, error) {
 	var data []byte
 	err := d.db.QueryRowContext(ctx, "SELECT cipher_value FROM app_settings WHERE key=?", festivalThemeKey).Scan(&data)
@@ -36,7 +36,7 @@ func (d *DB) LoadFestivalTheme(ctx context.Context) (config.FestivalConfig, erro
 	if !cfg.Valid() {
 		return config.FestivalConfig{}, fmt.Errorf("stored festival theme invalid: %w", store.Bad)
 	}
-	return cfg, nil
+	return cfg.WithBuiltInDefaults(), nil
 }
 
 // SaveFestivalTheme 校验并加密写入节日主题配置，复用 app_settings 表无需迁移。
@@ -44,6 +44,10 @@ func (d *DB) SaveFestivalTheme(ctx context.Context, cfg config.FestivalConfig) e
 	normalized := make([]config.FestivalRule, len(cfg.Festivals))
 	for i, rule := range cfg.Festivals {
 		rule.Name = strings.TrimSpace(rule.Name)
+		rule.Calendar = config.FestivalCalendar(strings.TrimSpace(string(rule.Calendar)))
+		if rule.Calendar == "" {
+			rule.Calendar = config.FestivalCalendarGregorian
+		}
 		rule.StartDate = strings.TrimSpace(rule.StartDate)
 		rule.EndDate = strings.TrimSpace(rule.EndDate)
 		normalized[i] = rule

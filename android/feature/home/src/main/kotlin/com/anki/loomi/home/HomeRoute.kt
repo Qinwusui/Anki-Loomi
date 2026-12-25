@@ -533,7 +533,7 @@ private fun Partner(s: State, write: Boolean, onOpenChat: () -> Unit, send: (Int
     val openSettings = LocalOpenSettings.current
     val moment = LocalMoment.current.takeIf { write }
     val openDesk = LocalOpenDesk.current.takeIf { write }
-    val christmas = LocalFestival.current?.id == FestivalId.Christmas
+    val festivalId = LocalFestival.current?.id
     HeroGlassCard("partner") {
         Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.size(48.dp).patAvatar(moment, "home.pat")) {
@@ -544,7 +544,7 @@ private fun Partner(s: State, write: Boolean, onOpenChat: () -> Unit, send: (Int
                 Muted(weatherLabel(p))
             }
             if (write) FluentMoreMenu(tag = "home.partner.menu", items = buildList {
-                add(FluentMenuItem("想你", "nudge", if (christmas) ChristmasIcons.HollyHeart else Icons.Rounded.Favorite) { send(Intent.Nudge) })
+                add(FluentMenuItem("想你", "nudge", festivalId?.heartIcon() ?: Icons.Rounded.Favorite) { send(Intent.Nudge) })
                 add(FluentMenuItem("晚安", "night", Icons.Rounded.Bedtime) { send(Intent.Night) })
                 if (openDesk != null) add(FluentMenuItem("传情", "home.desk", Icons.Rounded.Inbox, onClick = openDesk))
                 if (moment != null) add(FluentMenuItem("编辑心情", "home.moment", Icons.Rounded.Edit, onClick = moment.edit))
@@ -577,7 +577,7 @@ private fun Partner(s: State, write: Boolean, onOpenChat: () -> Unit, send: (Int
             }
             Box {
                 FluentButton("聊天", ButtonStyle.Primary, Modifier.testTag("home.chat"),
-                    icon = if (christmas) ChristmasIcons.FestiveChat else Icons.Rounded.ChatBubble, onClick = onOpenChat)
+                    icon = festivalId?.chatIcon() ?: Icons.Rounded.ChatBubble, onClick = onOpenChat)
                 val unread = LocalChatUnread.current
                 if (unread > 0) Badge(Modifier.align(Alignment.TopEnd).offset(5.dp, (-5).dp)
                     .testTag("home.chat.unread"), containerColor = LocalFluentPalette.current.danger) {

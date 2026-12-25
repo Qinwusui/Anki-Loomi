@@ -33,23 +33,73 @@ import java.time.LocalDate
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class FestivalLauncherTest {
-    @Test fun controllerSwitchesToChristmasAndRestoresDefaultIdempotently() {
+    @Test fun controllerHandlesAllFiveAliasesHandoffAndRestoreIdempotently() {
         val app = RuntimeEnvironment.getApplication()
         val pm = app.packageManager
         val controller = LauncherIconController(app)
         val defaultComp = ComponentName(app.packageName, LauncherIconController.DEFAULT_ALIAS)
         val christmasComp = ComponentName(app.packageName, LauncherIconController.CHRISTMAS_ALIAS)
-        val christmas = ActiveFestival(FestivalId.Christmas, "圣诞节", false, LocalDate.of(2026, 12, 29))
+        val newYearComp = ComponentName(app.packageName, LauncherIconController.NEW_YEAR_ALIAS)
+        val valentinesComp = ComponentName(app.packageName, LauncherIconController.VALENTINES_ALIAS)
+        val springComp = ComponentName(app.packageName, LauncherIconController.SPRING_FESTIVAL_ALIAS)
+        val all = listOf(defaultComp, christmasComp, newYearComp, valentinesComp, springComp)
+
+        fun assertOnlyEnabled(expected: ComponentName) {
+            for (comp in all) {
+                val want = if (comp == expected) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                assertEquals("Unexpected state for ${comp.className}", want, pm.getComponentEnabledSetting(comp))
+            }
+        }
+
+        val christmas = ActiveFestival(FestivalId.Christmas, "圣诞节", false, LocalDate.of(2026, 12, 29), "元旦")
+        val newYear = ActiveFestival(FestivalId.NewYear, "元旦", false, LocalDate.of(2027, 1, 5))
+        val valentines = ActiveFestival(FestivalId.Valentines, "情人节", false, LocalDate.of(2026, 2, 18), "春节")
+        val springFestival = ActiveFestival(FestivalId.SpringFestival, "春节", false, LocalDate.of(2026, 2, 21))
 
         assertTrue(controller.applyIcon(christmas))
-        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, pm.getComponentEnabledSetting(christmasComp))
-        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, pm.getComponentEnabledSetting(defaultComp))
+        assertOnlyEnabled(christmasComp)
         assertFalse(controller.applyIcon(christmas))
 
+        assertTrue(controller.applyIcon(newYear))
+        assertOnlyEnabled(newYearComp)
+        assertFalse(controller.applyIcon(newYear))
+
+        assertTrue(controller.applyIcon(valentines))
+        assertOnlyEnabled(valentinesComp)
+        assertFalse(controller.applyIcon(valentines))
+
+        assertTrue(controller.applyIcon(springFestival))
+        assertOnlyEnabled(springComp)
+        assertFalse(controller.applyIcon(springFestival))
+
         assertTrue(controller.applyIcon(null))
-        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, pm.getComponentEnabledSetting(defaultComp))
-        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, pm.getComponentEnabledSetting(christmasComp))
+        assertOnlyEnabled(defaultComp)
         assertFalse(controller.applyIcon(null))
+    }
+
+    @Test fun runtimeNotificationIconMatchesActiveFestival() {
+        val christmas = ActiveFestival(FestivalId.Christmas, "圣诞节", false, LocalDate.of(2026, 12, 29), "元旦")
+        val newYear = ActiveFestival(FestivalId.NewYear, "元旦", false, LocalDate.of(2027, 1, 5))
+        val valentines = ActiveFestival(FestivalId.Valentines, "情人节", false, LocalDate.of(2026, 2, 18), "春节")
+        val springFestival = ActiveFestival(FestivalId.SpringFestival, "春节", false, LocalDate.of(2026, 2, 21))
+
+        FestivalRuntime.set(null)
+        assertEquals(R.drawable.ic_island, FestivalRuntime.notificationIcon())
+
+        FestivalRuntime.set(christmas)
+        assertEquals(R.drawable.ic_island_christmas, FestivalRuntime.notificationIcon())
+
+        FestivalRuntime.set(newYear)
+        assertEquals(R.drawable.ic_island_new_year, FestivalRuntime.notificationIcon())
+
+        FestivalRuntime.set(valentines)
+        assertEquals(R.drawable.ic_island_valentines, FestivalRuntime.notificationIcon())
+
+        FestivalRuntime.set(springFestival)
+        assertEquals(R.drawable.ic_island_spring_festival, FestivalRuntime.notificationIcon())
+
+        FestivalRuntime.set(null)
     }
 
     @Test fun coordinatorBlocksLauncherSwapDuringForegroundOrActiveCall() = runTest {

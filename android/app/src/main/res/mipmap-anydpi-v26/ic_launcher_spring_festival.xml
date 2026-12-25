@@ -1,0 +1,5 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_spring_festival_background" />
+    <foreground android:drawable="@drawable/ic_launcher_spring_festival_art" />
+    <monochrome android:drawable="@drawable/ic_launcher_spring_festival_monochrome" />
+</adaptive-icon>

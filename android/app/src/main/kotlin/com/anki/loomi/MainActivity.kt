@@ -644,8 +644,8 @@ internal enum class Tab(val label: String, val icon: ImageVector) {
     Life("生活", Icons.Rounded.CalendarMonth), Anniversary("纪念", Icons.Rounded.Favorite), Me("我的", Icons.Rounded.Person),
     Settings("设置", Icons.Rounded.Settings);
 
-    fun iconFor(festival: ActiveFestival?): ImageVector = if (festival?.id == FestivalId.Christmas) {
-        when (this) {
+    fun iconFor(festival: ActiveFestival?): ImageVector = when (festival?.id) {
+        FestivalId.Christmas -> when (this) {
             Home -> ChristmasIcons.SnowCabin
             Chat -> ChristmasIcons.FestiveChat
             Plaza -> ChristmasIcons.StarSparkle
@@ -655,7 +655,38 @@ internal enum class Tab(val label: String, val icon: ImageVector) {
             Me -> ChristmasIcons.SantaHat
             Settings -> ChristmasIcons.SnowflakeGear
         }
-    } else icon
+        FestivalId.NewYear -> when (this) {
+            Home -> NewYearIcons.ClockTower
+            Chat -> NewYearIcons.FestiveChat
+            Plaza -> NewYearIcons.FireworkBurst
+            Finance -> NewYearIcons.LuckyPouch
+            Life -> NewYearIcons.NewCalendar
+            Anniversary -> NewYearIcons.FireworkHeart
+            Me -> NewYearIcons.StarCrown
+            Settings -> NewYearIcons.CompassStar
+        }
+        FestivalId.Valentines -> when (this) {
+            Home -> ValentinesIcons.LoveCabin
+            Chat -> ValentinesIcons.LoveLetter
+            Plaza -> ValentinesIcons.RoseBloom
+            Finance -> ValentinesIcons.LoveGift
+            Life -> ValentinesIcons.HeartCalendar
+            Anniversary -> ValentinesIcons.DoubleHeart
+            Me -> ValentinesIcons.CupidHeart
+            Settings -> ValentinesIcons.HeartFlowerGear
+        }
+        FestivalId.SpringFestival -> when (this) {
+            Home -> SpringFestivalIcons.PavilionHome
+            Chat -> SpringFestivalIcons.FestiveChat
+            Plaza -> SpringFestivalIcons.LanternGlow
+            Finance -> SpringFestivalIcons.RedEnvelope
+            Life -> SpringFestivalIcons.CloudCalendar
+            Anniversary -> SpringFestivalIcons.KnotHeart
+            Me -> SpringFestivalIcons.ChineseKnot
+            Settings -> SpringFestivalIcons.FuGear
+        }
+        null -> icon
+    }
 }
 
 /** 手机底栏与平板侧栏共用五项，聊天和设置仍为独立页面。 */

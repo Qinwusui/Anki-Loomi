@@ -19,8 +19,8 @@ android {
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         applicationId = "com.anki.loomi"
-        versionCode = 7
-        versionName = "1.1.5"
+        versionCode = 8
+        versionName = "1.1.6"
         if (providers.gradleProperty("loomiArm64").isPresent) ndk.abiFilters += "arm64-v8a"
     }
     packaging.resources {

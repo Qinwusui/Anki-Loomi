@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 左下红心剪影（位于安全区 26..82 内） -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M45.5,72L43.7,70.4C37.5,64.8 33.5,61.2 33.5,56.6C33.5,52.8 36.5,49.8 40.2,49.8C42.3,49.8 44.3,50.8 45.5,52.4C46.7,50.8 48.7,49.8 50.8,49.8C54.5,49.8 57.5,52.8 57.5,56.6C57.5,61.2 53.5,64.8 47.3,70.4Z" />
+    <!-- 右上金心剪影 -->
+    <path
+        android:fillColor="#E6FFFFFF"
+        android:pathData="M62.5,66L60.8,64.4C54.9,59.1 51,55.7 51,51.3C51,47.7 53.8,44.9 57.3,44.9C59.3,44.9 61.2,45.8 62.5,47.3C63.8,45.8 65.7,44.9 67.7,44.9C71.2,44.9 74,47.7 74,51.3C74,55.7 70.1,59.1 64.2,64.4Z" />
+    <!-- 左上小宫灯 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M35.5,33.5h9v2h-9zM35.5,44.5h9v2h-9zM39.2,46.5h1.6v4h-1.6zM35,36h10c2.2,1.2 2.2,6.8 0,8h-10c-2.2,-1.2 -2.2,-6.8 0,-8z" />
+    <!-- 右下微星 -->
+    <path
+        android:fillColor="#CCFFFFFF"
+        android:pathData="M69,68L70,70.6L72.6,71.6L70,72.6L69,75.2L68,72.6L65.4,71.6L68,70.6Z" />
+</vector>

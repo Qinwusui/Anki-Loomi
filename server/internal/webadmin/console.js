@@ -78,7 +78,40 @@ async function refresh(){
  await refreshFinance();
  await refreshFestival();
 }
-/** @typedef {{id:string,name:string,mode:'auto'|'force_on'|'off',month:number,day:number,days_before:number,days_after:number,start_date?:string,end_date?:string}} FestivalRule */
+/** @typedef {{id:string,name:string,mode:'auto'|'force_on'|'off',calendar?:'gregorian'|'lunar',month:number,day:number,days_before:number,days_after:number,start_date?:string,end_date?:string}} FestivalRule */
+const LUNAR_YEARS={
+ 2024:[2,10,0,0x06D2],2025:[1,29,6,0x0EA5],2026:[2,17,0,0x0725],2027:[2,6,0,0x064B],
+ 2028:[1,26,5,0x0C97],2029:[2,13,0,0x0CAB],2030:[2,3,0,0x055A],2031:[1,23,3,0x0AD6],
+ 2032:[2,11,0,0x0B69],2033:[1,31,11,0x1752],2034:[2,19,0,0x0B52],2035:[2,8,0,0x0B25],
+ 2036:[1,28,6,0x1A4B],2037:[2,15,0,0x0A4B],2038:[2,4,0,0x04AB],2039:[1,24,5,0x055B],
+ 2040:[2,12,0,0x05AD],2041:[2,1,0,0x0B6A],2042:[1,22,2,0x1B52],2043:[2,10,0,0x0D92],
+ 2044:[1,30,7,0x1D25],2045:[2,17,0,0x0D25],2046:[2,6,0,0x0A55],2047:[1,26,5,0x14AD],
+ 2048:[2,14,0,0x04B6],2049:[2,2,0,0x05B5],2050:[1,23,3,0x0DAA],2051:[2,11,0,0x0EC9]
+};
+/** 将 2024–2051 范围内的农历非闰月日期换算为 UTC 日期。
+ * @param {number} lunarYear
+ * @param {number} lunarMonth
+ * @param {number} lunarDay
+ * @returns {Date|null}
+ */
+function lunarToGregorian(lunarYear,lunarMonth,lunarDay){
+ const entry=LUNAR_YEARS[lunarYear];
+ if(!entry||lunarMonth<1||lunarMonth>12||lunarDay<1||lunarDay>30)return null;
+ const [cnyMonth,cnyDay,leapMonth,mask]=entry;
+ let slot=0,offset=0;
+ for(let m=1;m<=lunarMonth;m++){
+  const len=((mask>>>slot)&1)===1?30:29;
+  if(m===lunarMonth){
+   const day=Math.min(lunarDay,len);
+   return new Date(Date.UTC(lunarYear,cnyMonth-1,cnyDay+offset+day-1));
+  }
+  offset+=len;slot++;
+  if(leapMonth===m){
+   offset+=((mask>>>slot)&1)===1?30:29;slot++;
+  }
+ }
+ return null;
+}
 /** @type {{version:number,updated_at:number,festivals:FestivalRule[]}|null} */
 let festivalState=null;
 let festivalRequest;
@@ -97,6 +130,7 @@ function clearFestival(){
  */
 function updateFestivalSummary(card,rule){
  const mode=card.elements?.mode?.value??card.querySelector('[name=mode]').value;
+ const calendar=card.querySelector('[name=calendar]')?.value||rule.calendar||'gregorian';
  const start=card.querySelector('[name=start_date]').value.trim();
  const end=card.querySelector('[name=end_date]').value.trim();
  const month=Number(card.querySelector('[name=month]').value)||rule.month;
@@ -107,11 +141,26 @@ function updateFestivalSummary(card,rule){
  if(mode==='force_on'){summary.textContent='当前为强制开启模式，将持续展示节日主题直至管理员改回。';return}
  if(mode==='off'){summary.textContent='当前为强制关闭模式，所有客户端将恢复个人主题色。';return}
  if(start&&end){summary.textContent=`自定义窗口：${start} ～ ${end} 生效（含首尾两天）。`;return}
+ const fmt=d=>`${d.getUTCMonth()+1} 月 ${d.getUTCDate()} 日`;
+ if(calendar==='lunar'){
+  const now=new Date();
+  const todayUtc=Date.UTC(now.getFullYear(),now.getMonth(),now.getDate());
+  let picked=null;
+  for(const y of [now.getFullYear(),now.getFullYear()+1,now.getFullYear()-1]){
+   const anchor=lunarToGregorian(y,month,day);
+   if(!anchor)continue;
+   const first=new Date(anchor.getTime()-before*86400000);
+   const last=new Date(anchor.getTime()+after*86400000);
+   if(last.getTime()>=todayUtc){picked={first,last,restore:new Date(anchor.getTime()+(after+1)*86400000)};break}
+  }
+  if(!picked){summary.textContent=`自动窗口（农历 ${month} 月 ${day} 日）：当前超出内置 2024–2051 农历范围，请使用自定义公历起止日期。`;return}
+  summary.textContent=`自动窗口（农历 ${month} 月 ${day} 日）：${picked.first.getUTCFullYear()} 年 ${fmt(picked.first)} ～ ${fmt(picked.last)} 生效，${fmt(picked.restore)} 自动恢复。`;
+  return;
+ }
  const anchor=new Date(Date.UTC(2026,month-1,day));
  const first=new Date(anchor.getTime()-before*86400000);
  const last=new Date(anchor.getTime()+after*86400000);
  const restore=new Date(anchor.getTime()+(after+1)*86400000);
- const fmt=d=>`${d.getUTCMonth()+1} 月 ${d.getUTCDate()} 日`;
  summary.textContent=`自动窗口：每年 ${fmt(first)} ～ ${fmt(last)} 生效，${fmt(restore)} 自动恢复。`;
 }
 /** Populate festival rule cards from authoritative server state.
@@ -126,6 +175,7 @@ function renderFestival(data){
   card.dataset.festivalId=rule.id;
   card.querySelector('legend').textContent=`${rule.name} · ${rule.id}`;
   card.querySelector('[name=mode]').value=rule.mode;
+  card.querySelector('[name=calendar]').value=rule.calendar||'gregorian';
   card.querySelector('[name=month]').value=String(rule.month);
   card.querySelector('[name=day]').value=String(rule.day);
   card.querySelector('[name=days_before]').value=String(rule.days_before);
@@ -175,6 +225,7 @@ function readFestivalForm(){
     id:rule.id,
     name:rule.name,
     mode:card.querySelector('[name=mode]').value,
+    calendar:card.querySelector('[name=calendar]').value||'gregorian',
     month:Number(card.querySelector('[name=month]').value),
     day:Number(card.querySelector('[name=day]').value),
     days_before:Number(card.querySelector('[name=days_before]').value),
@@ -197,13 +248,15 @@ bind('festivalForm',async()=>{
 });
 bind('festivalReset',async()=>{
  const payload={version:1,updated_at:festivalState?.updated_at||0,festivals:[
-  {id:'christmas',name:'圣诞节',mode:'auto',month:12,day:25,days_before:3,days_after:3},
-  {id:'new_year',name:'元旦',mode:'auto',month:1,day:1,days_before:3,days_after:3}
+  {id:'christmas',name:'圣诞节',mode:'auto',calendar:'gregorian',month:12,day:25,days_before:3,days_after:3},
+  {id:'new_year',name:'元旦',mode:'auto',calendar:'gregorian',month:1,day:1,days_before:3,days_after:3},
+  {id:'valentines',name:'情人节',mode:'auto',calendar:'gregorian',month:2,day:14,days_before:3,days_after:3},
+  {id:'spring_festival',name:'春节',mode:'auto',calendar:'lunar',month:1,day:1,days_before:3,days_after:3}
  ]};
  const saved=await api('/admin/festival-theme','PUT',payload,festivalRequest?.signal);
  renderFestival(saved);
- $('festivalStatus').textContent='已恢复默认（圣诞 12/22～12/28、元旦 12/29～1/4）';
- notice('已恢复节日主题默认窗口');
+ $('festivalStatus').textContent='已恢复默认（圣诞 12/22～12/28、元旦 12/29～1/4、情人节 2/11～2/17、春节农历正月初一 ±3 天）';
+ notice('已恢复全部节日主题默认窗口');
 });
 /** @type {{enabled:boolean,key_configured:boolean,accounts:{user_id:string,email:string,test_mode:boolean}[]}|null} */
 let financeState=null;

@@ -665,6 +665,26 @@ internal enum class Tab(val label: String, val icon: ImageVector) {
             Me -> NewYearIcons.StarCrown
             Settings -> NewYearIcons.CompassStar
         }
+        FestivalId.Valentines -> when (this) {
+            Home -> ValentinesIcons.LoveCabin
+            Chat -> ValentinesIcons.LoveLetter
+            Plaza -> ValentinesIcons.RoseBloom
+            Finance -> ValentinesIcons.LoveGift
+            Life -> ValentinesIcons.HeartCalendar
+            Anniversary -> ValentinesIcons.DoubleHeart
+            Me -> ValentinesIcons.CupidHeart
+            Settings -> ValentinesIcons.HeartFlowerGear
+        }
+        FestivalId.SpringFestival -> when (this) {
+            Home -> SpringFestivalIcons.PavilionHome
+            Chat -> SpringFestivalIcons.FestiveChat
+            Plaza -> SpringFestivalIcons.LanternGlow
+            Finance -> SpringFestivalIcons.RedEnvelope
+            Life -> SpringFestivalIcons.CloudCalendar
+            Anniversary -> SpringFestivalIcons.KnotHeart
+            Me -> SpringFestivalIcons.ChineseKnot
+            Settings -> SpringFestivalIcons.FuGear
+        }
         null -> icon
     }
 }

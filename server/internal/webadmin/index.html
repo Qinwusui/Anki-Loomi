@@ -131,7 +131,7 @@
 <h2 id="festivalTitle">节日主题</h2>
 <button class="quiet" id="festivalReload" type="button">刷新配置</button>
 </div>
-<p>客户端启动与后台巡检会免登录拉取此规则；离线时回退本地默认窗口（圣诞 12/22～12/28、元旦 12/29～1/4，节后自动恢复）。规则重叠时强制开启优先于自动窗口。</p>
+<p>客户端启动与后台巡检会免登录拉取此规则；离线时回退本地默认窗口（圣诞 12/22～12/28、元旦 12/29～1/4、情人节 2/11～2/17、春节农历正月初一 ±3 天，节后自动恢复）。规则重叠时强制开启优先于自动窗口，同级按列表顺序（重叠年份情人节优先于春节）。</p>
 <p id="festivalStatus" role="status"></p>
 <form id="festivalForm" autocomplete="off">
 <div id="festivalList"></div>
@@ -148,6 +148,12 @@
 <option value="auto">自动按节日窗口生效</option>
 <option value="force_on">强制开启（验收或延长）</option>
 <option value="off">强制关闭（紧急止损）</option>
+</select>
+</label>
+<label>历法类型
+<select name="calendar">
+<option value="gregorian">公历</option>
+<option value="lunar">农历（2024–2051）</option>
 </select>
 </label>
 <div class="festivalGrid">

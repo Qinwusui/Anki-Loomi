@@ -44,6 +44,10 @@ func (d *DB) SaveFestivalTheme(ctx context.Context, cfg config.FestivalConfig) e
 	normalized := make([]config.FestivalRule, len(cfg.Festivals))
 	for i, rule := range cfg.Festivals {
 		rule.Name = strings.TrimSpace(rule.Name)
+		rule.Calendar = config.FestivalCalendar(strings.TrimSpace(string(rule.Calendar)))
+		if rule.Calendar == "" {
+			rule.Calendar = config.FestivalCalendarGregorian
+		}
 		rule.StartDate = strings.TrimSpace(rule.StartDate)
 		rule.EndDate = strings.TrimSpace(rule.EndDate)
 		normalized[i] = rule

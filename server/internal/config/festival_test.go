@@ -7,11 +7,21 @@ func TestFestivalConfigValidation(t *testing.T) {
 	if !def.Valid() {
 		t.Fatalf("expected default festival config to be valid: %+v", def)
 	}
-	if len(def.Festivals) != 2 || def.Festivals[0].ID != "christmas" || def.Festivals[1].ID != "new_year" {
-		t.Fatalf("expected default christmas and new_year rules, got: %+v", def.Festivals)
+	if len(def.Festivals) != 4 ||
+		def.Festivals[0].ID != "christmas" ||
+		def.Festivals[1].ID != "new_year" ||
+		def.Festivals[2].ID != "valentines" ||
+		def.Festivals[3].ID != "spring_festival" {
+		t.Fatalf("expected default christmas/new_year/valentines/spring_festival rules, got: %+v", def.Festivals)
 	}
-	if ny := def.Festivals[1]; ny.Month != 1 || ny.Day != 1 || ny.DaysBefore != 3 || ny.DaysAfter != 3 || ny.Mode != FestivalModeAuto {
+	if ny := def.Festivals[1]; ny.Calendar != FestivalCalendarGregorian || ny.Month != 1 || ny.Day != 1 || ny.DaysBefore != 3 || ny.DaysAfter != 3 || ny.Mode != FestivalModeAuto {
 		t.Fatalf("unexpected default new_year rule: %+v", ny)
+	}
+	if val := def.Festivals[2]; val.Calendar != FestivalCalendarGregorian || val.Month != 2 || val.Day != 14 || val.DaysBefore != 3 || val.DaysAfter != 3 {
+		t.Fatalf("unexpected default valentines rule: %+v", val)
+	}
+	if sf := def.Festivals[3]; sf.Calendar != FestivalCalendarLunar || sf.Month != 1 || sf.Day != 1 || sf.DaysBefore != 3 || sf.DaysAfter != 3 {
+		t.Fatalf("unexpected default spring_festival rule: %+v", sf)
 	}
 
 	cases := []struct {
@@ -95,6 +105,29 @@ func TestFestivalConfigValidation(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "invalid calendar rejected",
+			edit: func(c *FestivalConfig) { c.Festivals[0].Calendar = "hebrew" },
+			want: false,
+		},
+		{
+			name: "lunar day 30 allowed",
+			edit: func(c *FestivalConfig) {
+				c.Festivals[3].Calendar = FestivalCalendarLunar
+				c.Festivals[3].Month = 1
+				c.Festivals[3].Day = 30
+			},
+			want: true,
+		},
+		{
+			name: "lunar day 31 rejected",
+			edit: func(c *FestivalConfig) {
+				c.Festivals[3].Calendar = FestivalCalendarLunar
+				c.Festivals[3].Month = 1
+				c.Festivals[3].Day = 31
+			},
+			want: false,
+		},
+		{
 			name: "custom range over 90 days rejected",
 			edit: func(c *FestivalConfig) {
 				c.Festivals[0].StartDate = "2026-01-01"
@@ -131,25 +164,48 @@ func TestFestivalConfigWithBuiltInDefaults(t *testing.T) {
 		},
 	}
 	merged := legacy.WithBuiltInDefaults()
-	if !merged.Valid() || len(merged.Festivals) != 2 {
-		t.Fatalf("expected merged config with 2 valid rules, got: %+v", merged)
+	if !merged.Valid() || len(merged.Festivals) != 4 {
+		t.Fatalf("expected merged config with 4 valid rules, got: %+v", merged)
 	}
-	if merged.Festivals[0].ID != "christmas" || merged.Festivals[0].Mode != FestivalModeForceOn {
-		t.Fatalf("existing christmas rule should be preserved: %+v", merged.Festivals[0])
+	if merged.Festivals[0].ID != "christmas" || merged.Festivals[0].Mode != FestivalModeForceOn || merged.Festivals[0].Calendar != FestivalCalendarGregorian {
+		t.Fatalf("existing christmas rule should be preserved with default calendar: %+v", merged.Festivals[0])
 	}
-	if merged.Festivals[1].ID != "new_year" || merged.Festivals[1].Mode != FestivalModeAuto {
-		t.Fatalf("missing new_year default should be appended: %+v", merged.Festivals[1])
+	if merged.Festivals[1].ID != "new_year" || merged.Festivals[2].ID != "valentines" || merged.Festivals[3].ID != "spring_festival" {
+		t.Fatalf("missing built-in defaults should be appended in order: %+v", merged.Festivals)
 	}
 
 	disabled := FestivalConfig{
 		Version: 1,
 		Festivals: []FestivalRule{
-			{ID: "new_year", Name: "元旦", Mode: FestivalModeOff, Month: 1, Day: 1, DaysBefore: 3, DaysAfter: 3},
+			{ID: "spring_festival", Name: "春节", Mode: FestivalModeOff, Month: 1, Day: 1, DaysBefore: 3, DaysAfter: 3},
 			{ID: "christmas", Name: "圣诞节", Mode: FestivalModeAuto, Month: 12, Day: 25, DaysBefore: 3, DaysAfter: 3},
 		},
 	}
 	kept := disabled.WithBuiltInDefaults()
-	if len(kept.Festivals) != 2 || kept.Festivals[0].ID != "new_year" || kept.Festivals[0].Mode != FestivalModeOff {
-		t.Fatalf("explicit order and off mode should be preserved without duplicates: %+v", kept)
+	if len(kept.Festivals) != 4 || kept.Festivals[0].ID != "spring_festival" || kept.Festivals[0].Mode != FestivalModeOff || kept.Festivals[0].Calendar != FestivalCalendarLunar {
+		t.Fatalf("explicit order, off mode and lunar calendar fallback should be preserved: %+v", kept)
+	}
+}
+
+func TestLunarToGregorianMatchesKnownSpringFestivals(t *testing.T) {
+	cases := []struct {
+		year int
+		want string
+	}{
+		{2025, "2025-01-29"},
+		{2026, "2026-02-17"},
+		{2027, "2027-02-06"},
+		{2028, "2028-01-26"},
+		{2029, "2029-02-13"},
+		{2048, "2048-02-14"},
+	}
+	for _, tc := range cases {
+		got, ok := LunarToGregorian(tc.year, 1, 1)
+		if !ok || got.Format("2006-01-02") != tc.want {
+			t.Fatalf("LunarToGregorian(%d, 1, 1) = (%v, %v), want %s", tc.year, got, ok, tc.want)
+		}
+	}
+	if _, ok := LunarToGregorian(2023, 1, 1); ok {
+		t.Fatal("expected out-of-range lunar year to return false")
 	}
 }

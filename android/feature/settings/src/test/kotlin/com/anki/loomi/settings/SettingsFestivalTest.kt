@@ -103,4 +103,75 @@ class SettingsFestivalTest {
         ui.onNodeWithTag("theme.swatch.0F9D8A").performScrollTo().assertIsNotEnabled()
         assertTrue(sent.isEmpty())
     }
+
+    @Test fun valentinesShowsSpringFestivalHandoffAndLocksColorControls() {
+        Settings.Global.putFloat(
+            RuntimeEnvironment.getApplication().contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            0f,
+        )
+        val sent = mutableListOf<Intent>()
+        val original = ThemeConfig(mode = Mode.Light, primary = 0xFF0078D4L)
+        val valentines = ActiveFestival(
+            FestivalId.Valentines,
+            "情人节",
+            forced = false,
+            restoreDate = LocalDate.of(2026, 2, 18),
+            nextFestivalName = "春节",
+        )
+
+        ui.setContent {
+            FluentGlassTheme(config = original, festival = valentines) {
+                SettingsScreen(State(theme = original), back = {}) { sent += it }
+            }
+        }
+
+        ui.onNodeWithTag("theme.festival.banner").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("情人节限定主题生效中").assertIsDisplayed()
+        ui.onNodeWithText("预计 2 月 18 日切换至春节主题，仍可切换浅色/深色模式").assertIsDisplayed()
+        ui.onNodeWithTag("theme.mode.Dark").performScrollTo().assertIsEnabled().performClick()
+        assertEquals(listOf<Intent>(Intent.Style(original.copy(mode = Mode.Dark))), sent)
+
+        sent.clear()
+        ui.onNodeWithTag("theme.hex").performScrollTo().assertIsNotEnabled()
+        ui.onNodeWithTag("theme.apply").performScrollTo().assertIsNotEnabled()
+        ui.onNodeWithTag("theme.reset").performScrollTo().assertIsNotEnabled()
+        ui.onNodeWithTag("theme.swatch.0F9D8A").performScrollTo().assertIsNotEnabled()
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test fun springFestivalShowsRestoreNoticeAndLocksColorControls() {
+        Settings.Global.putFloat(
+            RuntimeEnvironment.getApplication().contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            0f,
+        )
+        val sent = mutableListOf<Intent>()
+        val original = ThemeConfig(mode = Mode.Light, primary = 0xFF0078D4L)
+        val springFestival = ActiveFestival(
+            FestivalId.SpringFestival,
+            "春节",
+            forced = false,
+            restoreDate = LocalDate.of(2027, 2, 10),
+        )
+
+        ui.setContent {
+            FluentGlassTheme(config = original, festival = springFestival) {
+                SettingsScreen(State(theme = original), back = {}) { sent += it }
+            }
+        }
+
+        ui.onNodeWithTag("theme.festival.banner").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("春节限定主题生效中").assertIsDisplayed()
+        ui.onNodeWithText("预计 2 月 10 日自动恢复原主题色，仍可切换浅色/深色模式").assertIsDisplayed()
+        ui.onNodeWithTag("theme.mode.Dark").performScrollTo().assertIsEnabled().performClick()
+        assertEquals(listOf<Intent>(Intent.Style(original.copy(mode = Mode.Dark))), sent)
+
+        sent.clear()
+        ui.onNodeWithTag("theme.hex").performScrollTo().assertIsNotEnabled()
+        ui.onNodeWithTag("theme.apply").performScrollTo().assertIsNotEnabled()
+        ui.onNodeWithTag("theme.reset").performScrollTo().assertIsNotEnabled()
+        ui.onNodeWithTag("theme.swatch.0F9D8A").performScrollTo().assertIsNotEnabled()
+        assertTrue(sent.isEmpty())
+    }
 }

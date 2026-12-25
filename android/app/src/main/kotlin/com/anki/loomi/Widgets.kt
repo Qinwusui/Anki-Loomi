@@ -36,26 +36,36 @@ class IslandWidget(private val wide: Boolean) : GlanceAppWidget(), KoinComponent
             val surfaceBg = when (activeFestival?.id) {
                 FestivalId.Christmas -> Color(0xFFFBF1EC)
                 FestivalId.NewYear -> Color(0xFFFFF5E8)
+                FestivalId.Valentines -> Color(0xFFFFF0F5)
+                FestivalId.SpringFestival -> Color(0xFFFFF4E6)
                 null -> Color(0xFFFFF0F6)
             }
             val accentColor = when (activeFestival?.id) {
                 FestivalId.Christmas -> Color(0xFFC42838)
                 FestivalId.NewYear -> Color(0xFFC8284B)
+                FestivalId.Valentines -> Color(0xFFD6296C)
+                FestivalId.SpringFestival -> Color(0xFFC81D25)
                 null -> Color(0xFFD9468F)
             }
             val titleInk = when (activeFestival?.id) {
                 FestivalId.Christmas -> Color(0xFF292E38)
                 FestivalId.NewYear -> Color(0xFF282530)
+                FestivalId.Valentines -> Color(0xFF2D2028)
+                FestivalId.SpringFestival -> Color(0xFF2B2120)
                 null -> Color(0xFF1B1E24)
             }
             val subInk = when (activeFestival?.id) {
                 FestivalId.Christmas -> Color(0xFF1E6B4B)
                 FestivalId.NewYear -> Color(0xFFB57C18)
+                FestivalId.Valentines -> Color(0xFFC27488)
+                FestivalId.SpringFestival -> Color(0xFFC98A16)
                 null -> Color(0xFF5A6475)
             }
             val cardSurface = when (activeFestival?.id) {
                 FestivalId.Christmas -> Color(0xFFFFFBF8)
                 FestivalId.NewYear -> Color(0xFFFFFCF7)
+                FestivalId.Valentines -> Color(0xFFFFFAFC)
+                FestivalId.SpringFestival -> Color(0xFFFFFBF5)
                 null -> Color(0xFFFFFFFF)
             }
             if (!lock.widgets) {
@@ -74,6 +84,8 @@ class IslandWidget(private val wide: Boolean) : GlanceAppWidget(), KoinComponent
             val headerText = when (activeFestival?.id) {
                 FestivalId.Christmas -> "恋屿 · 圣诞 · $partnerName"
                 FestivalId.NewYear -> "恋屿 · 元旦 · $partnerName"
+                FestivalId.Valentines -> "恋屿 · 情人节 · $partnerName"
+                FestivalId.SpringFestival -> "恋屿 · 春节 · $partnerName"
                 null -> "恋屿 · $partnerName"
             }
             val status = city?.takeIf { it.coupleId == pair?.id }

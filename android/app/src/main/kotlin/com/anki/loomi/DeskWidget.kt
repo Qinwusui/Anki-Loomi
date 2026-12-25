@@ -172,12 +172,16 @@ class DeskWidget : GlanceAppWidget(), KoinComponent {
                 when (activeFestival?.id) {
                     FestivalId.Christmas -> Color(0xFFC42838)
                     FestivalId.NewYear -> Color(0xFFC8284B)
+                    FestivalId.Valentines -> Color(0xFFD6296C)
+                    FestivalId.SpringFestival -> Color(0xFFC81D25)
                     null -> Color(0xFF812E5D)
                 },
             )
             val surface = when (activeFestival?.id) {
                 FestivalId.Christmas -> Color(0xFFFBF1EC)
                 FestivalId.NewYear -> Color(0xFFFFF5E8)
+                FestivalId.Valentines -> Color(0xFFFFF0F5)
+                FestivalId.SpringFestival -> Color(0xFFFFF4E6)
                 null -> Color(0xFFFFF0F6)
             }
             val open = deskIntent(context, frame.target, DeskMode.Text)

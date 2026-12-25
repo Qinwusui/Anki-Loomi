@@ -62,6 +62,8 @@ object FestivalRuntime {
     fun notificationIcon(): Int = when (active.value?.id) {
         FestivalId.Christmas -> R.drawable.ic_island_christmas
         FestivalId.NewYear -> R.drawable.ic_island_new_year
+        FestivalId.Valentines -> R.drawable.ic_island_valentines
+        FestivalId.SpringFestival -> R.drawable.ic_island_spring_festival
         null -> R.drawable.ic_island
     }
 }
@@ -74,6 +76,8 @@ class LauncherIconController(private val context: Context) {
         AliasSpec(DEFAULT_ALIAS, defaultEnabled = true),
         AliasSpec(CHRISTMAS_ALIAS, defaultEnabled = false),
         AliasSpec(NEW_YEAR_ALIAS, defaultEnabled = false),
+        AliasSpec(VALENTINES_ALIAS, defaultEnabled = false),
+        AliasSpec(SPRING_FESTIVAL_ALIAS, defaultEnabled = false),
     )
 
     /** 将桌面入口切换到与 [festival] 匹配的别名；状态已一致时不做任何写入。 */
@@ -83,6 +87,8 @@ class LauncherIconController(private val context: Context) {
         val targetAlias = when (festival?.id) {
             FestivalId.Christmas -> CHRISTMAS_ALIAS
             FestivalId.NewYear -> NEW_YEAR_ALIAS
+            FestivalId.Valentines -> VALENTINES_ALIAS
+            FestivalId.SpringFestival -> SPRING_FESTIVAL_ALIAS
             null -> DEFAULT_ALIAS
         }
         val alreadyAligned = aliases.all { spec ->
@@ -119,6 +125,8 @@ class LauncherIconController(private val context: Context) {
         const val DEFAULT_ALIAS: String = "com.anki.loomi.LauncherDefault"
         const val CHRISTMAS_ALIAS: String = "com.anki.loomi.LauncherChristmas"
         const val NEW_YEAR_ALIAS: String = "com.anki.loomi.LauncherNewYear"
+        const val VALENTINES_ALIAS: String = "com.anki.loomi.LauncherValentines"
+        const val SPRING_FESTIVAL_ALIAS: String = "com.anki.loomi.LauncherSpringFestival"
     }
 }
 

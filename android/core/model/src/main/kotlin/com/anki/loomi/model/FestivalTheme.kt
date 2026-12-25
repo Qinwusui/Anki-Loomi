@@ -11,11 +11,20 @@ import java.time.format.DateTimeFormatter
 /** 客户端内置支持的节日主题标识；未知远端标识将被安全忽略。 */
 enum class FestivalId(val wire: String, val defaultName: String) {
     Christmas("christmas", "圣诞节"),
-    NewYear("new_year", "元旦");
+    NewYear("new_year", "元旦"),
+    Valentines("valentines", "情人节"),
+    SpringFestival("spring_festival", "春节");
 
     companion object {
         fun fromWire(raw: String): FestivalId? = entries.firstOrNull { it.wire == raw }
     }
+}
+
+/** 节日锚点日期所采用的历法类型。 */
+@Serializable
+enum class FestivalCalendar {
+    @SerialName("gregorian") Gregorian,
+    @SerialName("lunar") Lunar,
 }
 
 /** 与服务端一致的节日生效模式。 */
@@ -26,7 +35,7 @@ enum class FestivalMode {
     @SerialName("off") Off,
 }
 
-/** 单个节日的自动调度规则，支持每年固定月日前后偏移或指定公历起止日期覆盖。 */
+/** 单个节日的自动调度规则，支持公历/农历锚点偏移及指定公历起止日期覆盖。 */
 @Serializable
 @Immutable
 data class FestivalRule(
@@ -39,6 +48,7 @@ data class FestivalRule(
     @SerialName("days_after") val daysAfter: Int = 3,
     @SerialName("start_date") val startDate: String = "",
     @SerialName("end_date") val endDate: String = "",
+    val calendar: FestivalCalendar = FestivalCalendar.Gregorian,
 )
 
 /** 可扩展的多节日配置快照。 */
@@ -60,6 +70,71 @@ data class ActiveFestival(
     val nextFestivalName: String? = null,
 )
 
+/** 内置 2024–2051 年中国农历零依赖映射表（bit i=1 表示从正月起含闰月在内的第 i 个月为 30 天）。 */
+object ChineseLunarCalendar {
+    private class YearEntry(
+        val cnyMonth: Int,
+        val cnyDay: Int,
+        val leapMonth: Int,
+        val daysMask: Int,
+    )
+
+    private val table: Map<Int, YearEntry> = mapOf(
+        2024 to YearEntry(2, 10, 0, 0x06D2),
+        2025 to YearEntry(1, 29, 6, 0x0EA5),
+        2026 to YearEntry(2, 17, 0, 0x0725),
+        2027 to YearEntry(2, 6, 0, 0x064B),
+        2028 to YearEntry(1, 26, 5, 0x0C97),
+        2029 to YearEntry(2, 13, 0, 0x0CAB),
+        2030 to YearEntry(2, 3, 0, 0x055A),
+        2031 to YearEntry(1, 23, 3, 0x0AD6),
+        2032 to YearEntry(2, 11, 0, 0x0B69),
+        2033 to YearEntry(1, 31, 11, 0x1752),
+        2034 to YearEntry(2, 19, 0, 0x0B52),
+        2035 to YearEntry(2, 8, 0, 0x0B25),
+        2036 to YearEntry(1, 28, 6, 0x1A4B),
+        2037 to YearEntry(2, 15, 0, 0x0A4B),
+        2038 to YearEntry(2, 4, 0, 0x04AB),
+        2039 to YearEntry(1, 24, 5, 0x055B),
+        2040 to YearEntry(2, 12, 0, 0x05AD),
+        2041 to YearEntry(2, 1, 0, 0x0B6A),
+        2042 to YearEntry(1, 22, 2, 0x1B52),
+        2043 to YearEntry(2, 10, 0, 0x0D92),
+        2044 to YearEntry(1, 30, 7, 0x1D25),
+        2045 to YearEntry(2, 17, 0, 0x0D25),
+        2046 to YearEntry(2, 6, 0, 0x0A55),
+        2047 to YearEntry(1, 26, 5, 0x14AD),
+        2048 to YearEntry(2, 14, 0, 0x04B6),
+        2049 to YearEntry(2, 2, 0, 0x05B5),
+        2050 to YearEntry(1, 23, 3, 0x0DAA),
+        2051 to YearEntry(2, 11, 0, 0x0EC9),
+    )
+
+    /** 将支持范围内的农历非闰月日期换算为公历日期；超出范围则返回 null。 */
+    fun toGregorian(lunarYear: Int, lunarMonth: Int, lunarDay: Int): LocalDate? {
+        val entry = table[lunarYear] ?: return null
+        if (lunarMonth !in 1..12 || lunarDay !in 1..30) return null
+        var slot = 0
+        var dayOffset = 0
+        for (m in 1..lunarMonth) {
+            val monthLen = if (((entry.daysMask ushr slot) and 1) == 1) 30 else 29
+            if (m == lunarMonth) {
+                val clampedDay = lunarDay.coerceAtMost(monthLen)
+                return LocalDate.of(lunarYear, entry.cnyMonth, entry.cnyDay)
+                    .plusDays((dayOffset + clampedDay - 1).toLong())
+            }
+            dayOffset += monthLen
+            slot++
+            if (entry.leapMonth == m) {
+                val leapLen = if (((entry.daysMask ushr slot) and 1) == 1) 30 else 29
+                dayOffset += leapLen
+                slot++
+            }
+        }
+        return null
+    }
+}
+
 /** 默认圣诞规则：每年 12 月 22 日至 12 月 28 日生效，12 月 29 日衔接元旦。 */
 fun defaultChristmasRule(): FestivalRule = FestivalRule(
     id = FestivalId.Christmas.wire,
@@ -69,6 +144,7 @@ fun defaultChristmasRule(): FestivalRule = FestivalRule(
     day = 25,
     daysBefore = 3,
     daysAfter = 3,
+    calendar = FestivalCalendar.Gregorian,
 )
 
 /** 默认元旦规则：每年 12 月 29 日至次年 1 月 4 日生效，1 月 5 日自动恢复。 */
@@ -80,12 +156,39 @@ fun defaultNewYearRule(): FestivalRule = FestivalRule(
     day = 1,
     daysBefore = 3,
     daysAfter = 3,
+    calendar = FestivalCalendar.Gregorian,
 )
 
-/** 返回客户端内置全部节日的默认调度规则。 */
+/** 默认情人节规则：每年公历 2 月 11 日至 2 月 17 日生效（重叠年份优先于春节）。 */
+fun defaultValentinesRule(): FestivalRule = FestivalRule(
+    id = FestivalId.Valentines.wire,
+    name = FestivalId.Valentines.defaultName,
+    mode = FestivalMode.Auto,
+    month = 2,
+    day = 14,
+    daysBefore = 3,
+    daysAfter = 3,
+    calendar = FestivalCalendar.Gregorian,
+)
+
+/** 默认春节规则：每年农历正月初一前后各 3 天生效。 */
+fun defaultSpringFestivalRule(): FestivalRule = FestivalRule(
+    id = FestivalId.SpringFestival.wire,
+    name = FestivalId.SpringFestival.defaultName,
+    mode = FestivalMode.Auto,
+    month = 1,
+    day = 1,
+    daysBefore = 3,
+    daysAfter = 3,
+    calendar = FestivalCalendar.Lunar,
+)
+
+/** 返回客户端内置全部节日的默认调度规则，列表顺序决定同级窗口重叠时的优先级。 */
 fun defaultFestivalRules(): List<FestivalRule> = listOf(
     defaultChristmasRule(),
     defaultNewYearRule(),
+    defaultValentinesRule(),
+    defaultSpringFestivalRule(),
 )
 
 /** 默认离线回退配置。 */
@@ -108,7 +211,7 @@ interface FestivalStore {
     suspend fun saveFestivalConfig(value: FestivalConfig)
 }
 
-/** 节日时间窗口计算器，按设备本地日期判定并支持跨年窗口、优先级重叠处理与无缝交接预告。 */
+/** 节日时间窗口计算器，按设备本地日期判定并支持公历/农历、优先级重叠处理与无缝交接预告。 */
 object FestivalSchedule {
     private val isoDate: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
 
@@ -204,10 +307,13 @@ object FestivalSchedule {
         val after = rule.daysAfter.coerceAtMost(30).toLong()
         return buildList {
             for (y in (year - 1)..(year + 1)) {
-                val anchor = try {
-                    LocalDate.of(y, rule.month, rule.day)
-                } catch (_: DateTimeException) {
-                    continue
+                val anchor = when (rule.calendar) {
+                    FestivalCalendar.Gregorian -> try {
+                        LocalDate.of(y, rule.month, rule.day)
+                    } catch (_: DateTimeException) {
+                        continue
+                    }
+                    FestivalCalendar.Lunar -> ChineseLunarCalendar.toGregorian(y, rule.month, rule.day) ?: continue
                 }
                 add(anchor.minusDays(before) to anchor.plusDays(after))
             }

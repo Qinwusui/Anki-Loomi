@@ -94,23 +94,79 @@ class FestivalThemeTest {
     }
 
     @Test fun withBuiltInDefaultsBackfillsMissingWithoutOverridingOff() {
-        val legacy = FestivalConfig(
-            festivals = listOf(defaultChristmasRule().copy(mode = FestivalMode.ForceOn)),
+        val legacyTwo = FestivalConfig(
+            festivals = listOf(
+                defaultChristmasRule().copy(mode = FestivalMode.ForceOn),
+                defaultNewYearRule(),
+            ),
         ).withBuiltInDefaults()
-        assertEquals(2, legacy.festivals.size)
-        assertEquals(FestivalMode.ForceOn, legacy.festivals[0].mode)
-        assertEquals(FestivalId.NewYear.wire, legacy.festivals[1].id)
-        assertEquals(FestivalMode.Auto, legacy.festivals[1].mode)
+        assertEquals(4, legacyTwo.festivals.size)
+        assertEquals(FestivalMode.ForceOn, legacyTwo.festivals[0].mode)
+        assertEquals(FestivalId.NewYear.wire, legacyTwo.festivals[1].id)
+        assertEquals(FestivalId.Valentines.wire, legacyTwo.festivals[2].id)
+        assertEquals(FestivalId.SpringFestival.wire, legacyTwo.festivals[3].id)
+        assertEquals(FestivalCalendar.Lunar, legacyTwo.festivals[3].calendar)
 
         val disabled = FestivalConfig(
             festivals = listOf(
-                defaultNewYearRule().copy(mode = FestivalMode.Off),
+                defaultSpringFestivalRule().copy(mode = FestivalMode.Off),
                 defaultChristmasRule(),
             ),
         ).withBuiltInDefaults()
-        assertEquals(2, disabled.festivals.size)
-        assertEquals(FestivalId.NewYear.wire, disabled.festivals[0].id)
+        assertEquals(4, disabled.festivals.size)
+        assertEquals(FestivalId.SpringFestival.wire, disabled.festivals[0].id)
         assertEquals(FestivalMode.Off, disabled.festivals[0].mode)
+    }
+
+    @Test fun lunarCalendarMatchesKnownSpringFestivals() {
+        assertEquals(LocalDate.of(2025, 1, 29), ChineseLunarCalendar.toGregorian(2025, 1, 1))
+        assertEquals(LocalDate.of(2026, 2, 17), ChineseLunarCalendar.toGregorian(2026, 1, 1))
+        assertEquals(LocalDate.of(2027, 2, 6), ChineseLunarCalendar.toGregorian(2027, 1, 1))
+        assertEquals(LocalDate.of(2028, 1, 26), ChineseLunarCalendar.toGregorian(2028, 1, 1))
+        assertEquals(LocalDate.of(2029, 2, 13), ChineseLunarCalendar.toGregorian(2029, 1, 1))
+        assertEquals(LocalDate.of(2048, 2, 14), ChineseLunarCalendar.toGregorian(2048, 1, 1))
+        assertNull(ChineseLunarCalendar.toGregorian(2023, 1, 1))
+    }
+
+    @Test fun valentinesAndSpringFestivalOverlapAndSeparateYears() {
+        val cfg = defaultFestivalConfig()
+
+        // 2026 重叠年：情人节 (2/11..2/17) 优先于春节 (2/14..2/20)，之后无缝衔接春节至 2/20
+        assertNull(FestivalSchedule.resolve(cfg, LocalDate.of(2026, 2, 10)))
+        for (day in 11..17) {
+            val active = FestivalSchedule.resolve(cfg, LocalDate.of(2026, 2, day))
+            assertEquals("2026-02-$day", FestivalId.Valentines, active?.id)
+            assertEquals(LocalDate.of(2026, 2, 18), active?.restoreDate)
+            assertEquals("春节", active?.nextFestivalName)
+        }
+        for (day in 18..20) {
+            val active = FestivalSchedule.resolve(cfg, LocalDate.of(2026, 2, day))
+            assertEquals("2026-02-$day", FestivalId.SpringFestival, active?.id)
+            assertEquals(LocalDate.of(2026, 2, 21), active?.restoreDate)
+            assertNull(active?.nextFestivalName)
+        }
+        assertNull(FestivalSchedule.resolve(cfg, LocalDate.of(2026, 2, 21)))
+
+        // 2027 独立年：春节 (2/3..2/9) 结束恢复一天后进入情人节 (2/11..2/17)
+        val sf2027 = FestivalSchedule.resolve(cfg, LocalDate.of(2027, 2, 6))
+        assertEquals(FestivalId.SpringFestival, sf2027?.id)
+        assertEquals(LocalDate.of(2027, 2, 10), sf2027?.restoreDate)
+        assertNull(sf2027?.nextFestivalName)
+        assertNull(FestivalSchedule.resolve(cfg, LocalDate.of(2027, 2, 10)))
+        val val2027 = FestivalSchedule.resolve(cfg, LocalDate.of(2027, 2, 14))
+        assertEquals(FestivalId.Valentines, val2027?.id)
+        assertEquals(LocalDate.of(2027, 2, 18), val2027?.restoreDate)
+        assertNull(val2027?.nextFestivalName)
+
+        // 2029 提前插播年：春节 (2/10..2/16) 首日命中春节，次日 2/11 切至情人节 (2/11..2/17)
+        val sf2029 = FestivalSchedule.resolve(cfg, LocalDate.of(2029, 2, 10))
+        assertEquals(FestivalId.SpringFestival, sf2029?.id)
+        assertEquals(LocalDate.of(2029, 2, 11), sf2029?.restoreDate)
+        assertEquals("情人节", sf2029?.nextFestivalName)
+        val val2029 = FestivalSchedule.resolve(cfg, LocalDate.of(2029, 2, 11))
+        assertEquals(FestivalId.Valentines, val2029?.id)
+        assertEquals(LocalDate.of(2029, 2, 18), val2029?.restoreDate)
+        assertNull(val2029?.nextFestivalName)
     }
 
     @Test fun forceOnAndOffOverrideDateWindow() {
@@ -180,7 +236,7 @@ class FestivalThemeTest {
             FestivalSchedule.nextTransitionDate(cfg, LocalDate.of(2026, 12, 29)),
         )
         assertEquals(
-            LocalDate.of(2027, 12, 22),
+            LocalDate.of(2027, 2, 3),
             FestivalSchedule.nextTransitionDate(cfg, LocalDate.of(2027, 1, 5)),
         )
     }

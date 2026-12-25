@@ -196,11 +196,14 @@ bind('festivalForm',async()=>{
  notice('节日主题配置已保存');
 });
 bind('festivalReset',async()=>{
- const payload={version:1,updated_at:festivalState?.updated_at||0,festivals:[{id:'christmas',name:'圣诞节',mode:'auto',month:12,day:25,days_before:3,days_after:3}]};
+ const payload={version:1,updated_at:festivalState?.updated_at||0,festivals:[
+  {id:'christmas',name:'圣诞节',mode:'auto',month:12,day:25,days_before:3,days_after:3},
+  {id:'new_year',name:'元旦',mode:'auto',month:1,day:1,days_before:3,days_after:3}
+ ]};
  const saved=await api('/admin/festival-theme','PUT',payload,festivalRequest?.signal);
  renderFestival(saved);
- $('festivalStatus').textContent='已恢复默认（每年 12/22 ～ 12/28）';
- notice('已恢复圣诞主题默认窗口');
+ $('festivalStatus').textContent='已恢复默认（圣诞 12/22～12/28、元旦 12/29～1/4）';
+ notice('已恢复节日主题默认窗口');
 });
 /** @type {{enabled:boolean,key_configured:boolean,accounts:{user_id:string,email:string,test_mode:boolean}[]}|null} */
 let financeState=null;

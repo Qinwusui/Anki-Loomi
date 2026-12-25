@@ -33,23 +33,52 @@ import java.time.LocalDate
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class FestivalLauncherTest {
-    @Test fun controllerSwitchesToChristmasAndRestoresDefaultIdempotently() {
+    @Test fun controllerHandlesDefaultChristmasNewYearHandoffAndRestoreIdempotently() {
         val app = RuntimeEnvironment.getApplication()
         val pm = app.packageManager
         val controller = LauncherIconController(app)
         val defaultComp = ComponentName(app.packageName, LauncherIconController.DEFAULT_ALIAS)
         val christmasComp = ComponentName(app.packageName, LauncherIconController.CHRISTMAS_ALIAS)
-        val christmas = ActiveFestival(FestivalId.Christmas, "圣诞节", false, LocalDate.of(2026, 12, 29))
+        val newYearComp = ComponentName(app.packageName, LauncherIconController.NEW_YEAR_ALIAS)
+        val christmas = ActiveFestival(FestivalId.Christmas, "圣诞节", false, LocalDate.of(2026, 12, 29), "元旦")
+        val newYear = ActiveFestival(FestivalId.NewYear, "元旦", false, LocalDate.of(2027, 1, 5))
 
+        // 默认 -> 圣诞
         assertTrue(controller.applyIcon(christmas))
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, pm.getComponentEnabledSetting(christmasComp))
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, pm.getComponentEnabledSetting(defaultComp))
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, pm.getComponentEnabledSetting(newYearComp))
         assertFalse(controller.applyIcon(christmas))
 
+        // 12/29 圣诞 -> 元旦直切，确保仅启用元旦入口
+        assertTrue(controller.applyIcon(newYear))
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, pm.getComponentEnabledSetting(newYearComp))
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, pm.getComponentEnabledSetting(christmasComp))
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, pm.getComponentEnabledSetting(defaultComp))
+        assertFalse(controller.applyIcon(newYear))
+
+        // 1/5 元旦 -> 恢复默认
         assertTrue(controller.applyIcon(null))
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_ENABLED, pm.getComponentEnabledSetting(defaultComp))
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, pm.getComponentEnabledSetting(christmasComp))
+        assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DISABLED, pm.getComponentEnabledSetting(newYearComp))
         assertFalse(controller.applyIcon(null))
+    }
+
+    @Test fun runtimeNotificationIconMatchesActiveFestival() {
+        val christmas = ActiveFestival(FestivalId.Christmas, "圣诞节", false, LocalDate.of(2026, 12, 29), "元旦")
+        val newYear = ActiveFestival(FestivalId.NewYear, "元旦", false, LocalDate.of(2027, 1, 5))
+
+        FestivalRuntime.set(null)
+        assertEquals(R.drawable.ic_island, FestivalRuntime.notificationIcon())
+
+        FestivalRuntime.set(christmas)
+        assertEquals(R.drawable.ic_island_christmas, FestivalRuntime.notificationIcon())
+
+        FestivalRuntime.set(newYear)
+        assertEquals(R.drawable.ic_island_new_year, FestivalRuntime.notificationIcon())
+
+        FestivalRuntime.set(null)
     }
 
     @Test fun coordinatorBlocksLauncherSwapDuringForegroundOrActiveCall() = runTest {

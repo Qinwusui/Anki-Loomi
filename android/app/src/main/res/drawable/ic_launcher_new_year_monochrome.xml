@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 左上绯红心剪影（位于安全区 26..82 内） -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M45,67L43.2,65.4C37,59.8 33,56.2 33,51.6C33,47.8 36,44.8 39.7,44.8C41.8,44.8 43.8,45.8 45,47.4C46.2,45.8 48.2,44.8 50.3,44.8C54,44.8 57,47.8 57,51.6C57,56.2 53,59.8 46.8,65.4Z" />
+    <!-- 右下香槟金心剪影 -->
+    <path
+        android:fillColor="#E6FFFFFF"
+        android:pathData="M61.5,73.5L59.8,71.9C53.9,66.6 50,63.2 50,58.8C50,55.2 52.8,52.4 56.3,52.4C58.3,52.4 60.2,53.3 61.5,54.8C62.8,53.3 64.7,52.4 66.7,52.4C70.2,52.4 73,55.2 73,58.8C73,63.2 69.1,66.6 63.2,71.9Z" />
+    <!-- 右上四角烟火星芒 -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M66.5,33L68.3,38.4L73.7,40.2L68.3,42L66.5,47.4L64.7,42L59.3,40.2L64.7,38.4Z" />
+    <!-- 左侧微星点 -->
+    <path
+        android:fillColor="#CCFFFFFF"
+        android:pathData="M35.5,38L36.5,40.8L39.3,41.8L36.5,42.8L35.5,45.6L34.5,42.8L31.7,41.8L34.5,40.8Z" />
+</vector>

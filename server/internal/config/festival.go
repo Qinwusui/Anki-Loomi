@@ -41,7 +41,7 @@ type FestivalConfig struct {
 
 var festivalIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
-// DefaultFestivalConfig 返回默认圣诞节规则：每年 12 月 22 日至 12 月 28 日生效，12 月 29 日自动恢复。
+// DefaultFestivalConfig 返回默认内置节日规则：圣诞节（12/22～12/28）与元旦（12/29～1/4）。
 func DefaultFestivalConfig() FestivalConfig {
 	return FestivalConfig{
 		Version: 1,
@@ -55,8 +55,35 @@ func DefaultFestivalConfig() FestivalConfig {
 				DaysBefore: 3,
 				DaysAfter:  3,
 			},
+			{
+				ID:         "new_year",
+				Name:       "元旦",
+				Mode:       FestivalModeAuto,
+				Month:      1,
+				Day:        1,
+				DaysBefore: 3,
+				DaysAfter:  3,
+			},
 		},
 	}
+}
+
+// WithBuiltInDefaults 保留既有规则顺序与覆盖配置，并将缺失的内置节日默认规则追加到末尾。
+func (c FestivalConfig) WithBuiltInDefaults() FestivalConfig {
+	seen := make(map[string]struct{}, len(c.Festivals))
+	rules := make([]FestivalRule, 0, len(c.Festivals)+len(DefaultFestivalConfig().Festivals))
+	for _, rule := range c.Festivals {
+		seen[rule.ID] = struct{}{}
+		rules = append(rules, rule)
+	}
+	for _, def := range DefaultFestivalConfig().Festivals {
+		if _, exists := seen[def.ID]; exists {
+			continue
+		}
+		rules = append(rules, def)
+	}
+	c.Festivals = rules
+	return c
 }
 
 // Valid 校验节日规则数量、唯一标识、模式、日期合法性及自定义起止窗口范围。

@@ -90,8 +90,8 @@ fun fluentPalette(config: ThemeConfig, dark: Boolean): FluentPalette =
 
 /** 叠加节日限定主题色板，不篡改用户已保存的个人 [ThemeConfig]。 */
 fun fluentPalette(config: ThemeConfig, dark: Boolean, festival: ActiveFestival?): FluentPalette {
-    if (festival?.id == FestivalId.Christmas) {
-        return if (dark) FluentPalette(
+    when (festival?.id) {
+        FestivalId.Christmas -> return if (dark) FluentPalette(
             primary = Color(0xFFFF6B78),
             secondary = Color(0xFF3E9E75),
             loveAccent = Color(0xFFF5C469),
@@ -122,6 +122,38 @@ fun fluentPalette(config: ThemeConfig, dark: Boolean, festival: ActiveFestival?)
             borderHighlight = Color.White,
             dark = false,
         )
+        FestivalId.NewYear -> return if (dark) FluentPalette(
+            primary = Color(0xFFF5C96B),
+            secondary = Color(0xFFFF6B8B),
+            loveAccent = Color(0xFFFF8866),
+            micaStart = Color(0xFF121226),
+            micaEnd = Color(0xFF241328),
+            acrylicSurface = Color(0xFF1D1D33),
+            cardSurface = Color(0xFF262640),
+            textPrimary = Color(0xFFF7F5FA),
+            textSecondary = Color(0xFFB8B4CC),
+            success = Color(0xFF54B054),
+            warning = Color(0xFFFAA06B),
+            danger = Color(0xFFFF6B78),
+            borderHighlight = Color.White,
+            dark = true,
+        ) else FluentPalette(
+            primary = Color(0xFFC8284B),
+            secondary = Color(0xFFB57C18),
+            loveAccent = Color(0xFFD94A6E),
+            micaStart = Color(0xFFFFF5E8),
+            micaEnd = Color(0xFFFCEEF2),
+            acrylicSurface = Color(0xFFFCF7F0),
+            cardSurface = Color(0xFFFFFCF7),
+            textPrimary = Color(0xFF282530),
+            textSecondary = Color(0xFF615B6C),
+            success = Color(0xFF1F7A53),
+            warning = Color(0xFFC87A19),
+            danger = Color(0xFFC50F1F),
+            borderHighlight = Color.White,
+            dark = false,
+        )
+        null -> Unit
     }
     if (config.primary == null && config.preset == Preset.Sakura) {
         return if (dark) FluentPalette(
@@ -264,8 +296,8 @@ fun MicaBackdrop(modifier: Modifier = Modifier, content: @Composable () -> Unit)
                     glow(p.loveAccent.copy(.24f), .86f, .22f, .44f)
                     glow(p.secondary.copy(.22f), .60f, .82f, .50f)
                 }
-                if (festival?.id == FestivalId.Christmas) {
-                    ChristmasBackdropLayer(dark = p.dark, animate = true, modifier = Modifier.fillMaxSize())
+                if (festival != null) {
+                    FestivalBackdropLayer(festivalId = festival.id, dark = p.dark, animate = true, modifier = Modifier.fillMaxSize())
                 }
             }
             content()
@@ -330,15 +362,20 @@ fun GlassCard(title: String, tag: String, modifier: Modifier = Modifier, overlay
 @Composable
 fun HeroGlassCard(tag: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit): Unit {
     val p = LocalFluentPalette.current
-    val christmas = LocalFestival.current?.id == FestivalId.Christmas
+    val festivalId = LocalFestival.current?.id
     GlassSurface(
         modifier.fillMaxWidth().testTag(tag),
-        overlay = Brush.linearGradient(listOf(p.primary.copy(if (christmas) .24f else .22f), p.loveAccent.copy(if (christmas) .22f else .20f))),
+        overlay = Brush.linearGradient(
+            listOf(
+                p.primary.copy(if (festivalId != null) .24f else .22f),
+                p.loveAccent.copy(if (festivalId != null) .22f else .20f),
+            ),
+        ),
     ) {
         Box(Modifier.fillMaxWidth()) {
-            if (christmas) {
+            if (festivalId != null) {
                 Icon(
-                    imageVector = ChristmasIcons.HollyEmblem,
+                    imageVector = festivalId.emblemIcon(),
                     contentDescription = null,
                     modifier = Modifier.align(Alignment.TopEnd).padding(10.dp).size(22.dp),
                     tint = p.loveAccent.copy(alpha = 0.55f),

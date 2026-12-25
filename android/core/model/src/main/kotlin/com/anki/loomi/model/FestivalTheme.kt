@@ -9,8 +9,9 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
 /** 客户端内置支持的节日主题标识；未知远端标识将被安全忽略。 */
-enum class FestivalId(val wire: String) {
-    Christmas("christmas");
+enum class FestivalId(val wire: String, val defaultName: String) {
+    Christmas("christmas", "圣诞节"),
+    NewYear("new_year", "元旦");
 
     companion object {
         fun fromWire(raw: String): FestivalId? = entries.firstOrNull { it.wire == raw }
@@ -46,22 +47,23 @@ data class FestivalRule(
 data class FestivalConfig(
     val version: Int = 1,
     @SerialName("updated_at") val updatedAt: Long = 0L,
-    val festivals: List<FestivalRule> = listOf(defaultChristmasRule()),
+    val festivals: List<FestivalRule> = defaultFestivalRules(),
 )
 
-/** 当前实际命中的节日主题；[restoreDate] 为预计自动恢复日（闭区间结束日的次日）。 */
+/** 当前实际命中的节日主题；[restoreDate] 为预计自动恢复或切换至下一节日的日期。 */
 @Immutable
 data class ActiveFestival(
     val id: FestivalId,
     val name: String,
     val forced: Boolean,
     val restoreDate: LocalDate?,
+    val nextFestivalName: String? = null,
 )
 
-/** 默认圣诞规则：每年 12 月 22 日至 12 月 28 日生效，12 月 29 日自动恢复。 */
+/** 默认圣诞规则：每年 12 月 22 日至 12 月 28 日生效，12 月 29 日衔接元旦。 */
 fun defaultChristmasRule(): FestivalRule = FestivalRule(
     id = FestivalId.Christmas.wire,
-    name = "圣诞节",
+    name = FestivalId.Christmas.defaultName,
     mode = FestivalMode.Auto,
     month = 12,
     day = 25,
@@ -69,12 +71,36 @@ fun defaultChristmasRule(): FestivalRule = FestivalRule(
     daysAfter = 3,
 )
 
+/** 默认元旦规则：每年 12 月 29 日至次年 1 月 4 日生效，1 月 5 日自动恢复。 */
+fun defaultNewYearRule(): FestivalRule = FestivalRule(
+    id = FestivalId.NewYear.wire,
+    name = FestivalId.NewYear.defaultName,
+    mode = FestivalMode.Auto,
+    month = 1,
+    day = 1,
+    daysBefore = 3,
+    daysAfter = 3,
+)
+
+/** 返回客户端内置全部节日的默认调度规则。 */
+fun defaultFestivalRules(): List<FestivalRule> = listOf(
+    defaultChristmasRule(),
+    defaultNewYearRule(),
+)
+
 /** 默认离线回退配置。 */
 fun defaultFestivalConfig(): FestivalConfig = FestivalConfig(
     version = 1,
     updatedAt = 0L,
-    festivals = listOf(defaultChristmasRule()),
+    festivals = defaultFestivalRules(),
 )
+
+/** 保留现有规则顺序与覆盖配置（含显式关闭），并补全缺失的内置节日默认规则。 */
+fun FestivalConfig.withBuiltInDefaults(): FestivalConfig {
+    val existingIds = festivals.mapTo(mutableSetOf()) { it.id }
+    val missing = defaultFestivalRules().filterNot { it.id in existingIds }
+    return if (missing.isEmpty()) this else copy(festivals = festivals + missing)
+}
 
 /** 节日规则本地存储契约，与用户个人 ThemeConfig 严格分离。 */
 interface FestivalStore {
@@ -82,39 +108,45 @@ interface FestivalStore {
     suspend fun saveFestivalConfig(value: FestivalConfig)
 }
 
-/** 节日时间窗口计算器，按设备本地日期判定并支持跨年窗口与异常值安全降级。 */
+/** 节日时间窗口计算器，按设备本地日期判定并支持跨年窗口、优先级重叠处理与无缝交接预告。 */
 object FestivalSchedule {
     private val isoDate: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
 
+    private data class ResolvedRule(
+        val id: FestivalId,
+        val name: String,
+        val forced: Boolean,
+        val windowEnd: LocalDate?,
+    )
+
     /** 返回 [today] 当天应激活的节日主题；若无命中则返回 null。 */
     fun resolve(config: FestivalConfig, today: LocalDate): ActiveFestival? {
-        for (rule in config.festivals) {
-            val id = FestivalId.fromWire(rule.id) ?: continue
-            val displayName = rule.name.trim().ifBlank { "圣诞节" }
-            when (rule.mode) {
-                FestivalMode.Off -> continue
-                FestivalMode.ForceOn -> return ActiveFestival(
-                    id = id,
-                    name = displayName,
-                    forced = true,
-                    restoreDate = null,
-                )
-                FestivalMode.Auto -> {
-                    val window = activeWindow(rule, today) ?: continue
-                    return ActiveFestival(
-                        id = id,
-                        name = displayName,
-                        forced = false,
-                        restoreDate = window.second.plusDays(1),
-                    )
-                }
-            }
+        val current = resolveRule(config, today) ?: return null
+        if (current.forced) {
+            return ActiveFestival(
+                id = current.id,
+                name = current.name,
+                forced = true,
+                restoreDate = null,
+                nextFestivalName = null,
+            )
         }
-        return null
+        val transitionDate = nextTransitionDate(config, today) ?: current.windowEnd?.plusDays(1)
+        val nextRule = transitionDate?.let { resolveRule(config, it) }
+        val nextFestivalName = nextRule?.takeIf { it.id != current.id }?.name
+        return ActiveFestival(
+            id = current.id,
+            name = current.name,
+            forced = false,
+            restoreDate = transitionDate,
+            nextFestivalName = nextFestivalName,
+        )
     }
 
-    /** 返回大于 [today] 的最近一次主题切换日期（进入或退出节日），供后台调度精确唤醒。 */
+    /** 返回大于 [today] 的最近一次主题切换日期（进入、切换至下一节日或恢复默认），供后台调度精确唤醒。 */
     fun nextTransitionDate(config: FestivalConfig, today: LocalDate): LocalDate? {
+        val current = resolveRule(config, today)
+        if (current?.forced == true) return null
         val candidates = mutableListOf<LocalDate>()
         for (rule in config.festivals) {
             if (FestivalId.fromWire(rule.id) == null) continue
@@ -126,10 +158,37 @@ object FestivalSchedule {
                 if (restore.isAfter(today)) candidates += restore
             }
         }
-        val currentId = resolve(config, today)?.id
+        val currentId = current?.id
         return candidates.distinct().sorted().firstOrNull { date ->
-            resolve(config, date)?.id != currentId
+            resolveRule(config, date)?.id != currentId
         }
+    }
+
+    /** 两遍优先级判定：force_on 优先于 auto，同级按服务端列表顺序先命中者生效。 */
+    private fun resolveRule(config: FestivalConfig, today: LocalDate): ResolvedRule? {
+        for (rule in config.festivals) {
+            val id = FestivalId.fromWire(rule.id) ?: continue
+            if (rule.mode == FestivalMode.ForceOn) {
+                return ResolvedRule(
+                    id = id,
+                    name = rule.name.trim().ifBlank { id.defaultName },
+                    forced = true,
+                    windowEnd = null,
+                )
+            }
+        }
+        for (rule in config.festivals) {
+            val id = FestivalId.fromWire(rule.id) ?: continue
+            if (rule.mode != FestivalMode.Auto) continue
+            val window = activeWindow(rule, today) ?: continue
+            return ResolvedRule(
+                id = id,
+                name = rule.name.trim().ifBlank { id.defaultName },
+                forced = false,
+                windowEnd = window.second,
+            )
+        }
+        return null
     }
 
     private fun activeWindow(rule: FestivalRule, today: LocalDate): Pair<LocalDate, LocalDate>? =

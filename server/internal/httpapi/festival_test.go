@@ -12,10 +12,12 @@ func TestFestivalThemeEndpoints(t *testing.T) {
 	admin := token(s.login("admin"))
 	regular := token(s.login("first"))
 
-	// 未登录客户端可读取默认圣诞规则（12/25 ± 3 天）。
+	// 未登录客户端可读取默认圣诞与元旦规则。
 	pubBody := s.request("GET", "/theme/festival", "", nil, 200)
 	rules := pubBody["festivals"].([]any)
-	if len(rules) != 1 || rules[0].(map[string]any)["id"] != "christmas" || rules[0].(map[string]any)["mode"] != "auto" {
+	if len(rules) != 2 ||
+		rules[0].(map[string]any)["id"] != "christmas" || rules[0].(map[string]any)["mode"] != "auto" ||
+		rules[1].(map[string]any)["id"] != "new_year" || rules[1].(map[string]any)["mode"] != "auto" {
 		t.Fatalf("unexpected default public festival rules: %+v", pubBody)
 	}
 
@@ -27,7 +29,7 @@ func TestFestivalThemeEndpoints(t *testing.T) {
 		"festivals": []obj{{"id": "christmas", "name": "圣诞节", "mode": "off", "month": 12, "day": 25, "days_before": 3, "days_after": 3}},
 	}, 403)
 
-	// 管理员可切换强制开启与自定义日期窗口，公开接口立即生效。
+	// 管理员可同时修改圣诞与元旦规则（含跨年自定义日期），公开接口立即生效。
 	updated := obj{
 		"version": 1,
 		"festivals": []obj{
@@ -42,16 +44,33 @@ func TestFestivalThemeEndpoints(t *testing.T) {
 				"start_date":  "2026-12-20",
 				"end_date":    "2026-12-30",
 			},
+			{
+				"id":          "new_year",
+				"name":        "元旦",
+				"mode":        "auto",
+				"month":       1,
+				"day":         1,
+				"days_before": 3,
+				"days_after":  3,
+				"start_date":  "2026-12-28",
+				"end_date":    "2027-01-05",
+			},
 		},
 	}
 	saved := s.request("PUT", "/admin/festival-theme", admin, updated, 200)
-	got := saved["festivals"].([]any)[0].(map[string]any)
+	savedRules := saved["festivals"].([]any)
+	got := savedRules[0].(map[string]any)
 	if got["mode"] != "force_on" || got["start_date"] != "2026-12-20" || got["end_date"] != "2026-12-30" {
 		t.Fatalf("unexpected saved festival response: %+v", saved)
 	}
+	gotNY := savedRules[1].(map[string]any)
+	if gotNY["id"] != "new_year" || gotNY["start_date"] != "2026-12-28" || gotNY["end_date"] != "2027-01-05" {
+		t.Fatalf("unexpected saved new_year response: %+v", saved)
+	}
 
 	pubAfter := s.request("GET", "/theme/festival", "", nil, 200)
-	if pubAfter["festivals"].([]any)[0].(map[string]any)["mode"] != "force_on" {
+	pubAfterRules := pubAfter["festivals"].([]any)
+	if pubAfterRules[0].(map[string]any)["mode"] != "force_on" || pubAfterRules[1].(map[string]any)["end_date"] != "2027-01-05" {
 		t.Fatalf("public endpoint did not reflect update: %+v", pubAfter)
 	}
 

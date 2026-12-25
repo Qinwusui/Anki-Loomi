@@ -28,7 +28,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.anki.loomi.designsystem.Action
-import com.anki.loomi.designsystem.ChristmasIcons
+import com.anki.loomi.designsystem.settingsIcon
 import com.anki.loomi.designsystem.FluentGlassTheme
 import com.anki.loomi.designsystem.FluentPage
 import com.anki.loomi.designsystem.FluentSegmentedControl
@@ -48,7 +48,6 @@ import com.anki.loomi.model.CycleBook
 import com.anki.loomi.model.CycleField
 import com.anki.loomi.model.CyclePeriod
 import com.anki.loomi.model.CycleStats
-import com.anki.loomi.model.FestivalId
 import com.anki.loomi.model.User
 import com.anki.loomi.model.cycleStats
 import com.anki.loomi.model.hasGender
@@ -115,11 +114,7 @@ private fun MyContent(
         FluentTopBar("我的", "", leading = {
             if (back != null) FluentIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", "me.back", onClick = back)
         }, showAvatar = false, trailing = {
-            val settingsIcon = if (LocalFestival.current?.id == FestivalId.Christmas) {
-                ChristmasIcons.SnowflakeGear
-            } else {
-                Icons.Rounded.Settings
-            }
+            val settingsIcon = LocalFestival.current?.id?.settingsIcon() ?: Icons.Rounded.Settings
             FluentIconButton(settingsIcon, "设置", "me.settings", onClick = onSettings)
         })
     }, master = {

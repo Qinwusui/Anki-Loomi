@@ -22,7 +22,6 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.anki.loomi.designsystem.*
 import com.anki.loomi.model.CommandForm
-import com.anki.loomi.model.FestivalId
 import com.anki.loomi.sync.DeviceDifference
 import com.anki.loomi.sync.ChatLifeTarget
 import com.anki.loomi.sync.CreationKind
@@ -177,9 +176,9 @@ fun LifeHomeScreen(
     }
     FluentPage("life", top = {
         FluentTopBar("生活", state.today?.let { "${it.monthValue}月${it.dayOfMonth}日" }.orEmpty()) {
-            val christmas = LocalFestival.current?.id == FestivalId.Christmas
+            val heartIcon = LocalFestival.current?.id?.heartIcon() ?: Icons.Rounded.Favorite
             FluentButton("纪念", ButtonStyle.Tonal, Modifier.testTag("nav.Anniversary"),
-                icon = if (christmas) ChristmasIcons.HollyHeart else Icons.Rounded.Favorite, onClick = anniversary)
+                icon = heartIcon, onClick = anniversary)
         }
     }, master = {
         item {

@@ -46,6 +46,25 @@ class PaletteTest {
         assertEquals(Color(0xFF0E1D18), dark.micaEnd)
     }
 
+    @Test fun newYearPaletteOverridesPersonalColorWhileRespectingMode() {
+        val custom = ThemeConfig(primary = 0xFF0078D4L)
+        val festival = ActiveFestival(FestivalId.NewYear, "元旦", false, LocalDate.of(2027, 1, 5))
+
+        val light = fluentPalette(custom, dark = false, festival = festival)
+        assertEquals(Color(0xFFC8284B), light.primary)
+        assertEquals(Color(0xFFB57C18), light.secondary)
+        assertEquals(Color(0xFFD94A6E), light.loveAccent)
+        assertEquals(Color(0xFFFFF5E8), light.micaStart)
+        assertEquals(Color(0xFFFCEEF2), light.micaEnd)
+
+        val dark = fluentPalette(custom, dark = true, festival = festival)
+        assertEquals(Color(0xFFF5C96B), dark.primary)
+        assertEquals(Color(0xFFFF6B8B), dark.secondary)
+        assertEquals(Color(0xFFFF8866), dark.loveAccent)
+        assertEquals(Color(0xFF121226), dark.micaStart)
+        assertEquals(Color(0xFF241328), dark.micaEnd)
+    }
+
     @Test fun legacyFrost() {
         assertEquals(.54f, glassAlpha(.54f, false), .0001f)
         assertEquals(.76f, glassAlpha(.54f, true), .0001f)

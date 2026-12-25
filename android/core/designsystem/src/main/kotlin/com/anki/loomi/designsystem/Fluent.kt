@@ -130,9 +130,9 @@ fun FluentTopBar(title: String, subtitle: String, modifier: Modifier = Modifier,
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(title, fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.Bold)
-                if (LocalFestival.current?.id == FestivalId.Christmas) {
+                LocalFestival.current?.id?.let { festivalId ->
                     Icon(
-                        imageVector = ChristmasIcons.HollyEmblem,
+                        imageVector = festivalId.emblemIcon(),
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                         tint = LocalFluentPalette.current.primary.copy(alpha = 0.82f),
@@ -158,7 +158,7 @@ fun GradientAvatar(
     image: File? = null,
 ): Unit {
     val p = LocalFluentPalette.current
-    val christmas = LocalFestival.current?.id == FestivalId.Christmas
+    val festivalId = LocalFestival.current?.id
     Box(
         modifier.size(size)
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier),
@@ -174,9 +174,10 @@ fun GradientAvatar(
             else Text(name.substring(0, name.offsetByCodePoints(0, 1)), color = Color.White,
                 fontWeight = FontWeight.Bold, fontSize = (size.value * .38f).sp)
         }
-        if (christmas) {
-            SantaHatOverlay(
-                Modifier.align(Alignment.TopEnd)
+        if (festivalId != null) {
+            FestivalAvatarOverlay(
+                festivalId = festivalId,
+                modifier = Modifier.align(Alignment.TopEnd)
                     .size(size * 0.48f)
                     .offset(x = size * 0.12f, y = -(size * 0.18f)),
             )

@@ -131,13 +131,13 @@
 <h2 id="festivalTitle">节日主题</h2>
 <button class="quiet" id="festivalReload" type="button">刷新配置</button>
 </div>
-<p>客户端启动与后台巡检会免登录拉取此规则；离线时回退本地默认窗口（每年 12 月 22 日 ～ 12 月 28 日生效，12 月 29 日自动恢复）。</p>
+<p>客户端启动与后台巡检会免登录拉取此规则；离线时回退本地默认窗口（圣诞 12/22～12/28、元旦 12/29～1/4，节后自动恢复）。规则重叠时强制开启优先于自动窗口。</p>
 <p id="festivalStatus" role="status"></p>
 <form id="festivalForm" autocomplete="off">
 <div id="festivalList"></div>
 <div class="row festivalActions">
 <button type="submit" id="festivalSave">保存节日主题</button>
-<button type="button" class="quiet" id="festivalReset">恢复默认（12/22～12/28）</button>
+<button type="button" class="quiet" id="festivalReset">恢复全部默认</button>
 </div>
 </form>
 <template id="festivalRuleCard">

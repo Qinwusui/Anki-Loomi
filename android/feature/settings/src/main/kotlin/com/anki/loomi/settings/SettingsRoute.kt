@@ -292,9 +292,16 @@ private fun ThemeCustomizerCard(theme: ThemeConfig, onChange: (ThemeConfig) -> U
 
     GlassCard("外观与主题色", "theme.card") {
         if (festival != null) {
-            val subtitle = festival.restoreDate?.let { date ->
-                "预计 ${date.monthValue} 月 ${date.dayOfMonth} 日自动恢复原主题色，仍可切换浅色/深色模式"
-            } ?: "当前由管理员开启，关闭后自动恢复原主题色，仍可切换浅色/深色模式"
+            val restoreDate = festival.restoreDate
+            val nextName = festival.nextFestivalName
+            val subtitle = when {
+                restoreDate != null && !nextName.isNullOrBlank() ->
+                    "预计 ${restoreDate.monthValue} 月 ${restoreDate.dayOfMonth} 日切换至${nextName}主题，仍可切换浅色/深色模式"
+                restoreDate != null ->
+                    "预计 ${restoreDate.monthValue} 月 ${restoreDate.dayOfMonth} 日自动恢复原主题色，仍可切换浅色/深色模式"
+                else ->
+                    "当前由管理员开启，关闭后自动恢复原主题色，仍可切换浅色/深色模式"
+            }
             Row(
                 Modifier.fillMaxWidth()
                     .testTag("theme.festival.banner")
@@ -306,7 +313,7 @@ private fun ThemeCustomizerCard(theme: ThemeConfig, onChange: (ThemeConfig) -> U
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Icon(
-                    imageVector = ChristmasIcons.PineTree,
+                    imageVector = festival.id.bannerIcon(),
                     contentDescription = null,
                     tint = palette.secondary,
                     modifier = Modifier.size(22.dp),

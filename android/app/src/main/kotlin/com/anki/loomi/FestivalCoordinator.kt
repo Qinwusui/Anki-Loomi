@@ -25,6 +25,7 @@ import com.anki.loomi.model.FestivalSchedule
 import com.anki.loomi.model.FestivalStore
 import com.anki.loomi.model.LoomiLogger
 import com.anki.loomi.model.defaultFestivalConfig
+import com.anki.loomi.model.withBuiltInDefaults
 import com.anki.loomi.network.Api
 import com.anki.loomi.sync.safely
 import com.anki.loomi.webrtc.Calls
@@ -58,37 +59,52 @@ object FestivalRuntime {
     }
 
     /** 根据当前节日返回通知栏小图标资源。 */
-    fun notificationIcon(): Int =
-        if (active.value?.id == FestivalId.Christmas) R.drawable.ic_island_christmas else R.drawable.ic_island
+    fun notificationIcon(): Int = when (active.value?.id) {
+        FestivalId.Christmas -> R.drawable.ic_island_christmas
+        FestivalId.NewYear -> R.drawable.ic_island_new_year
+        null -> R.drawable.ic_island
+    }
 }
 
-/** 负责通过 activity-alias 安全切换桌面启动图标，先启用目标再禁用旧入口。 */
+/** 负责通过 activity-alias 安全切换桌面启动图标，始终先启用目标再禁用其余入口。 */
 class LauncherIconController(private val context: Context) {
+    private data class AliasSpec(val className: String, val defaultEnabled: Boolean)
+
+    private val aliases: List<AliasSpec> = listOf(
+        AliasSpec(DEFAULT_ALIAS, defaultEnabled = true),
+        AliasSpec(CHRISTMAS_ALIAS, defaultEnabled = false),
+        AliasSpec(NEW_YEAR_ALIAS, defaultEnabled = false),
+    )
+
     /** 将桌面入口切换到与 [festival] 匹配的别名；状态已一致时不做任何写入。 */
     fun applyIcon(festival: ActiveFestival?): Boolean {
         val pm = context.packageManager
         val pkg = context.packageName
-        val defaultComp = ComponentName(pkg, DEFAULT_ALIAS)
-        val christmasComp = ComponentName(pkg, CHRISTMAS_ALIAS)
-        val wantChristmas = festival?.id == FestivalId.Christmas
-        val defaultEnabled = isAliasEnabled(pm, defaultComp, defaultEnabled = true)
-        val christmasEnabled = isAliasEnabled(pm, christmasComp, defaultEnabled = false)
+        val targetAlias = when (festival?.id) {
+            FestivalId.Christmas -> CHRISTMAS_ALIAS
+            FestivalId.NewYear -> NEW_YEAR_ALIAS
+            null -> DEFAULT_ALIAS
+        }
+        val alreadyAligned = aliases.all { spec ->
+            val enabled = isAliasEnabled(pm, ComponentName(pkg, spec.className), spec.defaultEnabled)
+            if (spec.className == targetAlias) enabled else !enabled
+        }
+        if (alreadyAligned) return false
 
-        if (wantChristmas && christmasEnabled && !defaultEnabled) return false
-        if (!wantChristmas && defaultEnabled && !christmasEnabled) return false
-
-        val enable = if (wantChristmas) christmasComp else defaultComp
-        val disable = if (wantChristmas) defaultComp else christmasComp
+        // 先启用目标入口，再禁用所有其他入口，确保交接期绝不出现零图标或双图标。
         pm.setComponentEnabledSetting(
-            enable,
+            ComponentName(pkg, targetAlias),
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
             PackageManager.DONT_KILL_APP,
         )
-        pm.setComponentEnabledSetting(
-            disable,
-            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-            PackageManager.DONT_KILL_APP,
-        )
+        for (spec in aliases) {
+            if (spec.className == targetAlias) continue
+            pm.setComponentEnabledSetting(
+                ComponentName(pkg, spec.className),
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                PackageManager.DONT_KILL_APP,
+            )
+        }
         return true
     }
 
@@ -102,6 +118,7 @@ class LauncherIconController(private val context: Context) {
     companion object {
         const val DEFAULT_ALIAS: String = "com.anki.loomi.LauncherDefault"
         const val CHRISTMAS_ALIAS: String = "com.anki.loomi.LauncherChristmas"
+        const val NEW_YEAR_ALIAS: String = "com.anki.loomi.LauncherNewYear"
     }
 }
 
@@ -148,7 +165,8 @@ class FestivalCoordinator(
         scope.launch {
             var lastId: FestivalId? = mutableActive.value?.id
             combine(store.festivalConfig, today) { cfg, day ->
-                cfg to FestivalSchedule.resolve(cfg, day)
+                val effective = cfg.withBuiltInDefaults()
+                effective to FestivalSchedule.resolve(effective, day)
             }.distinctUntilChanged().collect { (cfg, resolved) ->
                 mutableActive.value = resolved
                 FestivalRuntime.set(resolved)
@@ -190,8 +208,9 @@ class FestivalCoordinator(
         try {
             val remote = api.festivalTheme()
             if (remote.festivals.isNotEmpty()) {
-                store.saveFestivalConfig(remote)
-                scheduleWork(remote)
+                val merged = remote.withBuiltInDefaults()
+                store.saveFestivalConfig(merged)
+                scheduleWork(merged)
             }
         } catch (cancel: CancellationException) {
             throw cancel
@@ -199,7 +218,7 @@ class FestivalCoordinator(
             LoomiLogger.warn(error)
         }
         today.value = clock()
-        val cfg = runCatching { store.festivalConfig.first() }.getOrDefault(defaultFestivalConfig())
+        val cfg = runCatching { store.festivalConfig.first() }.getOrDefault(defaultFestivalConfig()).withBuiltInDefaults()
         val resolved = FestivalSchedule.resolve(cfg, today.value)
         mutableActive.value = resolved
         FestivalRuntime.set(resolved)
@@ -217,7 +236,7 @@ class FestivalCoordinator(
         }
     }
 
-    /** 刷新三类桌面小组件以同步圣诞主题配色。 */
+    /** 刷新三类桌面小组件以同步当前节日主题配色。 */
     internal suspend fun refreshWidgets(): Unit {
         safely {
             IslandWidget(false).updateAll(app)

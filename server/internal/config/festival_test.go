@@ -7,6 +7,12 @@ func TestFestivalConfigValidation(t *testing.T) {
 	if !def.Valid() {
 		t.Fatalf("expected default festival config to be valid: %+v", def)
 	}
+	if len(def.Festivals) != 2 || def.Festivals[0].ID != "christmas" || def.Festivals[1].ID != "new_year" {
+		t.Fatalf("expected default christmas and new_year rules, got: %+v", def.Festivals)
+	}
+	if ny := def.Festivals[1]; ny.Month != 1 || ny.Day != 1 || ny.DaysBefore != 3 || ny.DaysAfter != 3 || ny.Mode != FestivalModeAuto {
+		t.Fatalf("unexpected default new_year rule: %+v", ny)
+	}
 
 	cases := []struct {
 		name string
@@ -106,5 +112,44 @@ func TestFestivalConfigValidation(t *testing.T) {
 				t.Fatalf("Valid() = %v, want %v (cfg=%+v)", got, tc.want, cfg)
 			}
 		})
+	}
+}
+
+func TestFestivalConfigWithBuiltInDefaults(t *testing.T) {
+	legacy := FestivalConfig{
+		Version: 1,
+		Festivals: []FestivalRule{
+			{
+				ID:         "christmas",
+				Name:       "圣诞节",
+				Mode:       FestivalModeForceOn,
+				Month:      12,
+				Day:        25,
+				DaysBefore: 4,
+				DaysAfter:  2,
+			},
+		},
+	}
+	merged := legacy.WithBuiltInDefaults()
+	if !merged.Valid() || len(merged.Festivals) != 2 {
+		t.Fatalf("expected merged config with 2 valid rules, got: %+v", merged)
+	}
+	if merged.Festivals[0].ID != "christmas" || merged.Festivals[0].Mode != FestivalModeForceOn {
+		t.Fatalf("existing christmas rule should be preserved: %+v", merged.Festivals[0])
+	}
+	if merged.Festivals[1].ID != "new_year" || merged.Festivals[1].Mode != FestivalModeAuto {
+		t.Fatalf("missing new_year default should be appended: %+v", merged.Festivals[1])
+	}
+
+	disabled := FestivalConfig{
+		Version: 1,
+		Festivals: []FestivalRule{
+			{ID: "new_year", Name: "元旦", Mode: FestivalModeOff, Month: 1, Day: 1, DaysBefore: 3, DaysAfter: 3},
+			{ID: "christmas", Name: "圣诞节", Mode: FestivalModeAuto, Month: 12, Day: 25, DaysBefore: 3, DaysAfter: 3},
+		},
+	}
+	kept := disabled.WithBuiltInDefaults()
+	if len(kept.Festivals) != 2 || kept.Festivals[0].ID != "new_year" || kept.Festivals[0].Mode != FestivalModeOff {
+		t.Fatalf("explicit order and off mode should be preserved without duplicates: %+v", kept)
 	}
 }
